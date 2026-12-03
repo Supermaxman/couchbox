@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.0](https://github.com/Supermaxman/couchbox/compare/v0.32.0...v0.33.0) (2026-12-03)
+
+
+### New
+
+* **frigate:** videos start sooner - a recording's first pieces are fetched at once, and a camera timelapse plays from Frigate while it's saved to the TV ([#176](https://github.com/Supermaxman/couchbox/issues/176)) ([202cd5f](https://github.com/Supermaxman/couchbox/commit/202cd5f367f2008130223417011efcbd4d14bbb3))
+
 ## [0.32.0](https://github.com/Supermaxman/couchbox/compare/v0.31.1...v0.32.0) (2026-12-03)
 
 
