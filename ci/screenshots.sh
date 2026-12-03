@@ -43,6 +43,9 @@ shot frigate-timelapse-making couchbox-frigate --open timelapse --keys down,down
 # the kept ones (Saved), and the day's directed one playing (its camera and time, top left)
 shot frigate-timelapse-saved couchbox-frigate --open timelapse --keys down,down,down,right,down
 shot frigate-timelapse-directed couchbox-frigate --open timelapse --keys down,down,down,right,down,ok,wait:1,back
+# one still being saved to the TV: plays from Frigate's copy meanwhile
+shot frigate-timelapse-copying couchbox-frigate --open timelapse --keys down,down,down,right,down,down,down
+shot frigate-timelapse-copying-play couchbox-frigate --open timelapse --keys down,down,down,right,down,down,down,ok,wait:1
 shot frigate-timelapse-failed couchbox-frigate --open timelapse --keys down,down,down,right,down,down,down,down
 shot frigate-timelapse-scrolled couchbox-frigate --open timelapse --keys down,down,down,right,down,down,down,down,down
 # While you were out: the reel (made-up clips: their stills), a few clips in

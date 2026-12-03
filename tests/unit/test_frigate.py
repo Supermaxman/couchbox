@@ -4,6 +4,7 @@ token runs out), cameras and groups, review items, the relay, and the MSE stream
 import http.server
 import json
 import threading
+import time
 import urllib.request
 
 import pytest
@@ -16,6 +17,8 @@ class FakeFrigate:
         self.tokens = set()
         self.logins = 0
         self.viewed = []
+        self.got = []  # (path, Range header) of each GET, in the order they came
+        self.slow = 0.0  # seconds each /vod/ answer takes (Frigate's on the last hour's)
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -54,6 +57,7 @@ class FakeFrigate:
             def do_GET(self):
                 if not self._authed():
                     return self._send(401)
+                fake.got.append((self.path, self.headers.get("Range")))
                 if self.path == "/api/config":
                     return self._send(200, json.dumps(frigate.DEMO_CONFIG).encode())
                 if self.path.startswith("/api/review"):
@@ -61,7 +65,18 @@ class FakeFrigate:
                 if self.path.startswith("/api/garage/latest.webp"):
                     return self._send(200, b"RIFFwebp", "image/webp")
                 if self.path.startswith("/vod/"):
-                    return self._send(200, b"#EXTM3U\nseg-1.m4s\n", "application/vnd.apple.mpegurl")
+                    time.sleep(fake.slow)
+                    if self.path.endswith(".m3u8"):
+                        pl = b'#EXTM3U\n#EXT-X-MAP:URI="init-v1.mp4"\n#EXTINF:10,\nseg-1-v1.m4s\n#EXTINF:10,\nseg-2-v1.m4s\n#EXTINF:10,\nseg-3-v1.m4s\n'
+                        return self._send(200, pl, "application/vnd.apple.mpegurl")
+                    return self._send(200, self.path.rsplit("/", 1)[1].encode() * 1000, "video/mp4")
+                if self.path.startswith("/exports/"):
+                    body = bytes(range(256)) * 40
+                    if self.headers.get("Range"):
+                        a, b = self.headers["Range"].removeprefix("bytes=").split("-")
+                        part = body[int(a) : int(b) + 1 if b else None]
+                        return self._send(206, part, "video/mp4", [("Content-Range", f"bytes {a}-{int(a) + len(part) - 1}/{len(body)}")])
+                    return self._send(200, body, "video/mp4", [("Accept-Ranges", "bytes")])
                 self._send(404)
 
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -134,6 +149,43 @@ def test_relay_adds_the_sign_in(server):
     bad = f.relay.base.rsplit("/", 1)[0] + "/wrong-secret/f/api/config"
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(bad)
+
+
+def test_relay_fetches_a_recordings_first_pieces_at_once(server):
+    """The playlist, its header and first two pieces each take Frigate 0.3 s (the last hour's):
+    asked for one after another as mpv does, the first piece came after 0.9 s; the relay starts
+    on the playlist when the app asks for the recording, the header and first piece at once
+    once it has it, and the second piece as the first's answer begins."""
+    f = frigate.Frigate(server.url)
+    f.login("tv", "pw")
+    server.slow = 0.3
+    t = time.monotonic()
+    url = f.recording("garage", 1000, 1010)["url"]  # the relay starts on it now
+    base = url.rsplit("/", 1)[0]
+    for _ in range(2):  # (mpv's ffmpeg asks for it twice: probing, then reading)
+        assert urllib.request.urlopen(url).read().startswith(b"#EXTM3U")
+    for name in ("init-v1.mp4", "seg-1-v1.m4s"):  # (as mpv's ffmpeg asks: from byte 0)
+        req = urllib.request.Request(f"{base}/{name}", headers={"Range": "bytes=0-"})
+        assert urllib.request.urlopen(req).read() == name.encode() * 1000
+    assert time.monotonic() - t < 0.75
+    assert urllib.request.urlopen(f"{base}/seg-2-v1.m4s").read() == b"seg-2-v1.m4s" * 1000
+    got = [p.rsplit("/", 1)[1] for p, _ in server.got if p.startswith("/vod/")]
+    assert got[0] == "index.m3u8" and sorted(got[1:3]) == ["init-v1.mp4", "seg-1-v1.m4s"] and got[3:] == ["seg-2-v1.m4s"]
+    # the rest as mpv asks; a piece fetched ahead goes to one request only
+    assert urllib.request.urlopen(f"{base}/seg-3-v1.m4s").read() == b"seg-3-v1.m4s" * 1000
+    assert urllib.request.urlopen(f"{base}/seg-1-v1.m4s").read() == b"seg-1-v1.m4s" * 1000
+    assert [p.rsplit("/", 1)[1] for p, _ in server.got[-2:]] == ["seg-3-v1.m4s", "seg-1-v1.m4s"]
+
+
+def test_relay_passes_ranges_on(server):
+    """A timelapse played from Frigate while it's copied: mpv reads the file in parts."""
+    f = frigate.Frigate(server.url)
+    f.login("tv", "pw")
+    req = urllib.request.Request(f.relay_url("f/exports/garage_x.mp4"), headers={"Range": "bytes=256-511"})
+    with urllib.request.urlopen(req) as r:
+        assert r.status == 206 and r.headers["Content-Range"] == "bytes 256-511/10240"
+        assert r.read() == bytes(range(256))
+    assert server.got[-1] == ("/exports/garage_x.mp4", "bytes=256-511")
 
 
 class FakeWS:

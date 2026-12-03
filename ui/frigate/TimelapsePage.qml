@@ -53,10 +53,10 @@ FocusScope {
     }
     function took(list) {                    // a new list: say which ones are ready since the last
         const before = was, now = {};
-        for (const x of list) {
-            now[x.id] = x.state;
-            if (before[x.id] === "making" && x.state === "ready") F.toast("The timelapse is ready: " + x.title + ".");
-            else if (before[x.id] === "making" && x.state === "failed") F.toast(x.error || "The timelapse couldn't be made.");
+        for (const x of list) {              // (ready: it plays, from Frigate's copy while the TV's is coming)
+            now[x.id] = x.state + (x.stream ? ":stream" : "");
+            if (before[x.id] === "making" && (x.state === "ready" || x.stream)) F.toast("The timelapse is ready: " + x.title + ".");
+            else if (String(before[x.id]).startsWith("making") && x.state === "failed") F.toast(x.error || "The timelapse couldn't be made.");
         }
         was = now;
         const curId = saved[si] ? saved[si].id : "";
@@ -91,9 +91,9 @@ FocusScope {
     }
     function open(x) {
         if (!x) return;
-        if (x.state === "making") { F.toast("Still making it: " + Math.floor(x.percent) + "%."); return; }
+        if (x.state === "making" && !x.stream) { F.toast("Still making it: " + Math.floor(x.percent) + "%."); return; }
         if (x.state === "failed") { F.call("timelapseRetry", {id: x.id}, r => took(r.saved), e => F.toast(e)); F.toast("Making it again."); return; }
-        play({id: "", camera: "", file: x.file, cameraLabel: x.title, fromTimeline: true, live: false, reviewed: true,
+        play({id: "", camera: "", file: x.file || x.stream, cameraLabel: x.title, fromTimeline: true, live: false, reviewed: true,
               kinds: [], names: [], severity: "", start: x.start, end: x.end, speed: x.speed, shots: x.shots,
               timelapse: "Timelapse, " + x.speed + "x", when: x.when});
     }
@@ -249,6 +249,7 @@ FocusScope {
                         readonly property var modelData: page.saved[index] || ({})
                         readonly property bool cur: page.activeFocus && page.zone === 1 && page.si === index
                         readonly property bool making: modelData.state === "making"
+                        readonly property bool copying: making && !!modelData.stream     // made: it plays while it's saved on the TV
                         readonly property bool failed: modelData.state === "failed"
                         width: savedCol.width
                         height: 132 * F.u
@@ -282,7 +283,8 @@ FocusScope {
                             Text { width: parent.width; text: srow.modelData.when; color: F.text2; font.family: F.font; font.pixelSize: 21 * F.u; elide: Text.ElideRight }
                             Text {
                                 width: parent.width; elide: Text.ElideRight
-                                text: srow.making ? "Making  ·  " + Math.floor(srow.modelData.percent) + "%"
+                                text: srow.copying ? "Ready  ·  saving to this TV"
+                                    : srow.making ? "Making  ·  " + Math.floor(srow.modelData.percent) + "%"
                                     : srow.failed ? (srow.modelData.error || "It couldn't be made.") : srow.modelData.detail
                                 color: srow.making ? F.focus : srow.failed ? F.alert : F.dim
                                 font.family: F.font; font.pixelSize: 21 * F.u

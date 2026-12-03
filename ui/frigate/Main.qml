@@ -187,6 +187,7 @@ ApplicationWindow {
                     group: (F.groups[group] || {}).name || ""};
         if (overlay === "camera") st.camera = camera.cam.label;
         if (overlay === "player") st.recording = (player.r.cameraLabel || "") + ": " + F.seen(player.r);
+        if (overlay === "player" && player.r.file) st.stream = player.r.file;   // (a timelapse from Frigate's copy stays there while it plays)
         control.setState(JSON.stringify(st));
         if (mpris) {                             // (a camera or the reel at the back plays nothing: not a player then)
             const on = overlay === "player" || overlay !== "" && front;
