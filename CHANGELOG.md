@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.0](https://github.com/Supermaxman/couchbox/compare/v0.31.1...v0.32.0) (2026-12-03)
+
+
+### New
+
+* **frigate:** timelapses are kept, made in the background and faster; a directed timelapse of every camera each day at 5 pm; reels play in time order ([#174](https://github.com/Supermaxman/couchbox/issues/174)) ([1704608](https://github.com/Supermaxman/couchbox/commit/17046086a8b1ae9478a7c935108af729ee66d252))
+
 ## [0.31.1](https://github.com/Supermaxman/couchbox/compare/v0.31.0...v0.31.1) (2026-11-27)
 
 
