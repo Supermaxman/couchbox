@@ -58,9 +58,11 @@ SettingsPage {
         }
         r.push(T.section("SSH"));
         r.push(T.row("ssh.enabled", {help: "Log in as admin@" + s["network.hostname"] + ".local with a post-quantum key from OpenSSH 10.6 or later (never a password)."}));
-        r.push(T.info("Keys", ssh.keys.length ? ssh.keys.length + " key" + (ssh.keys.length > 1 ? "s" : "") : "None"));
+        const n = ssh.keys.length - (ssh.older_off || 0);
+        r.push(T.info("Keys", (n ? n + " key" + (n > 1 ? "s" : "") : "None")
+            + (ssh.older_off ? " · " + ssh.older_off + " older off" : "")));
         r.push(T.action("Add a key", () => T.askText("Post-quantum public key (ssh-mldsa44-ed25519 …), easiest from the phone page", "", false,
-            k => T.call("ssh.add_key", {key: k}, rr => p.ssh = rr))));
+            k => T.call("ssh.add_key", {key: k}, rr => { p.ssh = rr; T.toast(rr.note); }))));
         if (ssh.keys.length)
             r.push(T.action("Remove all keys", () => T.confirm("Remove every SSH key?", "Nobody can log in until you add one again.", "Remove",
                 () => T.call("ssh.remove_keys", {}, rr => p.ssh = rr)), {danger: true}));

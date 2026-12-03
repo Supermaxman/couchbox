@@ -107,3 +107,30 @@ def test_preseed_ssh_keys_are_post_quantum_only(box, runner, monkeypatch):
     with pytest.raises(api.UserError, match="post-quantum"):
         api.add_ssh_keys(["ssh-rsa AAAAB3Nz old"])
     assert api.add_ssh_keys(["ssh-mldsa44-ed25519 AAAAE3Nz new@laptop"]) == 0  # already there
+
+
+def test_adding_a_post_quantum_key_says_older_keys_stopped(box, runner, monkeypatch):
+    """The box moves to post-quantum only when its first post-quantum key arrives: the TV says so,
+    and the Keys row counts only keys that still work."""
+    from couchbox.daemon import api
+
+    ak = box / "home/admin/.ssh/authorized_keys"
+    ak.parent.mkdir(parents=True)
+    ak.write_text("ssh-ed25519 AAAAC3Nz old@laptop\n")
+    monkeypatch.setattr(api, "_authorized_keys", lambda: ak)
+    conf = box / api.SSHD_CONF.lstrip("/")
+    conf.parent.mkdir(parents=True)
+    conf.write_text("KexAlgorithms mlkem768x25519-sha256\n")
+    add = api.add_ssh_keys
+
+    def add_and_move_over(keys):  # what couchbox-sshd-config does on a box
+        n = add(keys)
+        conf.write_text("PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519\n")
+        return n
+
+    monkeypatch.setattr(api, "add_ssh_keys", add_and_move_over)
+    assert api.ssh_status()["older_off"] == 0
+    r = api.ssh_add_key("ssh-mldsa44-ed25519 AAAAE3Nz new@laptop")
+    assert r["older_off"] == 1 and "Older keys no longer work" in r["note"]
+    r = api.ssh_add_key("ssh-mldsa44-ed25519 AAAAE3Nzb other@phone")
+    assert r["note"] == "Key added."

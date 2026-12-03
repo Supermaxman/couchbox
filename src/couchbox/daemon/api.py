@@ -584,11 +584,18 @@ def ssh_status() -> dict[str, Any]:
         keys = [k for k in _authorized_keys().read_text().splitlines() if k.strip() and not k.startswith("#")]
     except (OSError, UserError):
         keys = []
+    keys = [k for k in keys if len(k.split()) >= 2]
+    try:
+        pq_only = "PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519" in (paths.root() / SSHD_CONF.lstrip("/")).read_text()
+    except OSError:
+        pq_only = False
     return {
         "enabled": settings.get("ssh.enabled"),
         "active": active,
         "user": ADMIN,
-        "keys": [{"type": k.split()[0], "comment": " ".join(k.split()[2:]) or k.split()[1][-12:]} for k in keys if len(k.split()) >= 2],
+        "keys": [{"type": k.split()[0], "comment": " ".join(k.split()[2:]) or k.split()[1][-12:]} for k in keys],
+        # older keys sshd no longer accepts, once a post-quantum key moved the box over
+        "older_off": sum(1 for k in keys if not PQ_KEY.match(k)) if pq_only else 0,
     }
 
 
@@ -596,6 +603,7 @@ def ssh_status() -> dict[str, Any]:
 # them, so there's no import from GitHub.
 PQ_KEY = re.compile(r"^ssh-mldsa44-ed25519 [A-Za-z0-9+/=]+( .*)?$")
 SSHD_CONFIG = "/usr/lib/couchbox/bin/couchbox-sshd-config"
+SSHD_CONF = "/etc/ssh/sshd_config.d/00-couchbox.conf"
 
 
 def add_ssh_keys(keys: list[str]) -> int:
@@ -606,10 +614,7 @@ def add_ssh_keys(keys: list[str]) -> int:
         raise UserError("That's not an SSH public key.")
     for k in keys:
         if not PQ_KEY.match(k):
-            raise UserError(
-                f"SSH takes post-quantum keys only, starting ssh-mldsa44-ed25519 (got {k.split()[0][:30]}). "
-                "Make one with OpenSSH 10.6 or later: ssh-keygen -t mldsa44-ed25519"
-            )
+            raise UserError("Only post-quantum keys work (ssh-mldsa44-ed25519, from OpenSSH 10.6).")
     f = _authorized_keys()
     have = set(f.read_text().splitlines()) if f.exists() else set()
     new = [k for k in dict.fromkeys(keys) if k not in have]
@@ -627,10 +632,15 @@ def add_ssh_keys(keys: list[str]) -> int:
 @method("ssh.add_key")
 @_user_errors
 def ssh_add_key(key: str) -> dict[str, Any]:
+    before = ssh_status()["older_off"]
     n = add_ssh_keys([key])
     if not n:
         raise UserError("That key is already there.")
-    return {"added": n, **ssh_status()}
+    st = ssh_status()
+    note = "Key added."
+    if st["older_off"] > before:
+        note = "Key added. Older keys no longer work: SSH is post-quantum only now."
+    return {"added": n, "note": note, **st}
 
 
 @method("ssh.remove_keys")
