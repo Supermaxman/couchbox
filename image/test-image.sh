@@ -104,10 +104,10 @@ else ok "no ordering cycles with Couchbox units (as booted, and with cloud-init 
 eff=$(run /bin/sh -c 'install -d -m 755 /run/sshd; sshd -T' 2>&1 || true)
 hk=$(cut -d' ' -f1 "$W/root/etc/ssh/ssh_host_mldsa44_ed25519_key.pub" 2>/dev/null || true)
 if run ssh -V 2>&1 | grep -q 'OpenSSH_10\.[6-9]' && [[ $hk == ssh-mldsa44-ed25519 ]] \
-  && grep -qx 'hostkeyalgorithms ssh-mldsa44-ed25519' <<<"$eff" && grep -qx 'pubkeyacceptedalgorithms ssh-mldsa44-ed25519' <<<"$eff" \
-  && grep -qx 'passwordauthentication no' <<<"$eff" && grep -q '^kexalgorithms mlkem768x25519-sha256,' <<<"$eff"; then
+  && grep -qix 'hostkeyalgorithms ssh-mldsa44-ed25519' <<<"$eff" && grep -qix 'pubkeyacceptedalgorithms ssh-mldsa44-ed25519' <<<"$eff" \
+  && grep -qix 'passwordauthentication no' <<<"$eff" && grep -qi '^kexalgorithms mlkem768x25519-sha256,' <<<"$eff"; then
   ok "SSH is post-quantum only (OpenSSH 10.6, ML-DSA host key)"
-else echo "!! SSH isn't post-quantum: host key ${hk:-missing}; $(run ssh -V 2>&1)"; grep -E '^(kexalg|hostkeyalg|pubkeyaccepted|passwordauth)' <<<"$eff"; FAIL=1; fi
+else echo "!! SSH isn't post-quantum: host key ${hk:-missing}; $(run ssh -V 2>&1)"; grep -iE '^(kexalg|hostkeyalg|pubkeyaccepted|passwordauth)' <<<"$eff"; FAIL=1; fi
 ak=$W/root$(chroot "$W/root" getent passwd admin | cut -d: -f6)/.ssh/authorized_keys
 if grep -q 'test@image' "$ak" 2>/dev/null && run /usr/bin/couchbox config get ssh.enabled | grep -qix true; then ok "SSH on with the preseed's key"
 else echo "!! the preseed's SSH key wasn't added"; FAIL=1; fi

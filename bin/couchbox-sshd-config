@@ -38,6 +38,11 @@ if [ $pq = 1 ] && [ $image = 0 ]; then
     [ -e "$HOSTKEY" ] || ssh-keygen -A >/dev/null
 fi
 
+# HostKey lines add up across files: one naming this key already (a hand-written file) is enough
+hostkey_line=1
+for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [ "$f" != "$CONF" ] && grep -qsx "HostKey $HOSTKEY" "$f" && hostkey_line=0
+done
 new=$(
     echo "# Couchbox: SSH is keys only (Settings → Remote access). 00- sorts first; sshd keeps the first value."
     echo "PermitRootLogin no"
@@ -48,7 +53,7 @@ new=$(
     echo "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"
     if [ $pq_only = 1 ]; then
         echo "# post-quantum host key and login keys (OpenSSH 10.6 and later can connect)"
-        echo "HostKey $HOSTKEY"
+        [ $hostkey_line = 0 ] || echo "HostKey $HOSTKEY"
         echo "HostKeyAlgorithms $PQ"
         echo "PubkeyAcceptedAlgorithms $PQ"
     elif [ $pq = 0 ]; then
