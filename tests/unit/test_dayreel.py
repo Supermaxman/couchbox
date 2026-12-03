@@ -202,3 +202,18 @@ def test_how_the_reels_app_lists_them():
     assert reels.group(dict(day, until=at(datetime.date(2026, 10, 2), 12)), now) == "October"
     assert reels.group(dict(day, until=at(datetime.date(2025, 10, 2), 12)), now) == "October 2025"
     assert reels.hours(at(THU, 7, 30), at(THU, 15), False) == "7:30 am – 3 pm"
+
+
+def test_kept_reels_play_in_time_order(box):
+    tv = box / "home/tv"
+    src = tv / "src"
+    src.mkdir(parents=True)
+    night = dict(clip(src, "n", "r1"), at=at(THU, 22) - 86400)  # the morning show: the night first, then the day before
+    day = dict(clip(src, "d", "r2"), at=at(THU, 11) - 86400)
+    e = reels.save("morning", [night, day], at(THU, 4) - 86400, at(THU, 4), home=tv)
+    assert [c["review"]["id"] for c in e["clips"]] == ["r2", "r1"]
+    old = tv / ".local/share/couchbox-reels/morning-1"  # kept before: as it was written
+    old.mkdir(parents=True)
+    away.write_json(old / "reel.json", {"id": "morning-1", "kind": "morning", "since": 0, "until": 1, "clips": [night, day]})
+    assert [c["at"] for c in reels.get("morning-1", tv)["clips"]] == [day["at"], night["at"]]
+    assert all([c["at"] for c in r["clips"]] == sorted(c["at"] for c in r["clips"]) for r in reels.all_reels(tv))

@@ -94,7 +94,7 @@ def test_candidates_outside_then_pets_and_edges():
     assert got == {"r2": "outside", "r4": "pets", "r5": "pets", "r6": "pets"}
 
 
-def test_choose_prefers_lively_and_keeps_outside_first():
+def test_choose_prefers_lively_and_plays_in_time_order():
     since = T0
     cands = away.candidates(
         [row(i, "lounge", ["dog"], since + H + i * 600) for i in range(6)]
@@ -111,11 +111,9 @@ def test_choose_prefers_lively_and_keeps_outside_first():
     by["r10"]["lively"] = 4.0
     picked = away.choose(cands, n=4)
     ids = [c["id"] for c in picked]
-    assert ids[0] == "r10"  # outside first
-    assert "r3" in ids and "r11" in ids
+    assert "r10" in ids and "r3" in ids and "r11" in ids  # outside gets its place
     assert sum(1 for c in picked if c["camera"] == "lounge") <= away.PER_CAMERA
-    pets = [c["start"] for c in picked if c["section"] == "pets"]
-    assert pets == sorted(pets)
+    assert [c["start"] for c in picked] == sorted(c["start"] for c in picked)  # as the day went
 
 
 def test_choose_spreads_one_camera_out():

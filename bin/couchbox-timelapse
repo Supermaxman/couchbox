@@ -1,0 +1,65 @@
+#!/usr/bin/python3
+"""couchbox-timelapse: makes a timelapse (couchbox.timelapse) in the background, as the TV user,
+so it carries on when the Frigate app is closed. The Frigate app's Timelapse page starts it in a
+unit of its own and lists it from the file it writes; couchbox-morning makes the day's directed
+timelapse at 5 pm.
+
+  couchbox-timelapse --make ID           make the kept entry ID (the Timelapse page wrote it)
+  couchbox-timelapse --directed [DATE]   make the directed timelapse of DATE (YYYY-MM-DD; today:
+                                         midnight to 5 pm, or to now when it's earlier)
+  couchbox-timelapse --list              what's kept and being made
+"""
+import datetime
+import sys
+import time
+
+from couchbox import settings, timelapse
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def frigate():
+    from couchbox.services import frigate as fr
+
+    url = settings.get("media.frigate.url")
+    if not url:
+        sys.exit("Frigate isn't set up on this TV (Settings → Apps).")
+    f = fr.Frigate(url)
+    if not f.signed_in:
+        sys.exit("Frigate isn't signed in on this TV.")
+    return f
+
+
+def main():
+    if "--make" in sys.argv:
+        eid = sys.argv[sys.argv.index("--make") + 1]
+        e = timelapse.read(eid)
+        if not e:
+            sys.exit(f"no timelapse {eid}")
+        try:
+            f = frigate()
+        except SystemExit as err:
+            timelapse.write(dict(e, state="failed", error=str(err)))
+            raise
+        e = timelapse.Maker(f, e, log=log).run()
+        log(f"{eid}: {e['state']} {e.get('error') or ''}")
+        sys.exit(0 if e["state"] == "ready" else 1)
+    if "--directed" in sys.argv:
+        i = sys.argv.index("--directed")
+        day = datetime.date.fromisoformat(sys.argv[i + 1]) if i + 1 < len(sys.argv) else datetime.date.today()
+        start = timelapse.midnight(day)
+        end = min(time.time(), start + timelapse.DIRECTED_HOUR * 3600)
+        e = timelapse.make_directed(frigate(), day, start, end, log=log)
+        sys.exit(0 if e and e["state"] == "ready" else 1)
+    if "--list" in sys.argv:
+        for e in timelapse.saved():
+            x = timelapse.listing(e)
+            log(f"{x['state']:7} {x['percent']:5.1f}%  {x['title']}  ·  {x['when']}  ·  {x['detail']}  {x['error']}")
+        return
+    sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
