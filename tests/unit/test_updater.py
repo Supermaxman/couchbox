@@ -75,11 +75,12 @@ def releases(tmp_path, monkeypatch):
     signers = keydir / "allowed_signers"
     signers.write_text(f'{updater.SIGNER} namespaces="{updater.NAMESPACE}" {pub[0]} {pub[1]}\n')
     monkeypatch.setenv("COUCHBOX_ALLOWED_SIGNERS", str(signers))
+    monkeypatch.setattr(updater, "post_quantum", lambda: False)  # the Ed25519 path, unless a test says so
     www = tmp_path / "www"
     (www / "download").mkdir(parents=True)
     index = []
 
-    def publish(version, prerelease=False, debs=None, sign_with=key, tamper=False, **extra):
+    def publish(version, prerelease=False, debs=None, sign_with=key, pq_sign_with=None, tamper=False, **extra):
         d = www / "download" / f"v{version}"
         d.mkdir()
         assets = {}
@@ -96,9 +97,12 @@ def releases(tmp_path, monkeypatch):
             **extra,
         }
         (d / "release.json").write_text(json.dumps(m))
-        subprocess.run(
-            ["ssh-keygen", "-q", "-Y", "sign", "-f", str(sign_with), "-n", updater.NAMESPACE, str(d / "release.json")], check=True
-        )
+        for k, sig in ((pq_sign_with, "release.json.pq.sig"), (sign_with, "release.json.sig")):
+            if k:
+                subprocess.run(
+                    ["ssh-keygen", "-q", "-Y", "sign", "-f", str(k), "-n", updater.NAMESPACE, str(d / "release.json")], check=True
+                )
+                (d / "release.json.sig").rename(d / sig)
         if tamper:
             (d / list(assets)[0]).write_bytes(b"evil")
         index.insert(0, {"tag": f"v{version}", "prerelease": prerelease})
@@ -167,6 +171,63 @@ def test_bad_signature_is_refused(releases, tmp_path):
     releases("0.2.0", sign_with=other)
     with pytest.raises(updater.UpdateError, match="signature"):
         updater.check()
+
+
+def _key(path, kind="ed25519"):
+    subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-C", "test", "-f", str(path)], check=True)
+    t, k = path.with_suffix(".pub").read_text().split()[:2]
+    return path, f'{updater.SIGNER} namespaces="{updater.NAMESPACE}" {t} {k}\n'
+
+
+def test_post_quantum_box_needs_the_post_quantum_signature(releases, monkeypatch, tmp_path):
+    """A box with OpenSSH 10.6 reads release.json.pq.sig against the post-quantum key only: a
+    release with just the Ed25519 signature isn't offered, and an Ed25519 signature put where
+    the post-quantum one belongs is refused."""
+    pq_key, pq_line = _key(tmp_path / "pq")  # stands in for the ML-DSA key (OpenSSH here may be older)
+    (tmp_path / "signers-pq").write_text(pq_line)
+    monkeypatch.setenv("COUCHBOX_ALLOWED_SIGNERS_PQ", str(tmp_path / "signers-pq"))
+    monkeypatch.setattr(updater, "post_quantum", lambda: True)
+    releases("0.2.0")  # Ed25519 only, as releases were before
+    assert updater.check() is None
+    releases("0.3.0", pq_sign_with=pq_key)
+    assert updater.check()["version"] == "0.3.0"
+    releases("0.4.0", pq_sign_with=releases.keydir / "release")  # the Ed25519 release key
+    with pytest.raises(updater.UpdateError, match="signature"):
+        updater.check()
+
+
+def test_ed25519_box_still_updates_from_a_dual_signed_release(releases, tmp_path):
+    pq_key, _ = _key(tmp_path / "pq")
+    releases("0.2.0", pq_sign_with=pq_key)
+    assert updater.check()["version"] == "0.2.0"
+
+
+@pytest.mark.skipif(not updater.post_quantum(), reason="needs OpenSSH 10.6 (ML-DSA keys)")
+def test_ml_dsa_signature(releases, monkeypatch, tmp_path):
+    pq_key, pq_line = _key(tmp_path / "pq", "mldsa44-ed25519")
+    (tmp_path / "signers-pq").write_text(pq_line)
+    monkeypatch.setenv("COUCHBOX_ALLOWED_SIGNERS_PQ", str(tmp_path / "signers-pq"))
+    monkeypatch.setattr(updater, "post_quantum", lambda: True)
+    releases("0.2.0", pq_sign_with=pq_key)
+    assert updater.check()["version"] == "0.2.0"
+
+
+def test_only_installed_extras_are_fetched(monkeypatch, tmp_path):
+    info = tmp_path / "var/lib/dpkg/info"
+    info.mkdir(parents=True)
+    (info / "openssh-server.list").touch()
+    monkeypatch.setattr(updater.paths, "root", lambda: tmp_path)
+    names = [
+        "couchbox_1_arm64.deb",
+        "couchbox-media_1_arm64.deb",
+        "openssh-client_1_arm64.deb",
+        "openssh-common_1_arm64.deb",
+        "openssh-server_1_arm64.deb",
+        "openssh-sftp-server_1_arm64.deb",
+        "release.json",
+    ]
+    got = updater.wanted_assets({"assets": dict.fromkeys(names, {})})
+    assert got == ["couchbox_1_arm64.deb", "openssh-client_1_arm64.deb", "openssh-common_1_arm64.deb", "openssh-server_1_arm64.deb"]
 
 
 def test_tampered_asset_is_refused(releases):

@@ -145,8 +145,7 @@ On-device speech-to-text (whisper.cpp on the Pi) is a post-1.0 option (`voice.st
 | `tailscale.enabled` | `false` | On: starts tailscaled. **Sign in** shows the login URL as a QR code to scan with your phone. Alternatively paste an auth key 🔒 (phone page) | `bootstrap.sh` |
 | `tailscale.tags` | empty | Optional `--advertise-tags`, e.g. `tag:tv` (key expiry off for tagged nodes) | `MTV_TS_TAGS` |
 | `tailscale.serve_phone_page` | `true` | Phone page at `https://<name>.<tailnet>.ts.net` with a real certificate | `tailscale serve` |
-| `ssh.enabled` | `false` | Keys only | always on |
-| `ssh.github_user` | unset | Import keys from `github.com/<user>.keys`; also "Paste a key" from the phone page | `MTV_GITHUB_KEYS` |
+| `ssh.enabled` | `false` | Post-quantum keys only (`ssh-mldsa44-ed25519`, OpenSSH 10.6+); "Add a key" pastes one from the phone page. No import from GitHub: it can't hold these keys | always on |
 | `phone.enabled` | `true` | Phone typing/remote page | always on |
 | — | — | "Show pairing code", "New pairing code" (signs out paired phones) | — |
 

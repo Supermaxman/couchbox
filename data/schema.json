@@ -103,7 +103,6 @@
     "tailscale.tags": {"type": "string", "default": "", "pattern": "^(tag:[a-z0-9-]+(,tag:[a-z0-9-]+)*)?$", "page": "access", "label": "Tailscale tags"},
     "tailscale.serve_phone_page": {"type": "bool", "default": true, "page": "access", "label": "Phone page over HTTPS"},
     "ssh.enabled": {"type": "bool", "default": false, "page": "access", "label": "SSH (keys only)"},
-    "ssh.github_user": {"type": "string", "default": "", "pattern": "^([A-Za-z0-9-]{1,39})?$", "page": "access", "label": "GitHub user for SSH keys"},
     "phone.enabled": {"type": "bool", "default": true, "page": "access", "label": "Phone remote and typing", "restart": "service:couchbox-phone"},
 
     "updates.mode": {"type": "enum", "values": ["automatic", "manual"], "default": "automatic", "page": "updates", "label": "Updates"},

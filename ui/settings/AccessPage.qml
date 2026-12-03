@@ -57,11 +57,9 @@ SettingsPage {
                 () => T.call("phone.rotate", {}, rr => p.phone = rr))));
         }
         r.push(T.section("SSH"));
-        r.push(T.row("ssh.enabled", {help: "Log in as admin@" + s["network.hostname"] + ".local with a key (never a password)."}));
+        r.push(T.row("ssh.enabled", {help: "Log in as admin@" + s["network.hostname"] + ".local with a post-quantum key from OpenSSH 10.6 or later (never a password)."}));
         r.push(T.info("Keys", ssh.keys.length ? ssh.keys.length + " key" + (ssh.keys.length > 1 ? "s" : "") : "None"));
-        r.push(T.action("Add keys from GitHub", () => T.askText("GitHub user name", s["ssh.github_user"] || "", false,
-            u => T.call("ssh.import_github", {user: u}, rr => { p.ssh = rr; T.toast(rr.added + " key(s) added."); }))));
-        r.push(T.action("Add a key", () => T.askText("Public key (ssh-ed25519 …), easiest from the phone page", "", false,
+        r.push(T.action("Add a key", () => T.askText("Post-quantum public key (ssh-mldsa44-ed25519 …), easiest from the phone page", "", false,
             k => T.call("ssh.add_key", {key: k}, rr => p.ssh = rr))));
         if (ssh.keys.length)
             r.push(T.action("Remove all keys", () => T.confirm("Remove every SSH key?", "Nobody can log in until you add one again.", "Remove",

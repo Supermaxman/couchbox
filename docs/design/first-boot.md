@@ -61,7 +61,7 @@ name = "Springfield"     # looked up with Open-Meteo geocoding
 [updates]
 mode = "automatic"
 [ssh]
-github_user = "someone"
+keys = ["ssh-mldsa44-ed25519 AAAA… me@laptop"]   # post-quantum keys only (OpenSSH 10.6+)
 [tailscale]
 auth_key = "tskey-auth-…"   # erased after first boot
 [skip]

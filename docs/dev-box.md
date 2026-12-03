@@ -25,9 +25,7 @@ A PC monitor works as its screen. It has no HDMI-CEC, so the TV-remote and TV po
 1. **Install it the way a user would**, from the latest release image: follow [the install guide](install.md). Don't build your own image. The release image is what users get, and anything not released yet gets pushed over SSH.
 2. **Updates: Manual.** Settings → Updates → Updates: Manual. The automatic updater installs every new release when the box is idle, and a dev box is idle most of the time. That would overwrite the files you pushed. With Manual, Settings → Updates shows "Update available" and you install it when you're ready.
    - **Channel: beta**, if the box should also get prereleases (`vX.Y.Z-beta.N`, from the Beta release workflow) to test before a stable release. They show up as available too, and wait for you.
-3. **SSH.** Settings → Remote access → SSH: on. Then add your key there, from either of:
-   - **Add keys from GitHub**, with your GitHub user name;
-   - **Add a key**, pasting the public key (`ssh-ed25519 …`). Open the phone page to paste it from a computer or phone.
+3. **SSH.** Settings → Remote access → SSH: on. Then **Add a key**, pasting your public key. Open the phone page to paste it from a computer or phone. SSH is post-quantum: it takes `ssh-mldsa44-ed25519 …` keys only, made with OpenSSH 10.6 or later (`ssh-keygen -t mldsa44-ed25519`), and older SSH clients can't connect.
 
    You log in as **admin**: `ssh admin@<name>.local`. It takes keys only, never a password.
 4. **Tailscale (optional)**, to reach it from outside your network: Settings → Remote access → Tailscale, then sign in with the QR code. SSH then works on its Tailscale name too.
@@ -85,12 +83,12 @@ Keep a USB stick in one of the box's blue ports and the Ethernet cable in: the s
 
 ```sh
 ci/box-reset.sh couchbox-dev --quick --keep-remote      # setup from Hello again, in about two minutes
-ci/box-reset.sh couchbox-dev --image latest --preseed couchbox.toml --keys ~/.ssh/id_ed25519.pub
+ci/box-reset.sh couchbox-dev --image latest --preseed couchbox.toml --keys ~/.ssh/id_mldsa44_ed25519.pub
 ci/box-wifi-check.sh couchbox-dev MyWiFi wifi-password.txt --hotspot --scan-from laptop
 ```
 
 - **`--quick`** clears the setup's progress, saved Wi-Fi and (without `--keep-remote`) the paired remotes, then restarts. The system and its apps stay.
-- **`--image VERSION|latest`** is a first start as on a new box: it writes that release onto the stick (checked against its published checksum), adds the preseed and the admin keys, blanks the SSD's partition table and start-up partition, and restarts at once. The Pi tries the SSD before USB, so the box starts from the stick, and the setup runs from Hello, Install to SSD included. The preseed needs `[ssh] github_user` (SSH is off on a new box) and, to find the box on Tailscale, a `[tailscale] auth_key`.
+- **`--image VERSION|latest`** is a first start as on a new box: it writes that release onto the stick (checked against its published checksum), adds the preseed and the admin keys, blanks the SSD's partition table and start-up partition, and restarts at once. The Pi tries the SSD before USB, so the box starts from the stick, and the setup runs from Hello, Install to SSD included. The preseed needs `[ssh] keys` (SSH is off on a new box) and, to find the box on Tailscale, a `[tailscale] auth_key`.
 - **`box-wifi-check.sh`** joins a Wi-Fi network the way the setup does, with Ethernet off, checks it's online over Wi-Fi, and (`--hotspot`) starts the setup's own Wi-Fi while another Linux host with Wi-Fi scans for it on a timer. A timer on the box brings Ethernet back whatever happens (`--lifeline MINUTES`). The password is read from a file and never put on a command line.
 - Drive the setup's screens with `couchbox-remote` and check each one with a screenshot (below). Only pairing a remote needs a hand on it.
 

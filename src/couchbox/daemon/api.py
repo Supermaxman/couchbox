@@ -149,9 +149,6 @@ def pending_jobs() -> None:
                     if g:
                         settings.update({"location.name": g["name"], "location.lat": g["lat"], "location.lon": g["lon"]})
                         home.build()
-                elif j["job"] == "ssh_github":
-                    ssh_import_github(j["user"])
-                    apply.apply({"ssh.enabled": True}, settings.load())
                 elif j["job"] == "tailscale_up":
                     tailscale_up()
             except Exception as e:  # noqa: BLE001 - offline yet: keep it for the next round
@@ -595,43 +592,44 @@ def ssh_status() -> dict[str, Any]:
     }
 
 
-def _add_keys(keys: list[str]) -> int:
+# Post-quantum login keys only (OpenSSH 10.6: ssh-keygen -t mldsa44-ed25519). GitHub can't hold
+# them, so there's no import from GitHub.
+PQ_KEY = re.compile(r"^ssh-mldsa44-ed25519 [A-Za-z0-9+/=]+( .*)?$")
+SSHD_CONFIG = "/usr/lib/couchbox/bin/couchbox-sshd-config"
+
+
+def add_ssh_keys(keys: list[str]) -> int:
+    """Authorize these public keys for admin. Every one must be post-quantum; returns how many
+    were new."""
+    keys = [k.strip() for k in keys if k.strip()]
+    if not keys:
+        raise UserError("That's not an SSH public key.")
+    for k in keys:
+        if not PQ_KEY.match(k):
+            raise UserError(
+                f"SSH takes post-quantum keys only, starting ssh-mldsa44-ed25519 (got {k.split()[0][:30]}). "
+                "Make one with OpenSSH 10.6 or later: ssh-keygen -t mldsa44-ed25519"
+            )
     f = _authorized_keys()
     have = set(f.read_text().splitlines()) if f.exists() else set()
-    new = [k for k in keys if k and k not in have and re.match(r"^(ssh-(ed25519|rsa)|ecdsa-sha2-\S+|sk-\S+) [A-Za-z0-9+/=]+( .*)?$", k)]
+    new = [k for k in dict.fromkeys(keys) if k not in have]
     if new:
         f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(f, "a") as fh:
             fh.write("".join(k + "\n" for k in new))
         os.chmod(f, 0o600)
         sh(["chown", "-R", f"{ADMIN}:{ADMIN}", str(f.parent)], check=False)
+        if os.path.exists(SSHD_CONFIG) and not os.environ.get("COUCHBOX_ROOT"):
+            sh([SSHD_CONFIG], check=False)  # a box still on older keys moves to post-quantum only
     return len(new)
-
-
-@method("ssh.import_github")
-@_user_errors
-def ssh_import_github(user: str) -> dict[str, Any]:
-    settings.validate("ssh.github_user", user)
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(f"https://github.com/{user}.keys", timeout=15) as r:
-            keys = r.read().decode().splitlines()
-    except OSError as e:
-        raise UserError(f"Couldn't get keys from GitHub: {e}") from None
-    if not keys:
-        raise UserError(f"github.com/{user} has no SSH keys.")
-    n = _add_keys(keys)
-    settings.update({"ssh.github_user": user})
-    return {"added": n, **ssh_status()}
 
 
 @method("ssh.add_key")
 @_user_errors
 def ssh_add_key(key: str) -> dict[str, Any]:
-    n = _add_keys([key.strip()])
+    n = add_ssh_keys([key])
     if not n:
-        raise UserError("That doesn't look like a new SSH public key.")
+        raise UserError("That key is already there.")
     return {"added": n, **ssh_status()}
 
 

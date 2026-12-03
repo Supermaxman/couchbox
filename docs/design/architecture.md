@@ -108,7 +108,7 @@ The assistant mode of `couchbox-voice` sends the transcript to an OpenAI-compati
 | `network` | `wifi.scan/connect/forget/list`, `status`, `hostname.set` (NetworkManager over D-Bus) |
 | `time` | `timezone.set`, `zones()`, `ntp.status` |
 | `tailscale` | `up(authkey?)` → login URL for the QR, `down`, `status`, `serve.phone(on)`, `logout` |
-| `ssh` | `enable/disable`, `import_github(user)`, `keys.list/remove` |
+| `ssh` | `enable/disable`, `add_key(key)` (post-quantum keys only), `keys.list/remove` |
 | `remote` | `pair.start/stop` (events stream progress), `devices`, `forget`, `ir.program(brand)` |
 | `display` | `modes()` (from EDID), `set(mode, scale)` |
 | `updates` | `status`, `check`, `install(version)`, `rollback`, `history` |

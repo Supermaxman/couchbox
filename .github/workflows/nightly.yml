@@ -24,6 +24,8 @@ jobs:
             set -e; cp -r /src /tmp/b; cd /tmp/b; rm -rf .git build
             ci/set-version.sh "$(ci/version.sh)-nightly.$(date +%Y%m%d)"
             dpkg-buildpackage -us -uc -b && mkdir -p /src/dist && cp ../couchbox_*.deb /src/dist/'
+      - name: OpenSSH 10.6
+        run: docker run --rm -v "$PWD:/src" -w /src ubuntu:26.10 bash ci/build-openssh.sh dist
       - name: free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true; df -h /
       - name: build the image

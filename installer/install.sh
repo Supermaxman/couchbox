@@ -7,8 +7,10 @@
 set -euo pipefail
 REPO=${COUCHBOX_REPO:-Supermaxman/couchbox}
 CHANNEL=${COUCHBOX_CHANNEL:-stable}
-# The release signing key (the same as /usr/share/couchbox/keys/allowed_signers once installed)
+# The release signing keys (as in /usr/share/couchbox/keys once installed): post-quantum (ML-DSA),
+# checked where OpenSSH is 10.6 or later, else the older Ed25519 key
 SIGNERS='__ALLOWED_SIGNERS__'
+SIGNERS_PQ='__ALLOWED_SIGNERS_PQ__'
 say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
 
@@ -32,9 +34,11 @@ else
   base="https://github.com/$REPO/releases/download/$tag"
 fi
 curl -fsSL -o "$W/release.json" "$base/release.json"
-curl -fsSL -o "$W/release.json.sig" "$base/release.json.sig"
+sig=release.json.sig
+if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then sig=release.json.pq.sig SIGNERS=$SIGNERS_PQ; fi
+curl -fsSL -o "$W/$sig" "$base/$sig"
 printf '%s\n' "$SIGNERS" > "$W/allowed_signers"
-ssh-keygen -Y verify -f "$W/allowed_signers" -I release@couchbox -n couchbox-release -s "$W/release.json.sig" < "$W/release.json" >/dev/null \
+ssh-keygen -Y verify -f "$W/allowed_signers" -I release@couchbox -n couchbox-release -s "$W/$sig" < "$W/release.json" >/dev/null \
   || die "The release's signature doesn't match. Not installing."
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$W/release.json")
 say "Couchbox $version (signature checked)"
@@ -65,7 +69,8 @@ export DEBIAN_FRONTEND=noninteractive
 # Tailscale that's already up stays up (this may be the connection we're installing over)
 ts_was_on=0
 systemctl is-enabled tailscaled >/dev/null 2>&1 && tailscale status >/dev/null 2>&1 && ts_was_on=1
-apt-get -o DPkg::Lock::Timeout=900 install -y "$W"/couchbox*.deb tailscale
+# (and OpenSSH 10.6, for post-quantum SSH keys)
+apt-get -o DPkg::Lock::Timeout=900 install -y --allow-downgrades "$W"/couchbox*.deb "$W"/openssh-*.deb tailscale
 # keep this release's packages for the updater's rollback
 install -d -m 700 "/var/lib/couchbox/updates/$version"
 cp "$W"/*.deb "$W/release.json" "/var/lib/couchbox/updates/$version/"

@@ -4,6 +4,8 @@ import json
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from couchbox import paths, secrets, settings
 
 REPO = Path(__file__).resolve().parents[2]
@@ -35,7 +37,7 @@ mode = "dictation"
 stt_url = "http://192.168.1.20:8000/v1"
 llm_api_key = "test-fake-llm-key"
 [ssh]
-github_user = "someone"
+keys = ["ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0 me@laptop"]
 [tailscale]
 auth_key = "test-fake-ts-key"
 [skip]
@@ -43,7 +45,10 @@ wizard = true
 """
 
 
-def test_apply_preseed(box, runner):
+def test_apply_preseed(box, runner, monkeypatch):
+    from couchbox.daemon import api
+
+    monkeypatch.setattr(api, "_authorized_keys", lambda: box / "home/admin/.ssh/authorized_keys")
     fb = load()
     pending = fb.apply_preseed(tomllib.loads(PRESEED))
     s = settings.load()
@@ -55,7 +60,7 @@ def test_apply_preseed(box, runner):
     assert secrets.get("tailscale.auth_key") == "test-fake-ts-key"
     kf = box / "etc/NetworkManager/system-connections/couchbox-Home_Net.nmconnection"
     assert "ssid=Home Net" in kf.read_text() and "psk=test-fake-wifi-pw" in kf.read_text()
-    assert {j["job"] for j in pending} == {"geocode", "ssh_github", "tailscale_up"}
+    assert {j["job"] for j in pending} == {"geocode", "tailscale_up"}
     assert json.loads((paths.state() / "state/setup.json").read_text())["done"] is True
     # the host name, time zone and Wi-Fi country take effect at once (nothing else applies them)
     assert runner.ran("hostnamectl", "set-hostname", "livingroom")
@@ -86,3 +91,19 @@ def test_main_runs_once(box, runner):
     assert fb.main() == 0
     assert (paths.state() / "state/firstboot.done").exists()
     assert "test-fake-wifi-pw" not in (boot / "couchbox.toml").read_text()
+
+
+def test_preseed_ssh_keys_are_post_quantum_only(box, runner, monkeypatch):
+    """GitHub can't hold post-quantum keys: a github_user or an Ed25519 key leaves SSH off."""
+    from couchbox.daemon import api
+
+    ak = box / "home/admin/.ssh/authorized_keys"
+    monkeypatch.setattr(api, "_authorized_keys", lambda: ak)
+    fb = load()
+    fb.apply_preseed(tomllib.loads('[ssh]\ngithub_user = "someone"\nkeys = ["ssh-ed25519 AAAAC3Nz old@laptop"]\n'))
+    assert not settings.load()["ssh.enabled"] and not ak.exists()
+    fb.apply_preseed(tomllib.loads('[ssh]\nkeys = "ssh-mldsa44-ed25519 AAAAE3Nz new@laptop"\n'))
+    assert settings.load()["ssh.enabled"] and ak.read_text() == "ssh-mldsa44-ed25519 AAAAE3Nz new@laptop\n"
+    with pytest.raises(api.UserError, match="post-quantum"):
+        api.add_ssh_keys(["ssh-rsa AAAAB3Nz old"])
+    assert api.add_ssh_keys(["ssh-mldsa44-ed25519 AAAAE3Nz new@laptop"]) == 0  # already there
