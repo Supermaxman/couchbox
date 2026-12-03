@@ -110,7 +110,7 @@ def fast(monkeypatch):
 def make(f, home, camera="yard", start=None, end=None, speed=1200):
     e = timelapse.new_entry("camera", camera, "Yard", start or at(0, day=17), end or at(0), speed)
     timelapse.write(e, home)
-    return timelapse.Maker(f, e, home, log=lambda m: None).run()
+    return timelapse.Maker(f, e, home, log=lambda m: None, playing=lambda where: False).run()
 
 
 def test_made_by_frigate_brought_over_kept_and_taken_off_frigate(tmp_path, fast):
@@ -124,6 +124,50 @@ def test_made_by_frigate_brought_over_kept_and_taken_off_frigate(tmp_path, fast)
     assert f.calls[-1] == ("POST", "/api/exports/delete", {"ids": ["yard_ab12"]})
     kept = timelapse.read(e["id"], tmp_path)  # on the disk, for the list (and the app closed meanwhile)
     assert kept["state"] == "ready" and kept["percent"] == 100 and kept["length"] == 24 * H / 1200
+
+
+def test_plays_from_frigate_while_its_brought_over_and_stays_there_while_played(tmp_path, fast):
+    seen = {}
+
+    class Copying(FakeFrigate):
+        def request(self, method, path, stream=False, **kw):
+            if path.startswith("/exports/"):  # being copied: listed as playable from Frigate's copy
+                seen["copying"] = timelapse.listing(timelapse.read(entry["id"], tmp_path))
+            return super().request(method, path, stream, **kw)
+
+    plays = []
+
+    def playing(where):  # the Frigate app plays Frigate's copy, until two looks after it's on the TV
+        plays.append((where, timelapse.read(entry["id"], tmp_path)["state"], any(c[1] == "/api/exports/delete" for c in f.calls)))
+        return len(plays) <= 2
+
+    entry = timelapse.write(timelapse.new_entry("camera", "yard", "Yard", at(8), at(9), 600), tmp_path)
+    f = Copying()
+    e = timelapse.Maker(f, entry, tmp_path, log=lambda m: None, playing=playing).run()
+    assert seen["copying"]["state"] == "making" and seen["copying"]["stream"] == "/exports/yard_x_ab12.mp4"
+    assert plays == [("/exports/yard_x_ab12.mp4", "ready", False)] * 3  # listed as on the TV; Frigate's kept meanwhile
+    assert f.calls[-1] == ("POST", "/api/exports/delete", {"ids": ["yard_ab12"]})
+    assert e["state"] == "ready" and timelapse.listing(e)["stream"] == "" and e["file"]
+
+
+def test_a_copy_broken_off_leaves_nothing_half_done(tmp_path, fast):
+    class Broken(Reply):
+        def iter_content(self, n):
+            yield b"mp4 "
+            raise ConnectionError("the Wi-Fi dropped")
+
+    class Dropping(FakeFrigate):
+        def request(self, method, path, stream=False, **kw):
+            if path.startswith("/exports/"):
+                self.calls.append((method, path, None))
+                return Broken(200, data=b"mp4 bytes")
+            return super().request(method, path, stream, **kw)
+
+    f = Dropping()
+    e = make(f, tmp_path)
+    assert e["state"] == "failed" and "Wi-Fi" in e["error"] and timelapse.listing(e)["stream"] == ""
+    assert not list((tmp_path / ".local/share/couchbox-timelapse").glob("*.part*"))
+    assert f.calls[-1][1] == "/api/exports/delete"
 
 
 def test_a_frigate_that_refuses_the_fast_way_makes_it_the_slower_way(tmp_path, fast):

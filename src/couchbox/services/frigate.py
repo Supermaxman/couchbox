@@ -7,7 +7,13 @@
   relay      a small HTTP server on 127.0.0.1 behind a random path, which the QML (images) and
              mpv (video) use instead of Frigate itself, so neither needs the cookie:
                <relay>/f/<path>               any GET on Frigate (snapshots, review thumbnails,
-                                              recordings as HLS from /vod/...), cookie added
+                                              recordings as HLS from /vod/..., a timelapse being
+                                              copied from /exports/...), cookie added. A
+                                              recording's playlist, its header and first AHEAD
+                                              pieces are asked for at once (Ahead), not one
+                                              after another as mpv would: Frigate takes ~0.3 s
+                                              over each of the last hour's (it caches only
+                                              older ones), so a fresh alert started in 1.5-2.4 s
                <relay>/live/<stream>.mp4      live video: Frigate's go2rtc MSE websocket
                                               (/live/mse/api/ws?src=<stream>, the one live route
                                               behind its login), unwrapped into one fMP4 stream
@@ -30,6 +36,8 @@ import urllib.parse
 import requests
 
 TIMEOUT = (8, 30)
+AHEAD = 2  # a recording's first pieces fetched with its playlist (mpv opens two before it plays)
+AHEAD_FOR = 30.0  # seconds one fetched ahead waits for mpv to ask for it
 COOKIE = "frigate_token"
 # what mpv/ffmpeg can take from go2rtc's MSE stream: H.264 (cameras send PCMA audio, which MSE
 # can't carry, so the stream is video only unless go2rtc transcodes audio to AAC)
@@ -312,10 +320,15 @@ class Frigate:
         return {"ok": True}
 
     def recording(self, camera, start, end, pad=3):
-        """HLS of the recording around a review item (through the relay)."""
+        """HLS of the recording around a review item (through the relay, which starts on it now:
+        the player asks for it a moment later)."""
         end = end or time.time()
         path = f"vod/{camera}/start/{int(start - pad)}/end/{int(end + pad)}/index.m3u8"
-        return {"url": "demo:recording" if self.demo else self.relay_url("f/" + path)}
+        if self.demo:
+            return {"url": "demo:recording"}
+        url = self.relay_url("f/" + path)
+        self.relay.ahead("/" + path)
+        return {"url": url}
 
     def frame(self, camera, t, height=540):
         """The recorded picture at time t (the timeline's preview)."""
@@ -427,11 +440,82 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
             super().handle_error(request, client_address)
 
 
+def send(h, status, headers, chunks):
+    """An answer from Frigate passed on: its status, the headers that matter, the body as it comes."""
+    h.send_response(status)
+    for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control"):
+        if k in headers:
+            h.send_header(k, headers[k])
+    sized = "Content-Length" in headers
+    if not sized:
+        h.send_header("Transfer-Encoding", "chunked")
+    h.end_headers()
+    for chunk in chunks:
+        h.wfile.write(chunk if sized else b"%x\r\n%s\r\n" % (len(chunk), chunk))
+    if not sized:
+        h.wfile.write(b"0\r\n\r\n")
+
+
+class Ahead:
+    """A request the relay made before mpv asked for it: its answer as it arrives, passed on to
+    mpv's request as it comes (mpv's first picture needs only the start of a piece)."""
+
+    def __init__(self):
+        self.made = time.monotonic()
+        self.cond = threading.Condition()
+        self.status = 0
+        self.headers = {}
+        self.chunks = []
+        self.done = False
+        self.error = None
+
+    def start(self, status, headers):
+        with self.cond:
+            self.status, self.headers = status, dict(headers)
+            self.cond.notify_all()
+
+    def add(self, chunk):
+        with self.cond:
+            self.chunks.append(chunk)
+            self.cond.notify_all()
+
+    def finish(self, error=None):
+        with self.cond:
+            self.done, self.error = True, error
+            self.cond.notify_all()
+
+    def _chunks(self):
+        i = 0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: len(self.chunks) > i or self.done, timeout=TIMEOUT[1])
+                got, done, error = self.chunks[i:], self.done, self.error
+            i += len(got)
+            yield from got
+            if done and i >= len(self.chunks):
+                if error is not None:
+                    raise ConnectionError(f"fetched ahead: {error}")
+                return
+
+    def serve(self, h):
+        """Pass it on; False when it failed before its answer began (ask Frigate again)."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.status or self.done, timeout=TIMEOUT[1])
+            if not self.status:
+                if isinstance(self.error, SignInNeeded):
+                    raise self.error
+                return False
+        send(h, self.status, self.headers, self._chunks())
+        return True
+
+
 class Relay:
     """127.0.0.1:<port>/<secret>/... -> Frigate with the cookie (see the module docstring)."""
 
     def __init__(self, frigate):
         self.f = frigate
+        self.lock = threading.Lock()
+        self.waiting = {}  # path -> Ahead: fetched before mpv asked for it
         self.secret = secrets.token_urlsafe(16)
         relay = self
 
@@ -475,22 +559,87 @@ class Relay:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def proxy(self, h, path):
-        r = self.f.request("GET", path, stream=True)
+        rng = h.headers.get("Range")
+        if rng and rng.replace(" ", "") == "bytes=0-":  # (mpv's ffmpeg asks so for every file: all of it)
+            rng = None
+        a = None if rng else self.take(path)
+        if a is None and not rng and path.startswith("/vod/") and path.split("?")[0].endswith(".m3u8"):
+            a = self.ahead(path)
+        if a is not None and a.serve(h):
+            return
+        r = self.f.request("GET", path, stream=True, headers={"Range": rng} if rng else None)
         with r:
-            h.send_response(r.status_code)
-            for k in ("Content-Type", "Content-Length", "Cache-Control"):
-                if k in r.headers:
-                    h.send_header(k, r.headers[k])
-            if "Content-Length" not in r.headers:
-                h.send_header("Transfer-Encoding", "chunked")
-            h.end_headers()
-            for chunk in r.iter_content(64 * 1024):
-                if "Content-Length" in r.headers:
-                    h.wfile.write(chunk)
-                else:
-                    h.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-            if "Content-Length" not in r.headers:
-                h.wfile.write(b"0\r\n\r\n")
+            send(h, r.status_code, r.headers, r.iter_content(64 * 1024))
+
+    # ---- fetched ahead
+    def ahead(self, path):
+        """Start fetching a recording's playlist, then its first pieces (_pieces); its Ahead."""
+        with self.lock:
+            now = time.monotonic()
+            for k in [k for k, x in self.waiting.items() if now - x.made > AHEAD_FOR]:
+                del self.waiting[k]
+            if path in self.waiting:
+                return self.waiting[path]
+            self.waiting[path] = a = Ahead()
+        threading.Thread(target=self._fetch, args=(path, a, True), daemon=True).start()
+        return a
+
+    def take(self, path):
+        """What was fetched ahead for path (a playlist stays: mpv asks for it twice)."""
+        with self.lock:
+            if path.split("?")[0].endswith(".m3u8"):
+                return self.waiting.get(path)
+            return self.waiting.pop(path, None)
+
+    def _fetch(self, path, a, playlist=False, then=None):
+        """Fetch path into a; then: [path, Ahead, then] to start once its answer begins."""
+        try:
+            with self.f.request("GET", path, stream=True) as r:
+                a.start(r.status_code, r.headers)
+                if then:
+                    self._go(*then)
+                    then = None
+                for chunk in r.iter_content(64 * 1024):
+                    a.add(chunk)
+            if playlist and a.status == 200:  # (before mpv has the playlist: then it asks for them)
+                self._pieces(path, b"".join(a.chunks).decode("utf-8", "replace"))
+            a.finish()
+        except Exception as err:  # noqa: BLE001 - asked for again when mpv wants it
+            a.finish(err)
+            if then:
+                self._go(*then)
+
+    def _go(self, path, a, then=None):
+        threading.Thread(target=self._fetch, args=(path, a, False, then), daemon=True).start()
+
+    def _pieces(self, path, playlist):
+        """Fetch a playlist's header and first piece at once, and each of the next AHEAD - 1 as
+        the answer for the one before begins: Frigate works on them one at a time, and the
+        first piece, which the first picture needs, mustn't wait behind the second."""
+        headers, pieces = [], []
+        for line in playlist.splitlines():
+            line = line.strip()
+            if line.startswith("#EXT-X-MAP:") and 'URI="' in line:
+                headers.append(line.split('URI="', 1)[1].split('"', 1)[0])
+            elif line and not line.startswith("#"):
+                pieces.append(line)
+                if len(pieces) >= AHEAD:
+                    break
+        todo = []
+        with self.lock:
+            for u in headers + pieces:
+                full = urllib.parse.urljoin(path, u)
+                if "://" in u or full in self.waiting:  # (elsewhere: mpv asks for it itself)
+                    continue
+                self.waiting[full] = b = Ahead()
+                todo.append((u in pieces, full, b))
+        chain = None
+        for _piece, full, b in reversed([x for x in todo if x[0]]):
+            chain = [full, b, chain]
+        for _piece, full, b in [x for x in todo if not x[0]]:
+            self._go(full, b)
+        if chain:
+            self._go(*chain)
 
     def live(self, h, stream):
         ws = self.f.open_live(stream)

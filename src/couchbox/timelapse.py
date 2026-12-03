@@ -5,7 +5,9 @@ stretches left out.
 
 Frigate makes each one (its export with our own speed: POST /api/export/custom/..., ffmpeg's
 setpts), the TV brings the file over and keeps it (seeking in it works from the disk), and the
-export is then taken off Frigate's Exports page. From KEYFRAMES_FROM up Frigate reads only the
+export is then taken off Frigate's Exports page. A camera's plays as soon as Frigate has made it:
+from Frigate's copy (stream, through the Frigate app's relay) while the TV's is coming, which is
+taken off Frigate once the TV has its own and isn't playing Frigate's (at most LINGER later). From KEYFRAMES_FROM up Frigate reads only the
 recordings' keyframes, and of those only one for each frame of the timelapse (the rest are
 dropped before they're decoded: a whole day in under two minutes); slower speeds read every
 frame and are offered for the last hour only. A Frigate that won't take that (an older one, or a
@@ -19,7 +21,9 @@ Files (the TV user's):
   ~/.local/share/couchbox-timelapse/<id>.json   {id, kind (camera | directed), camera,
                                                 cameraLabel, start, end, speed, made, state
                                                 (making | ready | failed), percent, error, file,
-                                                updated, shots (directed: [{camera, label,
+                                                updated, stream (while the file is coming:
+                                                Frigate's copy, /exports/...), shots
+                                                (directed: [{camera, label,
                                                 start, end, at}], at: its second in the video)}
   ~/.local/share/couchbox-timelapse/<id>.mp4    the oldest go once they hold more than KEEP_BYTES
 """
@@ -55,6 +59,11 @@ STALE = 120  # ... one that hasn't for this long was stopped (the TV restarted)
 FAILED_FOR = 2 * 86400  # one that failed stays on the list this long
 NAME = "Couchbox timelapse"
 AT_ONCE = 3  # Frigate makes this many exports at a time (record.export.max_concurrent)
+LINGER = 3 * 3600  # seconds Frigate's copy stays while the TV plays it (then it goes anyway)
+# bytes a second a camera's copy takes, so it can play from Frigate meanwhile: at full speed over
+# the TV's Wi-Fi (~25 Mbit/s) the copy took all of it, and Frigate's took 5-11 s to its first
+# picture (0.3 s with the copy at this)
+SHARE = 1_000_000
 
 # the directed timelapse
 LIVE = away.PEOPLE | away.ANIMALS
@@ -289,6 +298,7 @@ def listing(e: dict[str, Any], now: float | None = None) -> dict[str, Any]:
         "percent": float(e.get("percent") or 0),
         "error": "No recordings then" if "no recordings" in (e.get("error") or "") else "Couldn't be made",
         "file": e.get("file") or "",
+        "stream": (e.get("stream") or "") if e.get("state") == "making" and not e.get("file") else "",
         "artCamera": art.get("camera") or "",
         "artTime": round(((art.get("start") or 0) + (art.get("end") or 0)) / 2 / 60) * 60,
         "start": e["start"],
@@ -305,7 +315,10 @@ class Gone(Exception):
 
 class Export:
     """One Frigate export, brought to path: run() waits for Frigate (progress(percent) as it
-    goes), fetches it and takes it off Frigate's Exports page."""
+    goes), fetches it and takes it off Frigate's Exports page. made(where): Frigate has it (its
+    path on Frigate's web server), playable from there; fetched(): the TV has it; playing(where):
+    whether Frigate's copy is being played (it stays until it isn't); rate: the copy's bytes a
+    second at most (0: as fast as it comes)."""
 
     def __init__(
         self,
@@ -316,9 +329,14 @@ class Export:
         speed: int,
         path: Path,
         progress: Callable[[float, str], None] = lambda p, step: None,
+        made: Callable[[str], None] = lambda where: None,
+        fetched: Callable[[], None] = lambda: None,
+        playing: Callable[[str], bool] = lambda where: False,
+        rate: float = 0,
     ):
         self.f, self.camera, self.start, self.end, self.speed = f, camera, int(start), int(end), int(speed)
         self.path, self.progress = path, progress
+        self.made, self.fetched, self.playing, self.rate = made, fetched, playing, rate
         self.export_id = ""
 
     def run(self) -> Path:
@@ -330,7 +348,12 @@ class Export:
                     raise
                 self._forget()
                 where = self._export(fast=False)
+            self.made(where)
             self._fetch(where)
+            self.fetched()
+            until = time.time() + LINGER
+            while time.time() < until and self.playing(where):
+                time.sleep(POLL * 15)
             return self.path
         finally:
             self._forget()
@@ -373,17 +396,23 @@ class Export:
         self.progress(0.0, "fetching")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".part")
-        with self.f.request("GET", where, stream=True, timeout=(8, 120)) as r:
-            r.raise_for_status()
-            total = int(r.headers.get("Content-Length") or 0)
-            got = 0
-            with open(tmp, "wb") as out:
-                for chunk in r.iter_content(512 * 1024):
-                    out.write(chunk)
-                    got += len(chunk)
-                    if total:
-                        self.progress(100 * got / total, "fetching")
-        os.replace(tmp, self.path)
+        try:
+            with self.f.request("GET", where, stream=True, timeout=(8, 120)) as r:
+                r.raise_for_status()
+                total = int(r.headers.get("Content-Length") or 0)
+                got, began = 0, time.monotonic()
+                with open(tmp, "wb") as out:
+                    for chunk in r.iter_content(512 * 1024):
+                        out.write(chunk)
+                        got += len(chunk)
+                        if total:
+                            self.progress(100 * got / total, "fetching")
+                        if self.rate:  # (it plays from Frigate meanwhile: room on the Wi-Fi for that)
+                            time.sleep(max(0.0, began + got / self.rate - time.monotonic()))
+            os.replace(tmp, self.path)
+        except BaseException:  # (removed meanwhile, or the copy broke off: not kept half-done)
+            tmp.unlink(missing_ok=True)
+            raise
 
     def _forget(self) -> None:
         """Take it off Frigate's Exports page (it's on the TV now, or wasn't wanted)."""
@@ -400,11 +429,30 @@ class Export:
             time.sleep(POLL * 10)
 
 
+def frigate_app_plays(where: str) -> bool:
+    """Whether the Frigate app on this TV is playing Frigate's copy of an export now."""
+    from couchbox import appctl
+
+    try:
+        if not appctl.running("frigate"):
+            return False
+        return str(appctl.call("frigate", {"op": "state"}, timeout=5).get("stream") or "").endswith(where)
+    except Exception:  # noqa: BLE001 - not answering: not playing it
+        return False
+
+
 class Maker:
     """Makes a kept entry (state making), writing how far along it is into its file."""
 
-    def __init__(self, f: Any, e: dict[str, Any], home: Path | None = None, log: Callable[[str], None] = print):
-        self.f, self.e, self.home, self.log = f, e, home, log
+    def __init__(
+        self,
+        f: Any,
+        e: dict[str, Any],
+        home: Path | None = None,
+        log: Callable[[str], None] = print,
+        playing: Callable[[str], bool] = frigate_app_plays,
+    ):
+        self.f, self.e, self.home, self.log, self.playing = f, e, home, log, playing
         self.lock = threading.Lock()
         self.said = 0.0
 
@@ -430,7 +478,7 @@ class Maker:
         except Exception as err:  # noqa: BLE001 - said on the page
             self.log(f"timelapse {self.e['id']}: {err}")
             try:
-                self._set(force=True, state="failed", error=str(err) or err.__class__.__name__)
+                self._set(force=True, state="failed", error=str(err) or err.__class__.__name__, stream="")
             except Gone:
                 pass
         return self.e
@@ -442,8 +490,22 @@ class Maker:
         def progress(p: float, step: str) -> None:
             self._set(percent=round(p * 0.9 if step == "making" else 90 + p / 10, 1), step=step)
 
-        Export(self.f, e["camera"], e["start"], e["end"], e["speed"], path, progress).run()
-        e.update(file=str(path), length=(e["end"] - e["start"]) / e["speed"])
+        def fetched() -> None:  # listed as ready now (Frigate's copy may stay a while: Export)
+            self._set(force=True, file=str(path), length=(e["end"] - e["start"]) / e["speed"], stream="", state="ready", percent=100.0)
+
+        Export(
+            self.f,
+            e["camera"],
+            e["start"],
+            e["end"],
+            e["speed"],
+            path,
+            progress,
+            made=lambda where: self._set(force=True, stream=where, length=(e["end"] - e["start"]) / e["speed"]),
+            fetched=fetched,
+            playing=self.playing,
+            rate=SHARE,
+        ).run()
 
     def _directed(self) -> None:
         """Each shot an export of its own (AT_ONCE at a time), then put end to end on the TV."""
@@ -722,7 +784,7 @@ def retry(eid: str, home: Path | None = None, spawn: Callable[[list[str]], None]
     if not e or e.get("state") != "failed":
         return e
     if e.get("kind") == "directed":
-        e.update(state="making", percent=0.0, error="")
+        e.update(state="making", percent=0.0, error="", stream="")
         write(e, home)
         day = datetime.date.fromtimestamp(e["start"]).isoformat()
         (spawn or _spawn)(["/usr/lib/couchbox/bin/couchbox-timelapse", "--directed", day])
@@ -778,4 +840,5 @@ def demo_saved(now: float | None = None) -> list[dict[str, Any]]:
     for i, r in enumerate(rows[2:], 2):
         r.update(state="ready", file="demo:recording", made=y + 3600 * (20 - 6 * i))
     rows[4].update(state="failed", error="Frigate kept no recordings of that camera then.", file="")
+    rows[3].update(state="making", percent=94.0, step="fetching", stream="demo:recording", file="")  # made: plays while it's saved
     return rows
