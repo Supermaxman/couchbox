@@ -62,9 +62,10 @@ FocusScope {
         z: 1
         visible: !!shot && !view.loading && !view.problem && controls.mode !== "controls"
         x: 60 * F.u; y: 48 * F.u
-        width: widest.width + 36 * F.u; height: whereText.implicitHeight + 16 * F.u    // (as wide as the camera's longest time: it holds still)
+        width: widest.width + 36 * F.u; height: whereText.implicitHeight + 16 * F.u    // (as wide as its longest camera and time: it holds still)
         radius: 8 * F.u; color: "#b3000000"
-        TextMetrics { id: widest; font: whereText.font; text: (where.shot ? where.shot.label : "") + "  ·  00:00 PM" }
+        readonly property string longest: shots.reduce((a, s) => s.label.length > a.length ? s.label : a, "")
+        TextMetrics { id: widest; font: whereText.font; text: where.longest + "  ·  00:00 PM" }
         Text {
             id: whereText
             anchors { left: parent.left; leftMargin: 18 * F.u; verticalCenter: parent.verticalCenter }

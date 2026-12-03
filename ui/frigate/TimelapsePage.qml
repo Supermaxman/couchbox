@@ -4,7 +4,7 @@
 // (couchbox-timelapse: it carries on when the app is closed), and it's kept: Saved lists every
 // one, the newest first, with the day's directed timelapse (every camera, made at 5 pm).
 // Up/Down move. Left/Right (or OK) step a choice; OK on Make starts one; Right from Make goes to
-// Saved, where OK plays one (removes one that failed) and Left comes back. Left on Make, and
+// Saved, where OK plays one (makes one that failed again) and Left comes back. Left on Make, and
 // Back, go to the sidebar.
 import QtQuick
 
