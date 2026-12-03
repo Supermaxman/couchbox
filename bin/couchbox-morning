@@ -1,6 +1,7 @@
 #!/usr/bin/python3
-"""couchbox-morning: makes the morning show (couchbox.show) overnight, and on weekdays Today at
-home (couchbox.dayreel) once its hours are over. Runs in the TV session as the TV user
+"""couchbox-morning: makes the morning show (couchbox.show) overnight, on weekdays Today at
+home (couchbox.dayreel) once its hours are over, and every day at 5 pm the day's directed
+timelapse (couchbox.timelapse: every camera, cutting to the people and animals). Runs in the TV session as the TV user
 (couchbox-morning.service), with the Frigate and YouTube apps' saved sign-ins.
 
 From 04:00, once the TV has been idle for 20 minutes (no remote press, nothing playing) and the
@@ -27,7 +28,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from couchbox import away, dayreel, paths, reels, session, settings, show
+from couchbox import away, dayreel, paths, reels, session, settings, show, timelapse
 
 EVERY = 60            # seconds between looks at the clock
 TRIES = 3             # makes a morning (one that fails: again half an hour later)
@@ -281,9 +282,34 @@ def run_day(now, s, st):
         log(f"no Today at home this time: {err}")
 
 
+def run_directed(now, s, st):
+    """The day's directed timelapse (couchbox.timelapse) from DIRECTED_HOUR (TRIES times at most,
+    RETRY apart); it's made in Frigate, so the TV being in use doesn't hold it up."""
+    w = timelapse.directed_window(now) if s["media.frigate.url"] else None
+    if not w:
+        return
+    day, start, end = w
+    if st.get("day") != day:
+        st.clear()
+        st.update(day=day, tries=0, at=0.0, done=False)
+    e = timelapse.read(timelapse.directed_id(day))
+    if st["done"] or (e and e.get("state") == "ready") or st["tries"] >= TRIES or now - st["at"] < RETRY:
+        return
+    st["tries"], st["at"] = st["tries"] + 1, now
+    try:
+        f = Maker().frigate(s)
+        if not f:
+            return
+        e = timelapse.make_directed(f, day, start, end, log=log)
+        st["done"] = not e or e["state"] == "ready"
+    except Exception as err:               # noqa: BLE001 - again in half an hour
+        log(f"no directed timelapse this time: {err}")
+
+
 def run():
     tries, tried_at, day = 0, 0.0, None
     day_st = {"tries": 0, "at": 0.0}
+    directed_st = {}
     said = ""
     while True:
         try:
@@ -293,6 +319,7 @@ def run():
                 tries, day = 0, show.today(now)
                 day_st = {"tries": 0, "at": 0.0}
             run_day(now, s, day_st)
+            run_directed(now, s, directed_st)
             wait = ""
             if not s["home.morning"]:
                 wait = "off in Settings"

@@ -63,6 +63,7 @@ def save(kind: str, clips: list[dict[str, Any]], since: float, until: float, hom
     if not kept:
         shutil.rmtree(d, ignore_errors=True)
         return None
+    kept.sort(key=lambda c: c.get("at") or 0)  # (in time order: the morning show's night, then the day before, as one)
     entry = {"id": rid, "kind": kind, "since": since, "until": until, "made": time.time(), "clips": kept}
     away.write_json(d / "reel.json", entry)
     prune(home)
@@ -77,7 +78,7 @@ def all_reels(home: Path | None = None) -> list[dict[str, Any]]:
         for d in root.iterdir():
             r = away.read_json(d / "reel.json")
             if isinstance(r, dict) and r.get("clips"):
-                out.append(r)
+                out.append(in_order(r))
     return sorted(out, key=lambda r: -(r.get("until") or 0))
 
 
@@ -85,7 +86,12 @@ def get(rid: str, home: Path | None = None) -> dict[str, Any] | None:
     if not re.fullmatch(r"[\w-]{1,64}", rid or ""):
         return None
     r = away.read_json(archive_dir(home) / rid / "reel.json")
-    return r if isinstance(r, dict) and r.get("clips") else None
+    return in_order(r) if isinstance(r, dict) and r.get("clips") else None
+
+
+def in_order(r: dict[str, Any]) -> dict[str, Any]:
+    """A reel with its clips in time order (reels kept before 0.32 weren't always)."""
+    return dict(r, clips=sorted(r["clips"], key=lambda c: c.get("at") or 0))
 
 
 def ids(kind: str, day: datetime.date, home: Path | None = None) -> set[str]:

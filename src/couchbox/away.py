@@ -402,9 +402,8 @@ def score(c: dict[str, Any]) -> float:
 
 
 def choose(cands: list[dict[str, Any]], n: int = MAX_CLIPS) -> list[dict[str, Any]]:
-    """The reel: the best n (at most PER_CAMERA a camera, picks on one camera APART), outside
-    first, then the pets, each in time order. When both have something, each gets a place or
-    more. Dull clips (a dog standing still) only make up a reel of three; once the model has
+    """The reel: the best n (at most PER_CAMERA a camera, picks on one camera APART), in time
+    order. When both outside and the pets have something, each gets a place or more. Dull clips (a dog standing still) only make up a reel of three; once the model has
     looked, what it didn't look at (a moment Frigate kept no pictures of) is left out."""
     if any(c.get("lively") is not None for c in cands):  # the model looked: only what it looked at
         cands = [c for c in cands if c.get("lively") is not None]
@@ -428,7 +427,7 @@ def choose(cands: list[dict[str, Any]], n: int = MAX_CLIPS) -> list[dict[str, An
         if c not in picked and fits(c) and not empty and not (dull and len(picked) >= 3):
             picked.append(c)
     picked = picked[:n]
-    return sorted(picked, key=lambda c: (c["section"] != "outside", c["start"]))
+    return sorted(picked, key=lambda c: c["start"])
 
 
 def clip_window(c: dict[str, Any], clip: float = CLIP) -> tuple[float, float]:

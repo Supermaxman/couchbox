@@ -1,8 +1,11 @@
 // Timelapse: a camera's recordings sped up (couchbox.timelapse): which camera, over when (the
 // last hour, the last 3 hours, today so far, yesterday) and how fast (2x to 1200x, the speeds
-// that make a sensible length for that time). Frigate makes it; it plays here when it's ready.
-// Up/Down move. Left/Right (or OK) step a choice; OK on Make starts it, and again stops it.
-// Left on Make, and Back, go to the sidebar.
+// that make a sensible length for that time). Frigate makes it in the background
+// (couchbox-timelapse: it carries on when the app is closed), and it's kept: Saved lists every
+// one, the newest first, with the day's directed timelapse (every camera, made at 5 pm).
+// Up/Down move. Left/Right (or OK) step a choice; OK on Make starts one; Right from Make goes to
+// Saved, where OK plays one (makes one that failed again) and Left comes back. Left on Make, and
+// Back, go to the sidebar.
 import QtQuick
 
 FocusScope {
@@ -14,10 +17,10 @@ FocusScope {
     property int spanIdx: 0
     property int speedIdx: 0
     property int idx: 0
-    property int job: 0                      // the one being made (0: none)
-    property var st: ({})                    // its state: {state, percent, file, error}
-    property var madeOver: ({})              // the times it covers
-    property var done: null                  // made while this page was out of sight: played from Make
+    property int zone: 0                     // 0 the choices, 1 Saved
+    property int si: 0                       // Saved's current row
+    property var saved: []                   // timelapse.listing()s: [{id, title, when, detail, state, percent, error, file, ...}]
+    property var was: ({})                   // id -> state, to say when one being made is ready
     signal toRail()
     signal play(var item)
 
@@ -25,16 +28,12 @@ FocusScope {
     readonly property var span: spans[spanIdx] || null
     readonly property var speeds: span ? span.speeds : []
     readonly property var speed: speeds[speedIdx] || null
-    readonly property bool making: job > 0
+    readonly property bool anyMaking: saved.some(x => x.state === "making")
     readonly property var rows: [
         {key: "camera", label: "Camera", value: cam.label},
         {key: "span", label: "When", value: span ? span.label : ""},
         {key: "speed", label: "Speed", value: speed ? speed.label : "", sub: speed ? speed.lengthLabel + " of video" : ""},
-        {key: "make", label: making ? "Making the timelapse" : done ? "Play the timelapse" : "Make timelapse",
-         value: making ? Math.floor(st.percent || 0) + "%" : "",
-         sub: making ? (st.state === "fetching" ? "Bringing it to the TV" : "Frigate is speeding it up")
-                     : done ? done.cameraLabel + "  ·  " + done.when
-                     : speed ? "Ready in about " + ready(speed.ready) : ""}
+        {key: "make", label: "Make timelapse", value: "", sub: speed ? "Ready in about " + ready(speed.ready) : ""}
     ]
 
     function ready(s) { return s < 50 ? "a minute" : Math.round(s / 60) + " min"; }
@@ -50,58 +49,74 @@ FocusScope {
             speedIdx = j >= 0 ? j : (span ? span.best : 0);
             loading = false;
         }, e => { problem = e; loading = false; });
+        refresh();
     }
-    onVisibleChanged: if (visible && !making) load()
+    function took(list) {                    // a new list: say which ones are ready since the last
+        const before = was, now = {};
+        for (const x of list) {
+            now[x.id] = x.state;
+            if (before[x.id] === "making" && x.state === "ready") F.toast("The timelapse is ready: " + x.title + ".");
+            else if (before[x.id] === "making" && x.state === "failed") F.toast(x.error || "The timelapse couldn't be made.");
+        }
+        was = now;
+        const curId = saved[si] ? saved[si].id : "";
+        if (JSON.stringify(list) !== JSON.stringify(saved)) saved = list;
+        const keep = saved.findIndex(x => x.id === curId);   // a new one on top: the focus stays on the same one
+        si = Math.max(0, Math.min(keep >= 0 ? keep : si, saved.length - 1));
+        if (!saved.length) zone = 0;
+    }
+    function refresh() { F.call("timelapseList", {}, r => took(r.saved)); }
+    onVisibleChanged: if (visible) load()
     function show(camera) {                  // from a camera full screen: that camera
         const i = F.cameras.findIndex(c => c.name === camera);
         if (i >= 0) camIdx = i;
-        idx = 0;
+        idx = 0; zone = 0;
     }
 
     function step(key, d) {
-        if (making) return;
-        done = null;
         if (key === "camera") camIdx = (camIdx + d + F.cameras.length) % Math.max(1, F.cameras.length);
         else if (key === "span" && spans.length) { spanIdx = (spanIdx + d + spans.length) % spans.length; speedIdx = span.best; }
         else if (key === "speed" && speeds.length) speedIdx = Math.max(0, Math.min(speeds.length - 1, speedIdx + d));
     }
     function make() {
-        if (making) { stop(); F.toast("Stopped."); return; }
-        if (done) { const d = done; done = null; play(d); return; }
         if (!cam.name || !speed) return;
-        st = {state: "making", percent: 0};
-        F.call("timelapseMake", {camera: cam.name, span: span.key, speed: speed.speed},
-               r => { job = r.job; madeOver = {start: r.start, end: r.end, label: span.label, hours: span.hours, speed: speed.label}; poll.start(); },
-               e => { st = {}; F.toast(e); });
+        F.call("timelapseMake", {camera: cam.name, label: cam.label, span: span.key, speed: speed.speed},
+               r => {
+                   took(r.saved);
+                   const i = saved.findIndex(x => x.id === r.id), x = saved[i];
+                   if (x && x.state === "ready") { si = i; open(x); }
+                   else F.toast("Making it. It's under Saved.");
+               },
+               e => F.toast(e));
     }
-    function stop() { poll.stop(); job = 0; st = {}; F.call("timelapseCancel", {}); }
-    Timer {
-        id: poll
-        interval: 1000; repeat: true
-        onTriggered: {
-            const n = page.job;
-            F.call("timelapseState", {job: n}, r => {
-                if (n !== page.job) return;
-                page.st = r;
-                if (r.state === "ready") {
-                    poll.stop(); page.job = 0;
-                    page.done = ({id: "", camera: "", file: r.file, cameraLabel: page.cam.label, fromTimeline: true, live: false, reviewed: true,
-                               kinds: [], names: [], severity: "", start: page.madeOver.start, end: page.madeOver.end,
-                               timelapse: "Timelapse, " + page.madeOver.speed, when: page.madeOver.label + "  ·  " + page.madeOver.hours});
-                    page.st = {};
-                    if (page.visible && page.activeFocus) { const d = page.done; page.done = null; page.play(d); }
-                    else F.toast("The timelapse is ready: it's under Timelapse.");
-                } else if (r.state === "failed") { poll.stop(); page.job = 0; page.st = {}; F.toast(r.error || "That didn't work."); }
-            });
-        }
+    function open(x) {
+        if (!x) return;
+        if (x.state === "making") { F.toast("Still making it: " + Math.floor(x.percent) + "%."); return; }
+        if (x.state === "failed") { F.call("timelapseRetry", {id: x.id}, r => took(r.saved), e => F.toast(e)); F.toast("Making it again."); return; }
+        play({id: "", camera: "", file: x.file, cameraLabel: x.title, fromTimeline: true, live: false, reviewed: true,
+              kinds: [], names: [], severity: "", start: x.start, end: x.end, speed: x.speed, shots: x.shots,
+              timelapse: "Timelapse, " + x.speed + "x", when: x.when});
+    }
+    Timer {                                  // one being made: how far along
+        interval: 2000; repeat: true
+        running: page.visible && page.anyMaking
+        onTriggered: page.refresh()
     }
 
-    Keys.onUpPressed: idx = Math.max(0, idx - 1)
-    Keys.onDownPressed: idx = Math.min(rows.length - 1, idx + 1)
-    Keys.onLeftPressed: { if (rows[idx].key === "make") toRail(); else step(rows[idx].key, -1); }
-    Keys.onRightPressed: if (rows[idx].key !== "make") step(rows[idx].key, 1)
-    Keys.onReturnPressed: rows[idx].key === "make" ? make() : step(rows[idx].key, 1)
-    Keys.onEnterPressed: rows[idx].key === "make" ? make() : step(rows[idx].key, 1)
+    Keys.onUpPressed: { if (zone === 1) si = Math.max(0, si - 1); else idx = Math.max(0, idx - 1); }
+    Keys.onDownPressed: { if (zone === 1) si = Math.min(saved.length - 1, si + 1); else idx = Math.min(rows.length - 1, idx + 1); }
+    Keys.onLeftPressed: {
+        if (zone === 1) { zone = 0; idx = rows.length - 1; }
+        else if (rows[idx].key === "make") toRail();
+        else step(rows[idx].key, -1);
+    }
+    Keys.onRightPressed: {
+        if (zone === 1) return;
+        if (rows[idx].key === "make") { if (saved.length) zone = 1; }
+        else step(rows[idx].key, 1);
+    }
+    Keys.onReturnPressed: zone === 1 ? open(saved[si]) : rows[idx].key === "make" ? make() : step(rows[idx].key, 1)
+    Keys.onEnterPressed: zone === 1 ? open(saved[si]) : rows[idx].key === "make" ? make() : step(rows[idx].key, 1)
 
     Column {                                     // the title
         id: head
@@ -135,7 +150,7 @@ FocusScope {
                 id: row
                 required property var modelData
                 required property int index
-                readonly property bool cur: page.activeFocus && page.idx === index
+                readonly property bool cur: page.activeFocus && page.zone === 0 && page.idx === index
                 readonly property bool primary: modelData.key === "make"
                 width: list.width
                 height: (modelData.sub ? 96 : 78) * F.u
@@ -144,24 +159,6 @@ FocusScope {
                 color: primary ? (cur ? F.accent : "#1d4ed8") : cur ? F.panel2 : F.panel
                 border.color: cur ? F.focus : F.line
                 border.width: (cur ? 3 : 1) * F.u
-                opacity: page.making && !primary ? 0.55 : 1
-                Rectangle {                          // making: how far along
-                    visible: row.primary && page.making
-                    width: parent.width * Math.max(0.02, (page.st.percent || 0) / 100); height: parent.height
-                    color: "#ffffff"; opacity: 0.16
-                    Behavior on width { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
-                }
-                Rectangle {                          // and that it's moving
-                    visible: row.primary && page.making
-                    width: 160 * F.u; height: parent.height
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: "#00ffffff" }
-                        GradientStop { position: 0.5; color: "#26ffffff" }
-                        GradientStop { position: 1; color: "#00ffffff" }
-                    }
-                    NumberAnimation on x { running: row.primary && page.making && page.visible; from: -160 * F.u; to: row.width; duration: 1600; loops: Animation.Infinite }
-                }
                 Column {
                     anchors { left: parent.left; leftMargin: 28 * F.u; right: value.left; rightMargin: 20 * F.u; verticalCenter: parent.verticalCenter }
                     spacing: 4 * F.u
@@ -172,14 +169,14 @@ FocusScope {
                     id: value
                     anchors { right: parent.right; rightMargin: 28 * F.u; verticalCenter: parent.verticalCenter }
                     spacing: 16 * F.u
-                    readonly property bool arrows: !row.primary && row.cur && !page.making
+                    readonly property bool arrows: !row.primary && row.cur
                     Text { visible: !row.primary; opacity: value.arrows ? 1 : 0; text: "◀"; color: F.text; font.family: F.font; font.pixelSize: 26 * F.u }
                     Text {
                         width: Math.min(implicitWidth, row.width * 0.5)
                         text: row.modelData.value || ""
                         elide: Text.ElideRight
-                        color: row.primary ? "white" : row.cur ? F.text : F.text2
-                        font.family: F.font; font.pixelSize: 26 * F.u; font.weight: row.primary ? Font.DemiBold : Font.Normal
+                        color: row.cur ? F.text : F.text2
+                        font.family: F.font; font.pixelSize: 26 * F.u
                     }
                     Text { visible: !row.primary; opacity: value.arrows ? 1 : 0; text: "▶"; color: F.text; font.family: F.font; font.pixelSize: 26 * F.u }
                 }
@@ -188,8 +185,9 @@ FocusScope {
     }
 
     Column {                                     // the camera then (the middle of the time chosen)
-        anchors { left: list.right; leftMargin: 40 * F.u; right: parent.right; rightMargin: F.edge; top: list.top }
-        spacing: 16 * F.u
+        anchors { left: list.left; right: list.right; top: list.bottom; topMargin: 28 * F.u }
+        spacing: 14 * F.u
+        opacity: page.loading ? 0 : 1
         Rectangle {
             id: picBox
             width: parent.width; height: Math.round(width * 9 / 16)
@@ -205,9 +203,128 @@ FocusScope {
             }
             Image { id: pic; anchors.fill: parent; fillMode: Image.PreserveAspectFit; asynchronous: true; cache: false; source: picBox.want }
         }
-        Text { text: page.cam.label; color: F.text; font.family: F.font; font.pixelSize: F.tHead; font.weight: Font.DemiBold }
-        Text { text: page.span ? page.span.label + "  ·  " + page.span.hours : ""; color: F.text2; font.family: F.font; font.pixelSize: F.tMeta + 2 * F.u }
+        Row {                                    // the camera (shortened if it must be) and the whole time
+            width: parent.width
+            Text {
+                width: Math.min(implicitWidth, parent.width - hoursText.implicitWidth)
+                elide: Text.ElideRight
+                text: page.cam.label
+                color: F.text2; font.family: F.font; font.pixelSize: F.tMeta
+            }
+            Text { id: hoursText; text: page.span ? "  ·  " + page.span.hours : ""; color: F.text2; font.family: F.font; font.pixelSize: F.tMeta }
+        }
     }
+
+    Item {                                       // Saved: every one kept, and the ones being made
+        id: savedBox
+        anchors { left: list.right; leftMargin: 48 * F.u; right: parent.right; rightMargin: F.edge; top: list.top; bottom: parent.bottom; bottomMargin: 40 * F.u }
+        Row {
+            id: savedHead
+            spacing: 16 * F.u
+            Text { id: savedTitle; text: "Saved"; color: F.text; font.family: F.font; font.pixelSize: F.tHead; font.weight: Font.DemiBold }
+            Text { anchors.baseline: savedTitle.baseline; visible: page.saved.length > 0; text: page.saved.length; color: F.faint; font.family: F.font; font.pixelSize: F.tMeta }
+        }
+        Flickable {
+            id: flick
+            anchors { left: parent.left; right: parent.right; top: savedHead.bottom; topMargin: 18 * F.u; bottom: parent.bottom }
+            contentHeight: savedCol.height
+            interactive: false
+            clip: true
+            Behavior on contentY { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            function keep() {                    // the current row in sight
+                const item = savedCol.children[page.si];
+                if (!item) { contentY = 0; return; }
+                if (item.y < contentY) contentY = item.y;
+                else if (item.y + item.height > contentY + height) contentY = item.y + item.height - height;
+            }
+            Column {
+                id: savedCol
+                width: flick.width
+                spacing: 12 * F.u
+                Repeater {
+                    model: page.saved.length         // (a count: progress changes rows in place, the pictures stay)
+                    delegate: Rectangle {
+                        id: srow
+                        required property int index
+                        readonly property var modelData: page.saved[index] || ({})
+                        readonly property bool cur: page.activeFocus && page.zone === 1 && page.si === index
+                        readonly property bool making: modelData.state === "making"
+                        readonly property bool failed: modelData.state === "failed"
+                        width: savedCol.width
+                        height: 132 * F.u
+                        radius: 12 * F.u
+                        clip: true
+                        color: cur ? F.panel2 : F.panel
+                        border.color: cur ? F.focus : F.line
+                        border.width: (cur ? 3 : 1) * F.u
+                        Rectangle {                  // a picture from it
+                            id: thumb
+                            x: 14 * F.u; anchors.verticalCenter: parent.verticalCenter
+                            width: 184 * F.u; height: Math.round(width * 9 / 16)
+                            radius: 8 * F.u; color: "#111114"; clip: true
+                            Image {
+                                anchors.centerIn: parent
+                                visible: tpic.status !== Image.Ready
+                                width: 44 * F.u; height: width; sourceSize: F.sz(width, height)
+                                source: F.icon("timelapse"); opacity: 0.18
+                            }
+                            Image {
+                                id: tpic
+                                anchors.fill: parent; fillMode: Image.PreserveAspectCrop; asynchronous: true
+                                opacity: srow.failed ? 0.35 : 1
+                                source: srow.modelData.artCamera ? backend.frame(srow.modelData.artCamera, srow.modelData.artTime, Math.round(F.px(thumb.height))) : ""
+                            }
+                        }
+                        Column {
+                            anchors { left: thumb.right; leftMargin: 22 * F.u; right: parent.right; rightMargin: 24 * F.u; verticalCenter: parent.verticalCenter }
+                            spacing: 5 * F.u
+                            Text { width: parent.width; text: srow.modelData.title; color: F.text; font.family: F.font; font.pixelSize: 27 * F.u; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                            Text { width: parent.width; text: srow.modelData.when; color: F.text2; font.family: F.font; font.pixelSize: 21 * F.u; elide: Text.ElideRight }
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                text: srow.making ? "Making  ·  " + Math.floor(srow.modelData.percent) + "%"
+                                    : srow.failed ? (srow.modelData.error || "It couldn't be made.") : srow.modelData.detail
+                                color: srow.making ? F.focus : srow.failed ? F.alert : F.dim
+                                font.family: F.font; font.pixelSize: 21 * F.u
+                            }
+                        }
+                        Item {                       // being made: how far along, and that it's moving
+                            visible: srow.making
+                            anchors { left: thumb.right; leftMargin: 22 * F.u; right: parent.right; rightMargin: 24 * F.u; bottom: parent.bottom; bottomMargin: 14 * F.u }
+                            height: 5 * F.u
+                            clip: true
+                            Rectangle { anchors.fill: parent; radius: height / 2; color: "#33ffffff" }
+                            Rectangle {
+                                width: parent.width * Math.max(0.02, srow.modelData.percent / 100); height: parent.height
+                                radius: height / 2
+                                color: F.accent
+                                Behavior on width { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
+                            }
+                            Rectangle {
+                                width: 140 * F.u; height: parent.height
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0; color: "#00ffffff" }
+                                    GradientStop { position: 0.5; color: "#66ffffff" }
+                                    GradientStop { position: 1; color: "#00ffffff" }
+                                }
+                                NumberAnimation on x { running: srow.making && page.visible; from: -140 * F.u; to: srow.width; duration: 1600; loops: Animation.Infinite }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text {
+            anchors { left: parent.left; right: parent.right; top: flick.top; topMargin: 8 * F.u }
+            visible: !page.saved.length && !page.loading
+            wrapMode: Text.WordWrap
+            text: "None yet"
+            color: F.dim; font.family: F.font; font.pixelSize: F.tBody
+        }
+    }
+    onSiChanged: flick.keep()
+    onZoneChanged: flick.keep()
 
     Text {
         anchors.centerIn: parent

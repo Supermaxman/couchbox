@@ -40,6 +40,11 @@ shot frigate-signin couchbox-frigate --signin
 shot frigate-timelapse couchbox-frigate --open timelapse
 shot frigate-timelapse-yesterday couchbox-frigate --open timelapse --keys down,right,right,down
 shot frigate-timelapse-making couchbox-frigate --open timelapse --keys down,down,down,ok,wait:3
+# the kept ones (Saved), and the day's directed one playing (its camera and time, top left)
+shot frigate-timelapse-saved couchbox-frigate --open timelapse --keys down,down,down,right,down
+shot frigate-timelapse-directed couchbox-frigate --open timelapse --keys down,down,down,right,down,ok,wait:1,back
+shot frigate-timelapse-failed couchbox-frigate --open timelapse --keys down,down,down,right,down,down,down,down
+shot frigate-timelapse-scrolled couchbox-frigate --open timelapse --keys down,down,down,right,down,down,down,down,down
 # While you were out: the reel (made-up clips: their stills), a few clips in
 shot frigate-reel couchbox-frigate --open reel
 shot frigate-reel-pets couchbox-frigate --open reel --keys right,right,right,right

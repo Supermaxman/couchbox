@@ -4,7 +4,7 @@ camera groups in a sidebar, the live dashboard (recent alerts across the top, th
 camera's picture, refreshing), a camera full screen (live, Left/Right for the next camera,
 Down for its recent activity and timeline), Review (alerts and detections, played from the
 recordings), Timeline (the last day of a camera or a group, played from any point), Timelapse
-(a camera sped up, 2x to 1200x: couchbox.timelapse) and Pop-ups (which cameras, and what they
+(a camera sped up, 2x to 1200x, each kept, and the day's directed one: couchbox.timelapse) and Pop-ups (which cameras, and what they
 see, pop up over whatever is on the TV: couchbox-frigate-popup).
 
 Sign-in: Frigate's user name and password, typed with the remote's keyboard pop-up or a phone.
@@ -61,36 +61,45 @@ class Backend(QObject):
         self.f = frigate.Frigate(settings.get("media.frigate.url"), demo=demo)
         self.pool = ThreadPoolExecutor(max_workers=6)
         self.demo_popup = {}                          # --demo: the Pop-ups page's changes, kept here
-        self.job = None                               # the timelapse being made (couchbox.timelapse.Job)
-        self.job_n = 0
+        self.demo_timelapses = []                     # --demo: the Timelapse page's list
+        if demo:
+            from couchbox import timelapse
+            self.demo_timelapses = timelapse.demo_saved()
 
     # ------------------------------------------------------------------ Timelapse
-    def timelapse_make(self, camera, span, speed):
-        """Start making one over a span (timelapse.spans()' key, its times as of now); the one
-        before, if still going, is dropped. Its number, and the times it covers."""
+    def timelapse_list(self):
+        """The kept timelapses and the ones being made, the newest first (as the page lists them)."""
+        from couchbox import timelapse
+
+        rows = self.demo_timelapses if self.demo else timelapse.saved()
+        return {"saved": [timelapse.listing(e) for e in rows]}
+
+    def timelapse_make(self, camera, label, span, speed):
+        """Start making one over a span (timelapse.spans()' key, its times as of now), in the
+        background (couchbox-timelapse); the list with it."""
         from couchbox import timelapse
 
         sp = next((s for s in timelapse.spans() if s["key"] == span), None)
         if not sp:
             raise RuntimeError("That time isn't offered now.")
-        start, end = sp["start"], sp["end"]
-        if self.job:
-            self.job.cancel()
-        self.job_n += 1
-        make = timelapse.Demo if self.demo else timelapse.Job
-        self.job = make(self.f, camera, start, end, speed).begin()
-        return {"job": self.job_n, "start": start, "end": end}
+        if self.demo:
+            e = timelapse.new_entry("camera", camera, label, sp["start"], sp["end"], speed)
+            self.demo_timelapses.insert(0, dict(e, percent=12.0))
+            out = e
+        else:
+            out = timelapse.begin(camera, label, sp["start"], sp["end"], speed)
+        return dict(self.timelapse_list(), id=out["id"])
 
-    def timelapse_state(self, n):
-        if not self.job or n != self.job_n:
-            return {"state": "failed", "percent": 0, "file": "", "error": "That one was dropped."}
-        return self.job.state()
+    def timelapse_retry(self, eid):
+        from couchbox import timelapse
 
-    def timelapse_cancel(self):
-        if self.job:
-            self.job.cancel()
-            self.job = None
-        return {"ok": True}
+        if self.demo:
+            for e in self.demo_timelapses:
+                if e["id"] == eid:
+                    e.update(state="making", percent=3.0, error="")
+        else:
+            timelapse.retry(eid)
+        return self.timelapse_list()
 
     # ------------------------------------------------------------------ the Pop-ups page
     def popup(self):
@@ -173,9 +182,9 @@ class Backend(QObject):
             "reel": lambda: self.reel(),
             "reelSeen": lambda: self.reel_seen(),
             "timelapseChoices": lambda: {"spans": timelapse.spans()},
-            "timelapseMake": lambda: self.timelapse_make(a["camera"], a["span"], a["speed"]),
-            "timelapseState": lambda: self.timelapse_state(a["job"]),
-            "timelapseCancel": lambda: self.timelapse_cancel(),
+            "timelapseList": lambda: self.timelapse_list(),
+            "timelapseMake": lambda: self.timelapse_make(a["camera"], a.get("label", ""), a["span"], a["speed"]),
+            "timelapseRetry": lambda: self.timelapse_retry(a["id"]),
         }
         return ops[op]()
 
