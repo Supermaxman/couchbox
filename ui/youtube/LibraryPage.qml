@@ -25,6 +25,13 @@ FocusScope {
         height: parent.height - y
         onOpen: it => Y.open(it)
     }
+    LoadingFeed {
+        visible: !page.loaded && !page.problem
+        y: 78 * Y.u
+        width: parent.width
+        height: parent.height - y
+        tiles: true
+    }
     Text {
         visible: !!page.problem
         x: Y.left; y: 260 * Y.u

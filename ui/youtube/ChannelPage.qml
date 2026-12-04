@@ -56,7 +56,7 @@ FocusScope {
         anchors.fill: parent
         visible: page.hero
         opacity: page.scrolled ? 0 : 1
-        Behavior on opacity { NumberAnimation { duration: 220 } }
+        Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         Image {
             id: banner
             width: parent.width
@@ -203,7 +203,7 @@ FocusScope {
     Feed {
         id: feed
         y: !page.hero ? 205 * Y.u : page.scrolled ? 40 * Y.u : 870 * Y.u
-        Behavior on y { enabled: page.hero; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on y { enabled: page.hero; NumberAnimation { duration: 220; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         width: parent.width
         height: parent.height - y
         indent: page.hero ? page.side : Y.left
@@ -224,16 +224,23 @@ FocusScope {
         width: 72 * Y.u; height: width; radius: width / 2
         visible: !page.hero || activeFocus     // (the hero page: only while it has the focus)
         color: activeFocus ? Y.text : Y.raised
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
         Icon { anchors.centerIn: parent; name: "back"; size: 40 * Y.u; color: backButton.activeFocus ? Y.ink : Y.text }
         Keys.onReturnPressed: page.closed()
         Keys.onEnterPressed: page.closed()
         Keys.onRightPressed: if (page.hero) page.firstButton(); else if (feed.count) feed.forceActiveFocus()
         Keys.onDownPressed: if (page.hero && feed.count) feed.forceActiveFocus()
     }
+    LoadingFeed {
+        visible: !page.loaded && !page.problem
+        y: 205 * Y.u
+        width: parent.width
+        height: parent.height - y
+    }
     Text {
-        visible: !page.loaded || !!page.problem
+        visible: !!page.problem
         x: Y.left; y: 260 * Y.u
-        text: page.problem || ""
+        text: page.problem
         color: Y.dim
         font.family: Y.font; font.pixelSize: Y.tMeta
     }

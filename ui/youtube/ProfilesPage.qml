@@ -121,7 +121,8 @@ FocusScope {
             readonly property bool add: index === page.profiles.length
             readonly property var p: add ? ({}) : page.profiles[index]
             readonly property bool on: page.index === index && page.activeFocus
-            readonly property real d: on ? 342 * Y.u : 296 * Y.u
+            property real d: on ? 342 * Y.u : 296 * Y.u
+            Behavior on d { enabled: !Y.shot; NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
             width: 296 * Y.u                   // the focused one grows past its cell (the next one stays put)
             height: list.height
             Item {
@@ -129,11 +130,14 @@ FocusScope {
                 width: cell.d; height: cell.d
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: (cell.on ? 15 : 54) * Y.u
+                Behavior on y { enabled: !Y.shot; NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
                 Rectangle {                    // the white ring around the focused one
                     anchors { fill: parent; margins: -2 * Y.u }
                     radius: width / 2
                     color: Y.text
-                    visible: cell.on && page.area === "row"
+                    opacity: cell.on && page.area === "row" ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
                 }
                 RoundImage {
                     anchors { fill: parent; margins: cell.on && page.area === "row" ? 8 * Y.u : 0 }
@@ -189,9 +193,11 @@ FocusScope {
         visible: !page.onAdd && !!page.focused
         readonly property bool on: page.area === "gear" && page.activeFocus
         x: list.currentItem ? list.currentItem.x - list.contentX + (list.currentItem.width - width) / 2 : 0
+        Behavior on x { enabled: page.loaded && !Y.shot; NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         y: 810 * Y.u
         width: 72 * Y.u; height: width; radius: width / 2
         color: on ? Y.text : "#33ffffff"
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
         Icon { anchors.centerIn: parent; name: "settings"; size: 38 * Y.u; color: gear.on ? Y.ink : Y.text }
     }
     Rectangle {                                // Watch as guest
@@ -200,12 +206,15 @@ FocusScope {
         y: 912 * Y.u
         width: guestT.implicitWidth + 58 * Y.u; height: 72 * Y.u; radius: height / 2
         color: on ? Y.text : "#1fffffff"
-        Text { id: guestT; anchors.centerIn: parent; text: "Watch as guest"; color: parent.on ? Y.ink : Y.text; font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Medium }
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Text { id: guestT; anchors.centerIn: parent; text: "Watch as guest"; color: parent.on ? Y.ink : Y.text; Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } } font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Medium }
     }
 
     // ------------------------------------------------------------------ the gear's menu
     Rectangle {
-        visible: page.area === "menu"
+        opacity: page.area === "menu" ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: page.area === "menu" ? Y.tMenu : Y.tOut; easing.type: Easing.OutCubic } }
         anchors.fill: parent
         color: "#eb0f0f0f"
         Column {
@@ -234,7 +243,8 @@ FocusScope {
                     readonly property bool on: page.menuIndex === index
                     width: parent.width; height: 78 * Y.u; radius: 16 * Y.u
                     color: on ? Y.text : Y.raised
-                    Text { anchors.centerIn: parent; text: parent.modelData; color: parent.on ? Y.ink : Y.text; font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium }
+                    Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                    Text { anchors.centerIn: parent; text: parent.modelData; color: parent.on ? Y.ink : Y.text; Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } } font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium }
                 }
             }
         }

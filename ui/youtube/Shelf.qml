@@ -19,7 +19,8 @@ FocusScope {
     property real metaSize: Y.tMeta
     property bool dim: false                  // the header grey (the guide open, the focus elsewhere)
     // a hero's row: small posters; Home's "Explore more topics": small topic cards, the current row's too
-    readonly property real cardW: row.hero ? 288 * Y.u : row.topics ? 405 * Y.u : grow && current ? Y.bigW : baseW
+    property real cardW: row.hero ? 288 * Y.u : row.topics ? 405 * Y.u : grow && current ? Y.bigW : baseW
+    Behavior on cardW { enabled: shelf.grow && !Y.shot; NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
     readonly property bool hasHead: !row.hero && !!(row.title || row.pill)    // a hero's title is the focused card's
     readonly property real headH: (row.pill ? 96 * Y.u : hasHead ? (row.subtitle ? 106 : 70) * Y.u : 0) + (row.hero ? 468 * Y.u : 0)
     readonly property var focused: (row.items || [])[list.currentIndex] || ({})
@@ -28,7 +29,7 @@ FocusScope {
     onActiveFocusChanged: if (activeFocus && !list.activeFocus) list.forceActiveFocus()
     width: parent ? parent.width : 0
     height: headH + list.height
-    Behavior on height { enabled: shelf.grow; NumberAnimation { duration: 160 } }
+    Behavior on height { enabled: shelf.grow && !Y.shot; NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
 
     // ------------------------------------------------------------------ a hero: the focused title, large
     // (Movies & TV): its name, a line of what it is with badges (green: pay to watch), two lines
@@ -78,6 +79,7 @@ FocusScope {
             text: shelf.row.title || ""
             // the current row's white; the others' (and all with the guide open) grey
             color: Y.dimmed || shelf.dim ? Y.dim : shelf.current ? Y.text : "#b7b7b7"
+            Behavior on color { ColorAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: Y.tShelf; font.weight: Font.Medium
             height: 36 * Y.u
         }
@@ -85,6 +87,7 @@ FocusScope {
             visible: !!shelf.row.subtitle
             text: shelf.row.subtitle || ""
             color: Y.dimmed ? Y.dim : Y.soft
+            Behavior on color { ColorAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: Y.tSmall
             topPadding: 5 * Y.u
         }
@@ -185,10 +188,10 @@ FocusScope {
             captioned: !shelf.row.hero
             wide: !!shelf.row.hero
             metaSize: shelf.metaSize
-            // a card scrolled past the row's start: at 10% on the current row, gone on the others,
-            // switched at once (YouTube's TV app: .XVxlBe { opacity: 0.1 }, .tmaMPd { opacity: 0 })
+            // a card scrolled past the row's start: at 10% on the current row, gone on the others
             readonly property bool passed: !shelf.fixed && x - list.restX < shelf.indent - 1
             opacity: passed ? (shelf.current ? 0.1 : 0) : 1
+            Behavior on opacity { enabled: !Y.shot; NumberAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
         }
     }
 

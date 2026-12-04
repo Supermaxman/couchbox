@@ -22,7 +22,7 @@ FocusScope {
     signal open(var item)
     width: parent ? parent.width : 0
     height: topPad + 90 * Y.u + 474 * Y.u
-    Behavior on topPad { NumberAnimation { duration: 180 } }
+    Behavior on topPad { NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
 
     function current() { return cur === 0 ? heroItem : items[cur - 1]; }
     Keys.onPressed: e => {
@@ -63,7 +63,7 @@ FocusScope {
         id: content
         x: cl.indent - (cl.col > 0 ? cl.col * (cl.colW + cl.colGap) + cl.heroW + cl.colGap : 0)
         y: cl.topPad
-        Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
 
         // what's scrolled past the left is gone (the guide is there), as on YouTube's TV app
         Pill { visible: !!cl.heroItem && cl.col <= 0; pill: cl.hero.pill || ({}) }
@@ -128,7 +128,7 @@ FocusScope {
                 color: "transparent"
                 Rectangle { width: parent.width * Math.min(1, Y.progressOf(big.it)); height: parent.height; color: Y.red }
             }
-            Ring { visible: cl.activeFocus && cl.cur === 0 }
+            Ring { on: cl.activeFocus && cl.cur === 0 }
         }
 
         Item {                                 // the list, in columns of two
@@ -199,7 +199,7 @@ FocusScope {
                         }
                         MetaRow { width: parent.width; badges: lc.modelData.badges || []; text: (lc.modelData.lines || []).slice(1).join(" • ") }
                     }
-                    Ring { visible: lc.on }
+                    Ring { on: lc.on }
                 }
             }
         }
@@ -264,6 +264,10 @@ FocusScope {
         }
     }
     component Ring: Rectangle {
+        property bool on: false
+        opacity: on ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
         x: -Y.ring; y: -Y.ring
         width: parent.width + 2 * Y.ring; height: parent.height + 2 * Y.ring
         radius: Y.radius + Y.ring

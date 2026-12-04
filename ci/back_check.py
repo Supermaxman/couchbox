@@ -89,11 +89,19 @@ CASES = [
     ("yt-player-panel", "couchbox-yt", ["--open", "video:demo0000006"], "left,left,left,left,ok", "moves"),
     ("yt-shorts", "couchbox-yt", ["--open", "shorts:"], "", "moves"),
     ("yt-shorts-side", "couchbox-yt", ["--open", "shorts:"], "right", "moves"),
+    ("yt-shorts-comments", "couchbox-yt", ["--open", "shorts:"], "right,down,right,right,ok", "moves"),
     ("yt-player-chapters", "couchbox-yt", ["--open", "video:demo0000003"], "up,up", "moves"),
     ("yt-player-description", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok", "moves"),
     ("yt-player-comments", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok,down,down,down,ok", "moves"),
-    ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], "right,right,right,right,right,right,right,right,right,ok,ok", "moves"),
-    ("yt-player-end", "couchbox-yt", ["--open", "video:demo0000003@3598"], "wait:3", "moves"),   # (Back on Up next: after the end)
+    ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], "right,right,right,right,right,right,right,ok,ok", "moves"),
+    (
+        "yt-player-caption-style",
+        "couchbox-yt",
+        ["--open", "video:demo0000003"],
+        "right,right,right,right,right,right,right,ok,down,down,ok,up,up,ok",
+        "moves",
+    ),
+    ("yt-player-end", "couchbox-yt", ["--open", "video:demo0000003@3598"], "wait:3", "moves"),  # (Back on Up next: after the end)
     ("yt-card-menu", "couchbox-yt", [], "menu", "moves"),
     ("yt-player-scrub", "couchbox-yt", ["--open", "video:demo0000003@1500"], "back,right", "moves"),
     ("yt-results-cluster", "couchbox-yt", ["--open", "search:sky"], "down,down,right", "moves"),

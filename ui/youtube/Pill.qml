@@ -11,6 +11,7 @@ Rectangle {
     width: content.implicitWidth + (icon ? 48 : 72) * Y.u
     radius: height / 2
     color: activeFocus ? Y.text : "#26ffffff"   // unfocused: white at 15%
+    Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
     Row {
         id: content
         anchors.centerIn: parent
@@ -26,6 +27,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: pill.label
             color: pill.activeFocus ? Y.ink : Y.text
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: 28 * Y.u; font.weight: Font.Medium
         }
     }

@@ -87,3 +87,40 @@ def test_captions_always_and_frame_rate_matching_settings(tmp_path):
     assert s.set("match_rate", "always")["match_rate"] == "always"
     with pytest.raises(ValueError):
         s.set("match_rate", "sometimes")
+
+
+def test_caption_style_settings_and_reset(tmp_path):
+    s = X.Settings(str(tmp_path))
+    cs = s.get()["caption_style"]
+    assert cs == X.CAPTION_STYLE_DEFAULTS
+    s.set("caption_style.font", "monospaced_sans")
+    s.set("caption_style.color", "yellow")
+    s.set("caption_style.size", "150")
+    s.set("caption_style.text_opacity", "75")
+    s.set("caption_style.edge", "drop_shadow")
+    s.set("caption_style.bg_color", "blue")
+    s.set("caption_style.bg_opacity", "50")
+    s.set("caption_style.window_color", "white")
+    s.set("caption_style.window_opacity", "25")
+    again = X.Settings(str(tmp_path)).get()["caption_style"]
+    assert again == {
+        "font": "monospaced_sans",
+        "color": "yellow",
+        "size": "150",
+        "text_opacity": "75",
+        "edge": "drop_shadow",
+        "bg_color": "blue",
+        "bg_opacity": "50",
+        "window_color": "white",
+        "window_opacity": "25",
+    }
+    for bad_key, bad_val in [
+        ("caption_style.unknown", "white"),
+        ("caption_style.color", "purple"),
+        ("caption_style.size", "999"),
+        ("caption_style.edge", "glow"),
+    ]:
+        with pytest.raises(ValueError):
+            s.set(bad_key, bad_val)
+    reset = s.set("caption_style.reset", True)["caption_style"]
+    assert reset == X.CAPTION_STYLE_DEFAULTS

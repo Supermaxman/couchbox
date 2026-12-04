@@ -444,6 +444,47 @@ def lines_apart(text: str) -> str:
     return "\n\n".join(out) + "\n"
 
 
+LANG_NAMES = {
+    "ar": "Arabic",
+    "bn": "Bengali",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fi": "Finnish",
+    "fr": "French",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
+    "it": "Italian",
+    "iw": "Hebrew",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "th": "Thai",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "vi": "Vietnamese",
+    "zh": "Chinese",
+    "zh-Hans": "Chinese (Simplified)",
+    "zh-Hant": "Chinese (Traditional)",
+}
+
+
+def _lang_name(code: str) -> str:
+    clean = (code or "").removesuffix("-orig")
+    return LANG_NAMES.get(clean) or LANG_NAMES.get(clean.split("-")[0]) or clean
+
+
 def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict[str, Any]]:
     """Captions to offer, as YouTube's TV app does: the video's own (every language), its
     automatic ones (whatever their language), and when nothing is in a wanted language, one
@@ -455,7 +496,7 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
         return next((t for t in tracks or [] if t.get("ext") == "vtt" and t.get("url")), None)
 
     def add(lang, vtt, auto, translated=False):
-        name = vtt.get("name") or lang
+        name = vtt.get("name") or _lang_name(lang)
         if auto and not translated and "auto" not in name.lower():
             name = f"{name} (auto-generated)"
         out.append({"lang": lang, "name": name, "url": vtt["url"], "auto": auto, "translated": translated})
@@ -479,12 +520,13 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
                 and any(k.endswith("-orig") for k in autos)
                 and not any(k.removesuffix("-orig").split("-")[0] == lang.split("-")[0] and k.endswith("-orig") for k in autos)
             )
-            add(spoken, dict(vtt, name=(vtt.get("name") or spoken) + (" (auto-translated)" if translated else "")), True, translated)
+            base_name = vtt.get("name") or _lang_name(spoken)
+            add(spoken, dict(vtt, name=base_name + (" (auto-translated)" if translated else "")), True, translated)
     # nothing in a wanted language: YouTube's translation of a track that offers one (tlang)
     if not any(c["lang"].split("-")[0] in want for c in out):
         src = next((t for t in info.get("_tracks") or [] if t.get("translatable")), None)
         if src:
-            name = {"en": "English"}.get(want[0], want[0])
+            name = _lang_name(want[0])
             out.append(
                 {
                     "lang": want[0],
@@ -502,6 +544,29 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
             uniq.append(c)
     uniq.sort(key=lambda c: (c["auto"], c["lang"].split("-")[0] not in want, c["translated"], c["lang"]))  # the video's own first
     return uniq[:12]
+
+
+def translate_base(info: dict[str, Any]) -> str:
+    """A translatable caption track's base WebVTT URL (without any tlang= parameter) so the player
+    can request YouTube's auto-translation into any language ("Auto-translated"). "" when none."""
+    from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+    def strip_tlang(url: str) -> str:
+        u = urlparse(url)
+        q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != "tlang"]
+        return urlunparse(u._replace(query=urlencode(q)))
+
+    for t in info.get("_tracks") or []:
+        if t.get("translatable") and t.get("url"):
+            return strip_tlang(t["url"])
+    for group in (info.get("subtitles") or {}, info.get("automatic_captions") or {}):
+        for lang, tracks in group.items():
+            if lang == "live_chat":
+                continue
+            vtt = next((t for t in tracks or [] if t.get("ext") == "vtt" and t.get("url")), None)
+            if vtt and "timedtext" in vtt["url"]:
+                return strip_tlang(vtt["url"])
+    return ""
 
 
 def heights(formats: list[dict[str, Any]], h264: bool = True) -> list[int]:
@@ -584,6 +649,7 @@ def resolve(
             "dvr": float(info.get("dvr") or 0),  # a live stream's DVR window (seconds), when it's played from its segments
             "behind": float(info.get("behind") or 0),
             "captions": captions(info),
+            "translateBase": "" if out["live"] else translate_base(info),
             "storyboard": storyboard(info.get("formats") or []),
             "heights": [h for h in heights(info.get("formats") or [], h264) if h <= max(max_height, MAX_HEIGHT)],
             "maxHeight": max_height,
