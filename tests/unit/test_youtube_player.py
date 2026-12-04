@@ -468,3 +468,66 @@ def test_a_shorts_subscription_comes_from_its_entity():
     }
     assert Y.parse_short(resp)["subscribed"] is True
     assert Y.parse_short({"overlay": {"subscribeButtonRenderer": {"subscribed": False}}})["subscribed"] is False
+
+
+def test_parse_short_extracts_comments_token_and_count():
+    resp = {
+        "overlay": {
+            "reelPlayerOverlayRenderer": {
+                "viewCommentsButton": {
+                    "buttonRenderer": {
+                        "text": {"simpleText": "1.2K"},
+                        "command": {
+                            "showEngagementPanelEndpoint": {
+                                "engagementPanel": {
+                                    "engagementPanelSectionListRenderer": {
+                                        "content": {
+                                            "sectionListRenderer": {
+                                                "contents": [
+                                                    {
+                                                        "itemSectionRenderer": {
+                                                            "contents": [
+                                                                {
+                                                                    "continuationItemRenderer": {
+                                                                        "continuationEndpoint": {
+                                                                            "continuationCommand": {"token": "tok-short-c1"}
+                                                                        }
+                                                                    }
+                                                                }
+                                                            ]
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+    d = Y.parse_short(resp)
+    assert d["comments"] == "1.2K"
+    assert d["commentsToken"] == "tok-short-c1"
+
+
+def test_translate_base_strips_existing_tlang():
+    info = {
+        "subtitles": {},
+        "automatic_captions": {
+            "es": [{"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=abc&lang=en&tlang=es&fmt=vtt"}],
+        },
+    }
+    assert S.translate_base(info) == "https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=vtt"
+    assert S.translate_base({"subtitles": {}, "automatic_captions": {}}) == ""
+
+
+def test_captions_resolves_iso_codes_to_language_names():
+    info = {
+        "subtitles": {"en": [{"ext": "vtt", "url": "https://c/en.vtt"}]},
+        "automatic_captions": {"en-orig": [{"ext": "vtt", "url": "https://c/en-auto.vtt"}]},
+    }
+    assert [c["name"] for c in S.captions(info)] == ["English", "English (auto-generated)"]

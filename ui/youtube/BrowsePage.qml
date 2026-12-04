@@ -80,11 +80,18 @@ FocusScope {
         onOpen: it => Y.open(it)
         onReload: token => page.reload(token)
     }
+    LoadingFeed {
+        visible: !page.loaded && !page.fromCopy && !page.problem
+        y: 161 * Y.u
+        width: parent.width
+        height: parent.height - y
+        cardW: Y.bigW
+    }
     Text {
-        visible: !page.loaded || !!page.problem || page.empty
+        visible: !!page.problem || page.empty
         x: Y.left; y: 260 * Y.u
         width: parent.width - 2 * Y.left
-        text: page.problem ? page.problem : page.loaded ? "Nothing here right now." : ""
+        text: page.problem ? page.problem : "Nothing here right now."
         color: Y.dim
         font.family: Y.font; font.pixelSize: Y.tMeta
         wrapMode: Text.WordWrap

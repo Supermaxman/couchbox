@@ -37,6 +37,12 @@ FocusScope {
         focus: true
         onOpen: it => Y.playList(feed.itemsAfter(it), it)      // the list's next videos after it
     }
+    LoadingFeed {
+        visible: !page.loaded && !page.problem
+        y: 150 * Y.u
+        width: parent.width
+        height: parent.height - y
+    }
     Text {
         visible: !!page.problem
         x: Y.left; y: 220 * Y.u

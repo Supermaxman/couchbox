@@ -1,8 +1,10 @@
 // Shorts, as YouTube's TV app plays them: the vertical video in the middle (on its own colours),
-// and on the right its title, the next Short, the channel, Subscribe, and like, comments, remix
-// and more. Down plays the next Short, Up the one before; OK pauses; Right goes to the buttons;
-// Back leaves. Each Short loops until Down.
+// with a thin progress bar along its foot, and on the right its title, the next Short, the
+// channel, Subscribe, and working Like, Dislike, Comments (opening the real comments panel beside
+// the Short) and Go to channel. Down plays the next Short with a smooth vertical transition, Up
+// the one before; OK pauses; Right goes to the buttons; Back leaves.
 import QtQuick
+import CouchKit
 
 FocusScope {
     id: page
@@ -16,25 +18,31 @@ FocusScope {
     property var info: ({})                    // the current Short's title, channel... (short)
     property var nextInfo: ({})
     property var s: null                       // its stream
-    property string area: "video"              // video | side
-    property int side: 0                       // 0 Subscribe, 1 like, 2 comments, 3 remix, 4 more
+    property string area: "video"              // video | side | comments
+    property int side: 0                       // 0 Subscribe, 1 like, 2 dislike, 3 comments, 4 channel
+    property real shiftY: 0                    // smooth vertical slide when moving Up / Down between Shorts
+    property real pos: 0
     readonly property var video: Y.video
     readonly property var cur: items[index] || ({})
     readonly property string label: info.title || "Shorts"
     readonly property bool watching: !!s && !video.paused
-    readonly property rect place: Qt.rect(592 * Y.u, 8 * Y.u, 609 * Y.u, 1064 * Y.u)
+    readonly property bool commentsOpen: area === "comments"
+    property real videoX: (commentsOpen ? 280 : 592) * Y.u
+    Behavior on videoX { enabled: !Y.shot; NumberAnimation { duration: Y.tPanel; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
+    readonly property rect place: Qt.rect(videoX, 8 * Y.u, 609 * Y.u, 1064 * Y.u)
     readonly property string videoId: cur.id || ""
-    function focusDetail() { return {videoId: videoId, index: index, area: area}; }
+    function focusDetail() { return {videoId: videoId, index: index, area: area, side: side}; }
     signal closed()
 
+    onPlaceChanged: Y.videoRect = place
     Component.onCompleted: {
         Y.videoRect = place;
-        if (startId) { items = [{type: "short", id: startId, thumb: "", color: ""}]; play(0); }
+        if (startId) { items = [{type: "short", id: startId, thumb: "", color: ""}]; play(0, 0); }
         loadMore();
     }
     Component.onDestruction: { Y.videoRect = Qt.rect(0, 0, 0, 0); video.stop(); }
-    // A batch can come back empty with more to follow (signed in, the first one often does): ask
-    // again a few times before saying there's nothing.
+    Timer { interval: 200; repeat: true; running: page.visible && !!page.s; onTriggered: page.pos = video.position }
+
     function loadMore() {
         Y.call("shorts", {token: more}, r => {
             if (!page) return;
@@ -42,50 +50,87 @@ FocusScope {
             items = items.concat(add);
             more = r.more || "";
             emptyTries = add.length ? 0 : emptyTries + 1;
-            if (!s && items.length) play(0);
+            if (!s && items.length) play(0, 0);
             else if (!items.length && more && emptyTries < 4) loadMore();
             else if (!items.length) problem = "No Shorts to show right now.";
             fetchNext();
         }, e => { if (page && !items.length) problem = e; });
     }
-    function play(i) {
+    function play(i, dir) {
         if (i < 0 || i >= items.length) return;
         index = i;
-        if (s) video.stop();                   // (the last one's sound and picture gone now, not when this one comes)
-        s = null;
+        if (s) video.stop();
+        s = null; pos = 0;
         info = {};
+        if (dir && !Y.shot) { shiftY = dir * 56 * Y.u; slideAnim.restart(); }
         const id = items[i].id;
         Y.call("stream", {id: id}, r => { if (!page || page.videoId !== id) return; page.s = r; video.loadWith(r.url, 0, "loop-file=inf"); });
         Y.call("short", {id: id}, r => { if (page && page.videoId === id) page.info = r; }, () => {});
         fetchNext();
         if (items.length - i < 4 && more) loadMore();
     }
+    NumberAnimation { id: slideAnim; target: page; property: "shiftY"; to: 0; duration: Y.tPanel; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve }
+
     function fetchNext() {
         const n = items[index + 1];
         nextInfo = {};
-        if (n) Y.call("prefetch", {id: n.id}, () => {}, () => {});          // Down plays it: its stream now
+        if (n) Y.call("prefetch", {id: n.id}, () => {}, () => {});
         if (n) Y.call("short", {id: n.id}, r => { if (page && page.items[page.index + 1] && page.items[page.index + 1].id === n.id) page.nextInfo = r; }, () => {});
+    }
+    function openComments() {
+        const id = videoId;
+        if (!id) return;
+        area = "comments";
+        commentsPanel.forceActiveFocus();
+        if (info.commentsToken) {
+            commentsPanel.token = info.commentsToken;
+            commentsPanel.count = info.comments || "";
+            commentsPanel.load();
+            return;
+        }
+        commentsPanel.token = "";
+        commentsPanel.count = "";
+        commentsPanel.loading = true;
+        Y.call("watch", {id: id}, r => {
+            if (!page || page.videoId !== id || page.area !== "comments") return;
+            const d = (r && r.details) || {};
+            commentsPanel.token = d.commentsToken || "";
+            commentsPanel.count = d.comments || "";
+            commentsPanel.load();
+        }, e => { if (page && page.area === "comments") { commentsPanel.loading = false; commentsPanel.problem = e; } });
+    }
+    function closeComments() {
+        area = "side";
+        page.forceActiveFocus();
     }
 
     Keys.onPressed: e => {
         const k = e.key;
-        if (k === Qt.Key_Escape || k === Qt.Key_Back) { if (area === "side") area = "video"; else closed(); }
-        else if (k === Qt.Key_MediaTogglePlayPause || k === Qt.Key_MediaPlay || k === Qt.Key_MediaPause) video.togglePause();
-        else if (area === "video") {
-            if (k === Qt.Key_Down) play(index + 1);
-            else if (k === Qt.Key_Up) play(index - 1);
+        if (area === "comments") return;
+        if (k === Qt.Key_Escape || k === Qt.Key_Back) {
+            if (!e.isAutoRepeat) { if (area === "side") area = "video"; else closed(); }
+        } else if (k === Qt.Key_MediaTogglePlayPause || k === Qt.Key_MediaPlay || k === Qt.Key_MediaPause || k === Qt.Key_Space) {
+            if (!e.isAutoRepeat) video.togglePause();
+        } else if (area === "video") {
+            if (k === Qt.Key_Down) play(index + 1, 1);
+            else if (k === Qt.Key_Up) play(index - 1, -1);
             else if (k === Qt.Key_Right) { area = "side"; side = Y.signedIn && !info.subscribed ? 0 : 1; }
-            else if (k === Qt.Key_Return || k === Qt.Key_Enter) video.togglePause();
+            else if (k === Qt.Key_Return || k === Qt.Key_Enter) { if (!e.isAutoRepeat) video.togglePause(); }
             else return;
         } else {
             if (k === Qt.Key_Left) { if (side <= 1) area = "video"; else side--; }
             else if (k === Qt.Key_Right) side = Math.min(4, side + 1);
             else if (k === Qt.Key_Up) side = 0;
             else if (k === Qt.Key_Down) side = Math.max(1, side);
-            else if (k === Qt.Key_Return || k === Qt.Key_Enter) act();
+            else if (k === Qt.Key_Return || k === Qt.Key_Enter) { if (!e.isAutoRepeat) act(); }
             else return;
         }
         e.accepted = true;
+    }
+    function rate(status) {
+        if (!Y.signedIn) return Y.toast("Sign in to rate Shorts.");
+        const now = info.like === status ? "none" : status;
+        Y.call("like", {id: videoId, status: now}, () => { if (page) page.info = Object.assign({}, page.info, {like: now}); });
     }
     function act() {
         if (side === 0) {
@@ -93,26 +138,29 @@ FocusScope {
             const on = !info.subscribed;
             Y.call("subscribe", {id: info.channelId, on: on}, () => { if (page) page.info = Object.assign({}, page.info, {subscribed: on}); });
         } else if (side === 1) {
-            if (!Y.signedIn) return Y.toast("Sign in to like Shorts.");
-            const now = info.like === "like" ? "none" : "like";
-            Y.call("like", {id: videoId, status: now}, () => { if (page) page.info = Object.assign({}, page.info, {like: now}); });
-        } else if (side === 2) Y.toast("Comments on Shorts come in a later update.");
-        else if (side === 3) Y.toast("Remixing isn't on TVs.");
-        else Y.toast("More options come in a later update.");
+            rate("like");
+        } else if (side === 2) {
+            rate("dislike");
+        } else if (side === 3) {
+            openComments();
+        } else if (side === 4) {
+            if (info.channelId) Y.open({type: "channel", id: info.channelId});
+            else Y.toast("Channel info isn't available for this Short.");
+        }
     }
 
     // ------------------------------------------------------------------ the look
-    // the Short's own colours around it (the video, under this page, shows through the middle)
-    readonly property color tint: page.cur.color || "#3b2f29"
+    property color tint: page.cur.color || "#3b2f29"
+    Behavior on tint { ColorAnimation { duration: 300; easing.type: Easing.OutCubic } }
     Repeater {
         model: [Qt.rect(0, 0, page.place.x - 8 * Y.u, page.height),
                 Qt.rect(page.place.x + page.place.width + 8 * Y.u, 0, page.width - page.place.x - page.place.width - 8 * Y.u, page.height),
                 Qt.rect(page.place.x - 8 * Y.u, 0, page.place.width + 16 * Y.u, page.place.y - 8 * Y.u),
                 Qt.rect(page.place.x - 8 * Y.u, page.place.y + page.place.height + 8 * Y.u, page.place.width + 16 * Y.u, page.height)]
-        Rectangle {                            // its colour, strongest by the video, darker to the screen's sides
+        Rectangle {
             required property rect modelData
             required property int index
-            x: modelData.x; y: modelData.y; width: modelData.width; height: Math.max(0, modelData.height)
+            x: modelData.x; y: modelData.y; width: Math.max(0, modelData.width); height: Math.max(0, modelData.height)
             gradient: Gradient {
                 orientation: Gradient.Horizontal
                 GradientStop { position: 0; color: index === 1 ? Qt.lighter(page.tint, 1.07) : index === 0 ? Qt.darker(page.tint, 1.5) : Qt.lighter(page.tint, 1.07) }
@@ -120,25 +168,25 @@ FocusScope {
             }
         }
     }
-    Corners {                                  // the ambient colour into the frame's rounded corners
+    Corners {
         x: page.place.x - 8 * Y.u; y: page.place.y - 8 * Y.u
         width: page.place.width + 16 * Y.u; height: page.place.height + 16 * Y.u
         r: 36 * Y.u
         color: Qt.lighter(page.tint, 1.07)
     }
-    Rectangle {                                // the frame (white with the focus)
+    Rectangle {
         id: frame
         x: page.place.x - 8 * Y.u; y: page.place.y - 8 * Y.u
         width: page.place.width + 16 * Y.u; height: page.place.height + 16 * Y.u
         radius: 36 * Y.u
         color: "transparent"
         border.width: 8 * Y.u
-        border.color: page.area === "video" && page.activeFocus ? Y.text : "#717171"   // (unfocused: grey, as YouTube's)
+        border.color: page.area === "video" && page.activeFocus ? Y.text : "#717171"
+        Behavior on border.color { ColorAnimation { duration: Y.tFocus } }
     }
-    Rectangle {                                // while it starts: its picture (or its colours, the demo)
-        x: page.place.x; y: page.place.y; width: page.place.width; height: page.place.height
-        // until this Short's own first picture is drawn (never the one before's), then fading out
+    Rectangle {
         id: shortCover
+        x: page.place.x; y: page.place.y + page.shiftY; width: page.place.width; height: page.place.height
         readonly property bool want: !(page.s && hasVideo && video.hasFrame)
         visible: opacity > 0
         onWantChanged: { coverFade.stop(); if (want) opacity = 1; else coverFade.start(); }
@@ -154,14 +202,43 @@ FocusScope {
             sourceSize: Y.sz(width, height)
             asynchronous: true
         }
+        Spinner {
+            visible: !page.s && !page.problem
+            anchors.centerIn: parent
+            color: Y.text
+            implicitWidth: 56 * Y.u
+        }
         Text {
             anchors.centerIn: parent
-            visible: !page.s && !page.cur.thumb
-            text: page.problem || (page.items.length ? "Loading…" : "Finding Shorts…")
+            visible: !!page.problem
+            text: page.problem
             color: Y.dim; font.family: Y.font; font.pixelSize: 30 * Y.u
         }
     }
-    Corners {                                  // the video's rounded corners, in the frame's colour
+    // Subtle bottom scrim + legible progress bar along the foot of the Short
+    Rectangle {
+        visible: !!page.s && (video.duration || 0) > 0
+        x: page.place.x; y: page.place.y + page.place.height - 64 * Y.u
+        width: page.place.width; height: 64 * Y.u
+        z: 1
+        gradient: Gradient {
+            GradientStop { position: 0; color: "transparent" }
+            GradientStop { position: 1; color: "#b8000000" }
+        }
+    }
+    Rectangle {
+        visible: !!page.s && (video.duration || 0) > 0
+        x: page.place.x + 28 * Y.u; y: page.place.y + page.place.height - 16 * Y.u
+        width: page.place.width - 56 * Y.u; height: 6 * Y.u; radius: height / 2
+        color: "#66ffffff"
+        z: 2
+        Rectangle {
+            width: parent.width * Math.min(1, page.pos / Math.max(1, video.duration || 1))
+            height: parent.height; radius: height / 2
+            color: Y.red
+        }
+    }
+    Corners {
         x: page.place.x; y: page.place.y; width: page.place.width; height: page.place.height
         r: 28 * Y.u
         color: frame.border.color
@@ -173,7 +250,11 @@ FocusScope {
         width: 580 * Y.u
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 96 * Y.u
-        spacing: 0                             // (the rows' middles 102 apart, as YouTube's: 650, 752, 854, 948)
+        spacing: 0
+        opacity: page.commentsOpen ? 0 : 1
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        transform: Translate { y: page.shiftY * 0.5 }
         Text {
             width: parent.width
             text: page.info.title || ""
@@ -185,7 +266,7 @@ FocusScope {
         Row {
             visible: !!page.nextInfo.title
             height: 40 * Y.u
-            x: 7 * Y.u                         // (YouTube's sits a little right of the title)
+            x: 7 * Y.u
             spacing: 22 * Y.u
             Icon { name: "play"; size: 40 * Y.u; color: Y.text; anchors.verticalCenter: parent.verticalCenter }
             Text { width: 500 * Y.u; text: page.nextInfo.title || ""; color: Y.text; font.family: Y.font; font.pixelSize: 30 * Y.u; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
@@ -203,6 +284,7 @@ FocusScope {
             width: subRow.implicitWidth + 44 * Y.u; height: 72 * Y.u; radius: height / 2
             x: -13 * Y.u
             color: on ? Y.text : "transparent"
+            Behavior on color { ColorAnimation { duration: Y.tFocus } }
             Row {
                 id: subRow
                 anchors.centerIn: parent
@@ -216,7 +298,12 @@ FocusScope {
             x: -8 * Y.u
             spacing: 24 * Y.u
             Repeater {
-                model: [page.info.like === "like" ? "heart-filled" : "heart", "comments-round", "remix", "more"]
+                model: [
+                    page.info.like === "like" ? "like-filled" : "like",
+                    page.info.like === "dislike" ? "dislike-filled" : "dislike",
+                    "comments-round",
+                    "person"
+                ]
                 CtlButton {
                     required property string modelData
                     required property int index
@@ -226,5 +313,29 @@ FocusScope {
                 }
             }
         }
+        Item { width: 1; height: 14 * Y.u }
+        Item {                                 // focused button tooltip aligned under the focused button
+            width: parent.width; height: 30 * Y.u
+            readonly property string tip: page.area === "side" && page.side >= 1 ? (["", "Like", "Dislike", "Comments", "Channel"])[page.side] || "" : ""
+            Text {
+                id: shortTip
+                text: parent.tip
+                x: Math.max(-8 * Y.u, -8 * Y.u + Math.max(0, page.side - 1) * 96 * Y.u + 36 * Y.u - implicitWidth / 2)
+                Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                opacity: parent.tip ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 140 } }
+                color: Y.text; font.family: Y.font; font.pixelSize: 22 * Y.u; font.weight: Font.Medium
+            }
+        }
+    }
+
+    CommentsPanel {
+        id: commentsPanel
+        objectName: "shortsComments"
+        x: 960 * Y.u
+        width: 680 * Y.u
+        open: page.commentsOpen
+        skipHandoff: true
+        onClosed: page.closeComments()
     }
 }

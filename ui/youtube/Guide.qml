@@ -21,7 +21,8 @@ FocusScope {
     signal chosen(string key)                 // moved onto an entry (the page behind follows)
     signal enter()                            // OK / Right: into the page
     width: open ? Y.guideOpen : Y.left
-    Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+    clip: true
+    Behavior on width { NumberAnimation { duration: Y.tMenu; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
 
     property int cur: 0                       // -1 who's watching, 0.. the entries, list.length Settings
     function sync() {
@@ -64,6 +65,7 @@ FocusScope {
         height: parent.height
         color: Y.bg
         opacity: guide.open ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: guide.open ? Y.tMenu : Y.tOut; easing.type: Easing.OutCubic } }
     }
 
     // ------------------------------------------------------------------ who's watching
@@ -74,7 +76,9 @@ FocusScope {
             anchors.fill: parent
             radius: 16 * Y.u
             color: Y.text
-            visible: guide.activeFocus && guide.cur === -1
+            opacity: guide.activeFocus && guide.cur === -1 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         }
         Rectangle {
             id: face
@@ -86,11 +90,14 @@ FocusScope {
             RoundImage { anchors.fill: parent; visible: !!Y.profile; source: Y.profile ? Y.profile.photo || "" : ""; fallback: Y.profile ? Y.profile.name : "" }
         }
         Text {
-            visible: guide.open
+            opacity: guide.open ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: guide.open ? Y.tMenu : 90; easing.type: Easing.OutCubic } }
             x: 90 * Y.u
             anchors.verticalCenter: parent.verticalCenter
             text: guide.who
-            color: guide.cur === -1 ? Y.ink : Y.text
+            color: guide.activeFocus && guide.cur === -1 ? Y.ink : Y.text
+            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
         }
     }
@@ -102,73 +109,88 @@ FocusScope {
     Item {
         id: viewport
         y: guide.open ? 154 * Y.u : 195 * Y.u
+        Behavior on y { NumberAnimation { duration: Y.tMenu; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         width: parent.width
         height: (guide.open ? 1080 : 900) * Y.u - y
         clip: true
-        Column {
-            id: column
+        Item {
+            id: scrollWrap
             width: parent.width
-            function topOf(i) {
-                let yy = 0;
-                for (let k = 0; k < i && k < guide.list.length; k++)
-                    yy += 78 * Y.u + (guide.open && (k === guide.groupEnd1 || k === guide.groupEnd2) ? 39 * Y.u : 0);
-                return yy + (i >= guide.list.length ? 48 * Y.u : 0);      // Settings, after its gap
+            height: column.full
+            y: !guide.open ? -Math.max(0, column.topOf(Math.max(0, column.sel)) + 78 * Y.u - viewport.height)
+               : column.at < 0 ? 0
+               : -Math.max(0, Math.min(column.full - viewport.height, viewport.y + column.curY + 39 * Y.u - 700 * Y.u))
+            Behavior on y { NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
+            Rectangle {                        // shared gliding focus pill across all entries + Settings
+                x: 33 * Y.u
+                y: column.topOf(Math.max(0, Math.min(guide.cur, guide.list.length)))
+                width: 444 * Y.u; height: 78 * Y.u
+                radius: 16 * Y.u
+                color: Y.text
+                opacity: guide.activeFocus && guide.cur >= 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on y { NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
+                Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
             }
-            readonly property real full: topOf(guide.list.length) + 78 * Y.u + 58 * Y.u
-            // pinned beside Settings: scrolled to its end, Settings in view
-            readonly property int at: guide.pinned && !guide.activeFocus ? guide.list.length : guide.cur
-            readonly property real curY: topOf(Math.min(at, guide.list.length))
-            // folded: the current page's entry kept on the rail (Movies & TV, Live: below its end)
-            readonly property int sel: guide.list.findIndex(e => e.key === guide.section)
-            y: !guide.open ? -Math.max(0, topOf(Math.max(0, sel)) + 78 * Y.u - viewport.height)
-               : at < 0 ? 0
-               : -Math.max(0, Math.min(full - viewport.height, viewport.y + curY + 39 * Y.u - 700 * Y.u))
-            Behavior on y { NumberAnimation { duration: 140 } }
-            Repeater {
-                model: guide.list
-                Item {
-                    id: entry
-                    required property var modelData
-                    required property int index
-                    readonly property bool sel: guide.section === modelData.key
-                    readonly property bool on: guide.activeFocus && guide.cur === index
-                    width: column.width
-                    height: 78 * Y.u + (guide.open && (index === guide.groupEnd1 || index === guide.groupEnd2) ? 39 * Y.u : 0)
-                    Rectangle {
-                        x: 33 * Y.u
-                        width: 444 * Y.u; height: 78 * Y.u
-                        radius: 16 * Y.u
-                        color: Y.text
-                        visible: entry.on
-                    }
-                    Icon {
-                        x: 58 * Y.u; y: 19 * Y.u
-                        name: entry.modelData.key
-                        filled: entry.sel || entry.on       // (the focused one filled too, as YouTube's)
-                        size: 40 * Y.u
-                        weight: 1.5
-                        color: entry.on ? Y.ink : entry.sel ? Y.text : guide.idleIcon   // the others grey, as YouTube's
-                    }
-                    Text {
-                        visible: guide.open
-                        x: 123 * Y.u
-                        y: 39 * Y.u - height / 2
-                        text: entry.modelData.label
-                        color: entry.on ? Y.ink : Y.text
-                        font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
-                    }
-                    Rectangle {                // a divider between the groups
-                        visible: guide.open && (entry.index === guide.groupEnd1 || entry.index === guide.groupEnd2)
-                        x: 33 * Y.u; y: 78 * Y.u + 18 * Y.u
-                        width: 444 * Y.u; height: 3 * Y.u
-                        color: Y.raised2
+            Column {
+                id: column
+                width: parent.width
+                function topOf(i) {
+                    let yy = 0;
+                    for (let k = 0; k < i && k < guide.list.length; k++)
+                        yy += 78 * Y.u + (guide.open && (k === guide.groupEnd1 || k === guide.groupEnd2) ? 39 * Y.u : 0);
+                    return yy + (i >= guide.list.length ? 48 * Y.u : 0);      // Settings, after its gap
+                }
+                readonly property real full: topOf(guide.list.length) + 78 * Y.u + 58 * Y.u
+                // pinned beside Settings: scrolled to its end, Settings in view
+                readonly property int at: guide.pinned && !guide.activeFocus ? guide.list.length : guide.cur
+                readonly property real curY: topOf(Math.min(at, guide.list.length))
+                // folded: the current page's entry kept on the rail (Movies & TV, Live: below its end)
+                readonly property int sel: guide.list.findIndex(e => e.key === guide.section)
+                Repeater {
+                    model: guide.list
+                    Item {
+                        id: entry
+                        required property var modelData
+                        required property int index
+                        readonly property bool sel: guide.section === modelData.key
+                        readonly property bool on: guide.activeFocus && guide.cur === index
+                        width: column.width
+                        height: 78 * Y.u + (guide.open && (index === guide.groupEnd1 || index === guide.groupEnd2) ? 39 * Y.u : 0)
+                        Icon {
+                            x: 58 * Y.u; y: 19 * Y.u
+                            name: entry.modelData.key
+                            filled: entry.sel || entry.on       // (the focused one filled too, as YouTube's)
+                            size: 40 * Y.u
+                            weight: 1.5
+                            color: entry.on ? Y.ink : entry.sel ? Y.text : guide.idleIcon   // the others grey, as YouTube's
+                        }
+                        Text {
+                            opacity: guide.open ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: guide.open ? Y.tMenu : 90; easing.type: Easing.OutCubic } }
+                            x: 123 * Y.u
+                            y: 39 * Y.u - height / 2
+                            text: entry.modelData.label
+                            color: entry.on ? Y.ink : Y.text
+                            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
+                        }
+                        Rectangle {            // a divider between the groups
+                            opacity: guide.open && (entry.index === guide.groupEnd1 || entry.index === guide.groupEnd2) ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: guide.open ? Y.tMenu : 90; easing.type: Easing.OutCubic } }
+                            x: 33 * Y.u; y: 78 * Y.u + 18 * Y.u
+                            width: 444 * Y.u; height: 3 * Y.u
+                            color: Y.raised2
+                        }
                     }
                 }
-            }
-            Item {                             // Settings, the open list's last entry
-                visible: guide.open
-                width: column.width; height: 48 * Y.u + 78 * Y.u
-                SettingsEntry { y: 48 * Y.u }
+                Item {                         // Settings, the open list's last entry
+                    visible: guide.open
+                    width: column.width; height: 48 * Y.u + 78 * Y.u
+                    SettingsEntry { y: 48 * Y.u; usesSharedPill: true }
+                }
             }
         }
     }
@@ -177,17 +199,21 @@ FocusScope {
     SettingsEntry { visible: !guide.open; y: 944 * Y.u }
 
     component SettingsEntry: Item {
+        property bool usesSharedPill: false
         readonly property bool on: guide.activeFocus && guide.cur === guide.list.length
         readonly property bool marked: guide.pinned && !guide.activeFocus
         width: guide.width; height: 78 * Y.u
-        Rectangle { x: 33 * Y.u; width: 444 * Y.u; height: parent.height; radius: 16 * Y.u; color: parent.on ? Y.text : Y.raised2; visible: parent.on || parent.marked }
+        Rectangle { x: 33 * Y.u; width: 444 * Y.u; height: parent.height; radius: 16 * Y.u; color: parent.on ? Y.text : Y.raised2; visible: (!parent.usesSharedPill && parent.on) || parent.marked }
         Icon { x: 58 * Y.u; y: 19 * Y.u; name: "settings"; filled: guide.section === "settings"; size: 40 * Y.u; weight: 1.5
                color: parent.on ? Y.ink : guide.section === "settings" ? Y.text : guide.idleIcon }
         Text {
-            visible: guide.open
+            opacity: guide.open ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: guide.open ? Y.tMenu : 90; easing.type: Easing.OutCubic } }
             x: 123 * Y.u; y: 39 * Y.u - height / 2
             text: "Settings"
             color: parent.on ? Y.ink : Y.text
+            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
         }
     }

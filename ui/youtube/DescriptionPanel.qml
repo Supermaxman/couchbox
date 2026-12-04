@@ -49,7 +49,8 @@ FocusScope {
         else if (index === 3) openComments();
         else if (index === 4 && chapters[chapter]) seekTo(chapters[chapter].start);
     }
-    onIndexChanged: if (index !== 1 && index !== 2) expanded = false
+    onIndexChanged: { if (index !== 1 && index !== 2) expanded = false; flick.follow(); }
+    onExpandedChanged: Qt.callLater(flick.follow)
 
     Flickable {
         id: flick
@@ -57,14 +58,21 @@ FocusScope {
         contentHeight: col.height + 80 * Y.u
         interactive: false
         clip: false
-        // keep the focused card in view
-        contentY: {
+        // keep the focused card in view (both directions)
+        function follow() {
             const c = [chanCard, descCard, sumCard, comCard, chapCard][panel.index];
-            if (!c) return 0;
-            const bottom = c.y + c.height + 40 * Y.u;
-            return Math.max(0, Math.min(col.height + 80 * Y.u - height, bottom - height + 0));
+            if (!c) return;
+            const top = col.y + c.y - 24 * Y.u;
+            const bottom = col.y + c.y + c.height + 40 * Y.u;
+            const maxY = Math.max(0, contentHeight - height);
+            let want = contentY;
+            if (bottom > want + height) want = bottom - height;
+            if (top < want) want = top;
+            contentY = Math.max(0, Math.min(maxY, want));
         }
-        Behavior on contentY { NumberAnimation { duration: 160 } }
+        onHeightChanged: follow()
+        onContentHeightChanged: follow()
+        Behavior on contentY { NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         Column {
             id: col
             y: 35 * Y.u
@@ -222,5 +230,6 @@ FocusScope {
         width: panel.width
         radius: 16 * Y.u
         color: on ? Y.text : Y.raised
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
     }
 }

@@ -41,6 +41,8 @@ Item {
     readonly property bool pillar: kind === "short" && shape === "wide"   // its upright picture whole, not cut to 16:9
     readonly property real thumbH: Math.round(topic ? w * 8 / 15 : w * 9 / 16)   // (a topic: 405 x 216)
     readonly property real artW: round || shape === "square" ? thumbH : kind === "game" || shape === "poster" ? Math.round(thumbH * 0.69) : w
+    readonly property real fullThumbH: Math.round(topic ? fullW * 8 / 15 : fullW * 9 / 16)
+    readonly property real fullArtW: round || shape === "square" ? fullThumbH : kind === "game" || shape === "poster" ? Math.round(fullThumbH * 0.69) : fullW
     width: artW
     height: art.height + (box ? panelH : captioned && !topic ? caption.implicitHeight + 26 * Y.u : 0)
 
@@ -95,7 +97,7 @@ Item {
             source: card.thumb
             fillMode: card.pillar ? Image.PreserveAspectFit : Image.PreserveAspectCrop
             asynchronous: true
-            sourceSize: Y.sz(width * card.fullW / card.w, height * card.fullW / card.w)
+            sourceSize: Y.sz(card.fullArtW, card.fullThumbH)
             // a picture that's been shown stays while another loads in its place (DeArrow's, a new size)
             retainWhileLoading: true
             property bool had: false
@@ -248,6 +250,7 @@ Item {
             width: parent.width - (card.round ? 0 : 20 * Y.u)   // YouTube's title box stops 20 px short of the picture's edge
             text: card.title
             color: card.on ? Y.text : Y.dim
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: Y.tTitle; font.weight: Font.DemiBold
             wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
             horizontalAlignment: card.round ? Text.AlignHCenter : Text.AlignLeft
@@ -293,7 +296,8 @@ Item {
         }
     }
     readonly property real panelH: 194 * Y.u          // boxed: the panel under the picture
-    readonly property color panelColor: on ? Y.text : Y.raised
+    property color panelColor: on ? Y.text : Y.raised
+    Behavior on panelColor { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
     Loader {
         active: card.box
         anchors { left: art.left; right: art.right; top: art.bottom }
@@ -309,6 +313,7 @@ Item {
                     width: parent.width
                     text: card.title
                     color: card.on ? Y.ink : Y.dim
+                    Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
                     font.family: Y.font; font.pixelSize: 34 * Y.u; font.weight: Font.Bold
                     elide: Text.ElideRight
                 }
@@ -320,6 +325,7 @@ Item {
                         width: parent.width
                         text: modelData
                         color: card.on ? "#909090" : "#717171"
+                        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
                         font.family: Y.font; font.pixelSize: Y.tSmall
                         elide: Text.ElideRight
                     }
@@ -328,7 +334,9 @@ Item {
         }
     }
     Rectangle {                              // a boxed card's focus: white right up to the ring (no dark hairline
-        visible: card.on && card.box          // where the panel's rounding and the ring's meet)
+        opacity: card.on && card.box ? 1 : 0  // where the panel's rounding and the ring's meet)
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
         z: -1
         x: -Y.ring; y: -Y.ring
         width: card.artW + 2 * Y.ring
@@ -337,7 +345,9 @@ Item {
         color: Y.text
     }
     Rectangle {                              // the focus ring
-        visible: card.on
+        opacity: card.on ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
         x: -Y.ring; y: -Y.ring
         width: card.artW + 2 * Y.ring
         height: (card.box ? art.height + card.panelH : art.height) + 2 * Y.ring

@@ -123,13 +123,29 @@ FocusScope {
         height: 72 * Y.u
         radius: height / 2
         color: pillFocus.activeFocus ? Y.text : Y.raised
-        Behavior on width { NumberAnimation { duration: 160 } }
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Behavior on width { NumberAnimation { duration: Y.tMenu; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         Text {
+            id: queryText
             anchors { left: parent.left; leftMargin: 34 * Y.u; right: parent.right; rightMargin: 34 * Y.u; verticalCenter: parent.verticalCenter }
             text: page.query || "Search"
             color: pillFocus.activeFocus ? Y.ink : page.query ? Y.text : Y.dim
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: 34 * Y.u; font.weight: Font.Medium
             elide: Text.ElideLeft
+        }
+        Rectangle {                            // live typing cursor inside the search pill
+            visible: !page.results && !Y.shot && !!page.query && !pillFocus.activeFocus
+            x: Math.min(queryText.x + queryText.implicitWidth + 4 * Y.u, pill.width - 34 * Y.u)
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3 * Y.u; height: 38 * Y.u; radius: 1.5 * Y.u
+            color: Y.text
+            SequentialAnimation on opacity {
+                running: parent.visible && page.visible
+                loops: Animation.Infinite
+                NumberAnimation { to: 0; duration: 500 }
+                NumberAnimation { to: 1; duration: 500 }
+            }
         }
     }
     FocusScope {
@@ -224,6 +240,7 @@ FocusScope {
                     width: parent.width; height: 54 * Y.u
                     radius: 14 * Y.u
                     color: on ? Y.text : "transparent"
+                    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
                     Icon {                        // history 33 px, the magnifier 29 px, drawn heavier
                         x: (page.recent ? 2 : 8) * Y.u; anchors.verticalCenter: parent.verticalCenter
                         name: page.recent ? "history" : "search"; size: (page.recent ? 46 : 40) * Y.u; weight: 2.3
@@ -270,6 +287,7 @@ FocusScope {
                         height: 66 * Y.u
                         radius: width / 2
                         color: on ? Y.text : "transparent"
+                        Behavior on color { ColorAnimation { duration: 100; easing.type: Easing.OutCubic } }
                         Text {
                             visible: key.modelData.length <= 1
                             anchors.centerIn: parent
@@ -306,7 +324,8 @@ FocusScope {
                         width: 132 * Y.u; height: 54 * Y.u
                         radius: 8 * Y.u
                         color: on ? Y.text : Y.raised
-                        Text { anchors.centerIn: parent; text: parent.modelData; color: parent.on ? Y.ink : Y.dim; font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Bold }
+                        Behavior on color { ColorAnimation { duration: 100; easing.type: Easing.OutCubic } }
+                        Text { anchors.centerIn: parent; text: parent.modelData; color: parent.on ? Y.ink : Y.dim; Behavior on color { ColorAnimation { duration: 100; easing.type: Easing.OutCubic } } font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Bold }
                     }
                 }
             }
@@ -345,10 +364,16 @@ FocusScope {
         onAtTop: pillFocus.forceActiveFocus()
         onOpen: it => Y.open(it)
     }
+    LoadingFeed {
+        visible: page.results && page.loading && !page.problem
+        y: 198 * Y.u
+        width: parent.width
+        height: parent.height - y
+    }
     Text {
-        visible: page.results && (page.loading || !!page.problem)
+        visible: page.results && !!page.problem
         x: Y.left; y: 230 * Y.u
-        text: page.problem || "Searching…"
+        text: page.problem
         color: Y.dim
         font.family: Y.font; font.pixelSize: Y.tMeta
     }

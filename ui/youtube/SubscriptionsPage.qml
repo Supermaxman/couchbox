@@ -108,6 +108,7 @@ FocusScope {
                 width: parent.width; height: 78 * Y.u
                 radius: 16 * Y.u
                 color: row.on ? Y.text : row.sel && !list.activeFocus ? Y.raised : "transparent"
+                Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
                 Item {
                     id: pic
                     x: 18 * Y.u
@@ -127,6 +128,7 @@ FocusScope {
                     anchors { left: pic.right; leftMargin: 18 * Y.u; right: parent.right; rightMargin: 18 * Y.u; verticalCenter: parent.verticalCenter }
                     text: row.modelData.title || ""
                     color: row.on ? Y.ink : Y.text
+                    Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
                     font.family: Y.font; font.pixelSize: 31 * Y.u; font.weight: Font.Medium
                     elide: Text.ElideRight
                 }
@@ -134,11 +136,19 @@ FocusScope {
         }
     }
     Rectangle { x: 590 * Y.u; y: 192 * Y.u; width: 3 * Y.u; height: parent.height - y; color: "#262626" }
+    LoadingFeed {
+        visible: !page.loaded && !page.problem
+        y: 175 * Y.u
+        width: parent.width
+        height: parent.height - y
+        indent: page.feedX
+        cols: 2
+    }
     Text {
-        visible: !page.loaded || !!page.problem
+        visible: !!page.problem
         x: page.feedX; y: 260 * Y.u
         width: parent.width - x - 108 * Y.u
-        text: page.problem || ""
+        text: page.problem
         color: Y.dim; font.family: Y.font; font.pixelSize: Y.tMeta
         wrapMode: Text.WordWrap
     }

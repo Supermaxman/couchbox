@@ -36,13 +36,16 @@ FocusScope {
             height: 72 * Y.u
             radius: height / 2
             color: on ? Y.text : "transparent"
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
             border.color: on ? Y.text : Y.raised2
+            Behavior on border.color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
             border.width: 3 * Y.u
             Text {
                 id: label
                 anchors.centerIn: parent
                 text: parent.modelData
                 color: parent.on ? Y.ink : Y.text
+                Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
                 font.family: Y.font; font.pixelSize: 24 * Y.u; font.weight: Font.Medium   // (YouTube's: about 22-24 px)
             }
         }

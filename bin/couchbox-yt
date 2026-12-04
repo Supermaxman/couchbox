@@ -61,7 +61,7 @@ if os.path.isdir(RPI_FFMPEG) and RPI_FFMPEG not in os.environ.get("LD_LIBRARY_PA
 # libmpv draws on Qt Quick's thread: the basic render loop (mpv deadlocks with the threaded one)
 os.environ.setdefault("QSG_RENDER_LOOP", "basic")
 os.environ["QML_XHR_ALLOW_FILE_READ"] = "1"  # the phone typing page's address
-os.environ.setdefault("COUCHBOX_MPV_SUB_BOX", "1")  # captions on YouTube's 75% black box
+os.environ.setdefault("COUCHBOX_MPV_SUB_QML", "1")  # QML draws captions with YouTube TV's style customization
 os.environ.setdefault("COUCHBOX_MPV_KEYFRAME_SEEKS", "1")  # resumed starts and skips to a keyframe (player.KEYFRAMES)
 os.environ.setdefault("COUCHBOX_MPV_CACHE", "32MiB,8MiB")  # mpv's read-ahead (~1 min of 1080p) and back buffer: always full, so small
 # YouTube's servers send an open-ended range at about playing speed: asked for in 4 MB pieces
@@ -454,7 +454,7 @@ class Backend(QObject):
             return {"path": url}
         folder = os.path.join(tempfile.gettempdir(), f"couchbox-yt-captions-{os.getuid()}")
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        path = os.path.join(folder, hashlib.sha256(url.encode()).hexdigest()[:20] + "-2.vtt")  # (-2: rolling_vtt, lines_apart)
+        path = os.path.join(folder, hashlib.sha256(url.encode()).hexdigest()[:20] + "-3.vtt")  # (-3: rolling_vtt for QML caption overlay)
         if os.path.exists(path):
             return {"path": path}
         last = ""
@@ -467,7 +467,7 @@ class Backend(QObject):
                 continue
             if r.status_code == 200 and r.text.lstrip().startswith("WEBVTT"):
                 with open(path + ".tmp", "w") as f:
-                    f.write(ytstream.lines_apart(ytstream.rolling_vtt(r.text)))  # word by word as spoken, a box a line
+                    f.write(ytstream.rolling_vtt(r.text))  # word by word as spoken; QML draws each line's box
                 os.replace(path + ".tmp", path)
                 return {"path": path}
             last = f"YouTube said {r.status_code}"

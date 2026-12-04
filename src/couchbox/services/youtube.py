@@ -1138,6 +1138,21 @@ def parse_short(resp: dict[str, Any]) -> dict[str, Any]:
         "age": text(h.get("timestampText")),
     }
     out.update({k: v for k, v in engagement(resp).items() if k in ("like", "likes")})
+    details = description(resp)
+    comments_tok = details.get("commentsToken", "")
+    comments_cnt = details.get("comments", "")
+    for vc in _find(resp, "viewCommentsButton"):
+        btn = (vc.get("buttonRenderer") if isinstance(vc, dict) else None) or {}
+        if not comments_cnt:
+            comments_cnt = text(btn.get("text"))
+        if not comments_tok:
+            cmd = next(iter(_find(vc, "continuationCommand")), {}) or {}
+            comments_tok = cmd.get("token") or next((_continuation({"continuations": c}) for c in _find(vc, "continuations")), "")
+        break
+    if comments_tok:
+        out["commentsToken"] = comments_tok
+    if comments_cnt:
+        out["comments"] = comments_cnt
     return out
 
 
@@ -2469,6 +2484,8 @@ class Demo(YouTube):
             "age": "2 days ago",
             "like": "none",
             "likes": 1200,
+            "commentsToken": "demo-c1",
+            "comments": "240",
         }
 
     def like(self, video_id, status):
@@ -2577,6 +2594,7 @@ def demo_stream(video_id: str, audio: str = "") -> dict[str, Any]:
             {"lang": "en", "name": "English", "url": "demo://captions/en", "auto": False},
             {"lang": "en", "name": "English (auto-generated)", "url": "demo://captions/en-auto", "auto": True},
         ],
+        "translateBase": "demo://captions/base",
         "heights": [1080, 720, 480, 360, 240, 144],
         "maxHeight": 1080,
         "audio": (audio or "en-US") if n == 3 else "",
