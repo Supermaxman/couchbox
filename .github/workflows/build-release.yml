@@ -112,16 +112,21 @@ jobs:
           [ -n "$KEY" ] || { echo "::error::RELEASE_SIGNING_KEY isn't set (environment 'release')"; exit 1; }
           [ -n "$KEY_PQ" ] || { echo "::error::RELEASE_SIGNING_KEY_PQ isn't set (environment 'release')"; exit 1; }
           # ML-DSA needs OpenSSH 10.6: this release's own, in Ubuntu 26.10
-          docker run --rm -i -e KEY_PQ -v "$PWD:/w" -w /w ubuntu:26.10 bash -c '
+          docker run --rm -i -e KEY_PQ -e UID_GID="$(id -u):$(id -g)" -v "$PWD:/w" -w /w ubuntu:26.10 bash -c '
             set -e
+            trap "rm -f /tmp/key" EXIT
             apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/openssh-client_*.deb ./dist/openssh-common_*.deb >/dev/null
-            umask 077; printf "%s\n" "$KEY_PQ" > /tmp/key
+            (umask 077; printf "%s\n" "$KEY_PQ" > /tmp/key)
             ssh-keygen -q -Y sign -f /tmp/key -n couchbox-release < dist/release.json > dist/release.json.pq.sig
             rm -f /tmp/key
+            chmod 0644 dist/release.json.pq.sig
+            chown "$UID_GID" dist/release.json.pq.sig
             ssh-keygen -Y verify -f system/keys/allowed_signers-pq -I release@couchbox -n couchbox-release -s dist/release.json.pq.sig < dist/release.json'
-          umask 077; printf '%s\n' "$KEY" > /tmp/key
+          trap 'rm -f /tmp/key' EXIT
+          (umask 077; printf '%s\n' "$KEY" > /tmp/key)
           ssh-keygen -q -Y sign -f /tmp/key -n couchbox-release dist/release.json
           rm -f /tmp/key
+          chmod 0644 dist/release.json.sig
           ssh-keygen -Y verify -f system/keys/allowed_signers -I release@couchbox -n couchbox-release -s dist/release.json.sig < dist/release.json
       - uses: actions/attest-build-provenance@v2
         with: {subject-path: "dist/*"}
