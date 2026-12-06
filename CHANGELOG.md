@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.0](https://github.com/Supermaxman/couchbox/compare/v0.34.0...v0.35.0) (2026-12-06)
+
+
+### New
+
+* **ssh:** post-quantum SSH by default and ML-DSA release signing ([#180](https://github.com/Supermaxman/couchbox/issues/180)) ([e27eec4](https://github.com/Supermaxman/couchbox/commit/e27eec452aa6f77d685348e7489af2cc8a2a7591))
+
 ## [0.34.0](https://github.com/Supermaxman/couchbox/compare/v0.33.0...v0.34.0) (2026-12-04)
 
 
