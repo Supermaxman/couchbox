@@ -224,3 +224,87 @@ def test_moments_list_and_start_through_the_voice_service(server, monkeypatch):
     page = urllib.request.urlopen(base + "/", timeout=5).read().decode()
     assert 'id="momentscard"' in page
     voice.shutdown()
+
+
+# ------------------------------------------------------------------ SSH key upload (/key)
+
+
+def raw_post(url, data, headers=None):
+    req = urllib.request.Request(url, data, headers or {"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read().decode()
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers.get("Content-Type", ""), err.read().decode()
+
+
+def test_ssh_key_page_and_upload(server, monkeypatch):
+    phone, base = server
+    state = {"open": False, "offers": []}
+
+    def fake_daemon(method, **params):
+        if method == "ssh.receive_status":
+            return {"open": state["open"], "pending": False, "offer": None}
+        if method == "ssh.receive_offer":
+            if not state["open"]:
+                return {"ok": False, "code": 403, "message": "Not waiting for a key."}
+            if not params["key"].startswith("ssh-mldsa44-ed25519 "):
+                return {"ok": False, "code": 400, "message": "Only post-quantum keys work."}
+            state["offers"].append(params["key"].strip())
+            return {
+                "ok": True,
+                "code": 202,
+                "offer_id": "off1",
+                "comment": "sam@laptop",
+                "fingerprint": "SHA256:abc",
+                "message": "Sent sam@laptop (SHA256:abc). Confirm on the TV.",
+            }
+        raise AssertionError(method)
+
+    monkeypatch.setattr(phone, "call_daemon", fake_daemon)
+
+    # closed initially
+    closed_html = urllib.request.urlopen(base + "/key", timeout=5).read().decode()
+    assert "Add an SSH key" in closed_html and "tvOpen = false" in closed_html
+    code, ctype, body = raw_post(base + "/key", b"ssh-mldsa44-ed25519 AAAA sam@laptop\n")
+    assert code == 403 and "text/plain" in ctype and "Not waiting" in body
+
+    # open: curl --data-binary sends application/x-www-form-urlencoded and gets plain text
+    state["open"] = True
+    open_html = urllib.request.urlopen(base + "/key", timeout=5).read().decode()
+    assert "tvOpen = true" in open_html
+    code, ctype, body = raw_post(base + "/key", b"ssh-mldsa44-ed25519 AAAA sam@laptop\n")
+    assert code == 202 and "text/plain" in ctype and "SHA256:abc" in body
+
+    # browser gets JSON with Accept: application/json and passes same-origin Origin check
+    host = base.removeprefix("http://")
+    code, ctype, body = raw_post(
+        base + "/key",
+        b"ssh-ed25519 AAAA old@laptop",
+        {"Content-Type": "text/plain", "Accept": "application/json", "Origin": f"http://{host}"},
+    )
+    assert code == 400 and "application/json" in ctype and "post-quantum" in json.loads(body)["message"]
+
+    # cross-origin browser post is refused
+    code, _, _ = raw_post(
+        base + "/key",
+        b"ssh-mldsa44-ed25519 AAAA evil@site",
+        {"Content-Type": "text/plain", "Origin": "https://evil.example"},
+    )
+    assert code == 403
+
+    # oversized body is refused
+    code, _, _ = raw_post(base + "/key", b"x" * (phone.KEY_BODY + 1))
+    assert code == 413
+
+    # phone remote POST /key with X-Couchbox-Token still requires a valid pairing token
+    assert post(base + "/key", {"key": "up"})[0] == 401
+    assert state["offers"] == ["ssh-mldsa44-ed25519 AAAA sam@laptop"]
+
+
+def test_ssh_key_upload_is_rate_limited(server, monkeypatch):
+    phone, base = server
+    monkeypatch.setattr(phone, "call_daemon", lambda method, **kw: {"ok": False, "code": 403, "message": "Closed."})
+    for _ in range(phone.KEY_LIMIT):
+        assert raw_post(base + "/key", b"ssh-mldsa44-ed25519 AAAA a@b")[0] == 403
+    assert raw_post(base + "/key", b"ssh-mldsa44-ed25519 AAAA a@b")[0] == 429

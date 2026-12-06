@@ -27,7 +27,7 @@ This is the tested set. Other NVMe drives and cases generally work, but only thi
 - **Raspberry Pi Imager:**
   - Add Couchbox's repository URL, `…/releases/latest/download/rpi-imager.json`, in Imager's options ("Content repository").
   - Then *Choose OS* → **Couchbox**.
-  - Imager's **OS customisation** works: Wi-Fi, host name, time zone, user and SSH key are applied at first boot through cloud-init. Every one is optional; the wizard asks for whatever is missing.
+  - Imager's **OS customisation** works: Wi-Fi, host name, time zone, user and post-quantum SSH key (`ssh-mldsa44-ed25519`) are applied at first boot (Couchbox reads post-quantum keys from `user-data` itself because cloud-init 26.2 drops them, and authorizes them for `admin`). Every one is optional; the wizard asks for whatever is missing.
 - **Any image writer** (Etcher, `dd`, GNOME Disks): write the `.img.xz`.
 - **USB stick → SSD (the default path):** the Pi 5 bootloader's default order is SD card, NVMe, USB.
   - A blank SSD is skipped, so the stick boots.
@@ -62,6 +62,7 @@ name = "Springfield"     # looked up with Open-Meteo geocoding
 mode = "automatic"
 [ssh]
 keys = ["ssh-mldsa44-ed25519 AAAA… me@laptop"]   # post-quantum keys only (OpenSSH 10.6+)
+# github_user = "name"     # optional: reads couchbox.keys from that user's public GitHub gists
 [tailscale]
 auth_key = "tskey-auth-…"   # erased after first boot
 [skip]

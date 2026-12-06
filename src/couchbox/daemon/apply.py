@@ -96,11 +96,23 @@ def _home(s: dict[str, Any]) -> None:
     home.build()
 
 
+def _ssh_preseed(s: dict[str, Any]) -> None:
+    # couchbox-firstboot runs Before=ssh.service, so --no-block avoids waiting on itself
+    if s["ssh.enabled"]:
+        systemctl("enable", "ssh.service")
+        systemctl("start", "--no-block", "ssh.service")
+
+
 def preseed(changed: dict[str, Any], s: dict[str, Any]) -> None:
-    """The host name, time zone and Wi-Fi country from a preseed, at the first boot
+    """The host name, time zone, Wi-Fi country and SSH from a preseed, at the first boot
     (couchbox-firstboot, before couchboxd and the TV session start): everything else a preseed
     sets is read by its service as it starts."""
-    for key, step in (("network.hostname", _hostname), ("time.timezone", _timezone), ("network.wifi_country", _wifi_country)):
+    for key, step in (
+        ("network.hostname", _hostname),
+        ("time.timezone", _timezone),
+        ("network.wifi_country", _wifi_country),
+        ("ssh.enabled", _ssh_preseed),
+    ):
         if key in changed:
             try:
                 step(s)

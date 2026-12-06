@@ -29,6 +29,74 @@ def preseed_file() -> Path:
     return paths.boot_firmware() / "couchbox.toml"
 
 
+def imager_userdata_file() -> Path:
+    return paths.boot_firmware() / "user-data"
+
+
+def imager_ssh_keys(path: Path | None = None) -> tuple[list[str], int]:
+    """Post-quantum SSH public keys from Raspberry Pi Imager's cloud-init user-data.
+
+    cloud-init 26.2 silently drops ssh-mldsa44-ed25519 keys from ssh_authorized_keys because its
+    VALID_KEY_TYPES only lists older algorithms. Returns (pq_keys, skipped_older_count).
+    """
+    f = path or imager_userdata_file()
+    if not f.exists():
+        return [], 0
+    try:
+        import yaml
+
+        doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, Exception) as e:
+        log.warning("imager user-data: %s (ignored)", e)
+        return [], 0
+    if not isinstance(doc, dict):
+        return [], 0
+    raw_items: list[str] = []
+
+    def collect(val) -> None:
+        if isinstance(val, str):
+            raw_items.extend(val.splitlines())
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str):
+                    raw_items.extend(item.splitlines())
+
+    collect(doc.get("ssh_authorized_keys"))
+    users = doc.get("users")
+    if isinstance(users, list):
+        for u in users:
+            if isinstance(u, dict):
+                collect(u.get("ssh_authorized_keys"))
+    pq, skipped = [], 0
+    for ln in raw_items:
+        k = ln.strip()
+        if not k or k.startswith("#"):
+            continue
+        if api.PQ_KEY.match(k):
+            pq.append(k)
+        else:
+            skipped += 1
+    return list(dict.fromkeys(pq)), skipped
+
+
+def apply_imager_ssh() -> int:
+    """Authorize any post-quantum SSH keys set in Raspberry Pi Imager for admin, turning SSH on."""
+    pq, skipped = imager_ssh_keys()
+    if skipped:
+        log.warning("imager user-data: skipped %d older SSH key(s); only post-quantum (ssh-mldsa44-ed25519) keys work", skipped)
+    if not pq:
+        return 0
+    try:
+        added = api.add_ssh_keys(pq)
+    except api.UserError as e:
+        log.warning("imager user-data: %s", e)
+        return 0
+    settings.update({"ssh.enabled": True})
+    apply.preseed({"ssh.enabled": True}, settings.load())
+    log.info("imager user-data: authorized %d post-quantum SSH key(s)", added)
+    return len(pq)
+
+
 def wifi_keyfile(ssid: str, password: str, hidden: bool = False) -> None:
     con = "couchbox-" + re.sub(r"[^A-Za-z0-9_-]", "_", ssid)
     lines = [
@@ -92,8 +160,13 @@ def apply_preseed(p: dict) -> list[dict]:
             changes["ssh.enabled"] = True
         except api.UserError as e:
             log.warning("preseed: %s", e)
-    if ssh.get("github_user"):
-        log.warning("preseed: [ssh] github_user is ignored: SSH takes post-quantum keys only, and GitHub can't hold them (use keys)")
+    gh = str(ssh.get("github_user") or "").strip().lstrip("@")
+    if gh:
+        try:
+            settings.validate("ssh.github_user", gh)
+            pending.append({"job": "ssh_github", "user": gh})
+        except settings.SettingsError as e:
+            log.warning("preseed: [ssh] github_user: %s", e)
     ts = p.get("tailscale") or {}
     if ts.get("auth_key"):
         secrets.put("tailscale.auth_key", ts["auth_key"])
@@ -148,6 +221,7 @@ def main() -> int:
     if os.geteuid() == 0 and not os.environ.get("COUCHBOX_ROOT"):
         subprocess.run(["ssh-keygen", "-A"], check=False)
     pending = []
+    apply_imager_ssh()
     f = preseed_file()
     if f.exists():
         text = f.read_text()

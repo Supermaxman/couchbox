@@ -145,7 +145,8 @@ On-device speech-to-text (whisper.cpp on the Pi) is a post-1.0 option (`voice.st
 | `tailscale.enabled` | `false` | On: starts tailscaled. **Sign in** shows the login URL as a QR code to scan with your phone. Alternatively paste an auth key 🔒 (phone page) | `bootstrap.sh` |
 | `tailscale.tags` | empty | Optional `--advertise-tags`, e.g. `tag:tv` (key expiry off for tagged nodes) | `MTV_TS_TAGS` |
 | `tailscale.serve_phone_page` | `true` | Phone page at `https://<name>.<tailnet>.ts.net` with a real certificate | `tailscale serve` |
-| `ssh.enabled` | `false` | Post-quantum keys only (`ssh-mldsa44-ed25519`, OpenSSH 10.6+); "Add a key" pastes one from the phone page. No import from GitHub: it can't hold these keys | always on |
+| `ssh.enabled` | `false` | Post-quantum keys only (`ssh-mldsa44-ed25519`, OpenSSH 10.6+). **Add a key** opens a temporary upload page and `curl` address at `/key` on port 8791 (or HTTPS over Tailscale) and adds the key only after you confirm its fingerprint with OK on the remote | always on |
+| `ssh.github_user` | empty | Last username used for **Add keys from GitHub**, which reads a `couchbox.keys` file from that user's public GitHub gists | `MTV_GITHUB_KEYS` |
 | `phone.enabled` | `true` | Phone typing/remote page | always on |
 | — | — | "Show pairing code", "New pairing code" (signs out paired phones) | — |
 

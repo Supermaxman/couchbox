@@ -32,6 +32,7 @@ QtObject {
     signal pick(string title, var options, var current, var done)
     signal confirm(string title, string text, string yes, var done)
     signal message(string title, string text, string qr, string extra)
+    signal richDialog(var opts)
     signal closeMessage()
     signal toast(string text)
     signal event(string topic, var data)

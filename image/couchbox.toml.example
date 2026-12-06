@@ -30,8 +30,9 @@ llm_model = ""
 llm_api_key = ""       # erased after first boot
 
 [ssh]
-# turns SSH on with these post-quantum keys (OpenSSH 10.6 or later: ssh-keygen -t mldsa44-ed25519)
+# turns SSH on with post-quantum keys (OpenSSH 10.6 or later: ssh-keygen -t mldsa44-ed25519)
 keys = []              # e.g. ["ssh-mldsa44-ed25519 AAAA… me@laptop"]
+github_user = ""       # optional: reads couchbox.keys from this user's public GitHub gists once online
 
 [tailscale]
 auth_key = ""          # erased after first boot

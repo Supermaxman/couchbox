@@ -46,6 +46,15 @@ mode = "manual"
 [ssh]
 keys = ["ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVAdGVzdA== test@image"]
 X
+# what Raspberry Pi Imager writes to user-data (cloud-init drops ssh-mldsa44-ed25519, so firstboot reads it)
+cat > "$W/root/boot/firmware/user-data" <<'X'
+#cloud-config
+users:
+  - name: pi
+    ssh_authorized_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoldkey old@imager"
+      - "ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVBaW1hZ2Vy imager@laptop"
+X
 # what cloud-init writes from Raspberry Pi Imager's Wi-Fi settings (renderer networkd)
 cat > "$W/root/etc/netplan/50-imager-test.yaml" <<'X'
 network:
@@ -109,8 +118,11 @@ if run ssh -V 2>&1 | grep -q 'OpenSSH_10\.[6-9]' && [[ $hk == ssh-mldsa44-ed2551
   ok "SSH is post-quantum only (OpenSSH 10.6, ML-DSA host key)"
 else echo "!! SSH isn't post-quantum: host key ${hk:-missing}; $(run ssh -V 2>&1)"; grep -iE '^(kexalg|hostkeyalg|pubkeyaccepted|passwordauth)' <<<"$eff"; FAIL=1; fi
 ak=$W/root$(chroot "$W/root" getent passwd admin | cut -d: -f6)/.ssh/authorized_keys
-if grep -q 'test@image' "$ak" 2>/dev/null && run /usr/bin/couchbox config get ssh.enabled | grep -qix true; then ok "SSH on with the preseed's key"
-else echo "!! the preseed's SSH key wasn't added"; FAIL=1; fi
+if grep -q 'test@image' "$ak" 2>/dev/null && grep -q 'imager@laptop' "$ak" 2>/dev/null \
+  && ! grep -q 'old@imager' "$ak" 2>/dev/null && run /usr/bin/couchbox config get ssh.enabled | grep -qix true \
+  && [[ $(systemctl -M cbtest is-active ssh.service || true) == active ]]; then
+  ok "SSH active with preseed and Imager post-quantum keys (older Imager key skipped)"
+else echo "!! SSH key/service problem: $(systemctl -M cbtest is-active ssh.service || true)"; cat "$ak" 2>/dev/null || true; FAIL=1; fi
 run /usr/bin/couchbox doctor --container || FAIL=1
 echo "failed units:"; systemctl -M cbtest list-units --failed --no-pager --plain | head -20 || true
 [[ -z ${FAIL:-} ]] || { echo "image test: FAILED"; exit 1; }

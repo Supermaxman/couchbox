@@ -29,6 +29,7 @@ else http://couchbox.local:8791. Not plain "couchbox": the home router's DNS can
   couchbox-phone --send URL      open a link on the TV now, as Send to TV does
 """
 import hmac
+import html
 import ipaddress
 import json
 import os
@@ -39,10 +40,11 @@ import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 from evdev import UInput, ecodes as e
 
-from couchbox import links, secrets, settings  # noqa: E402
+from couchbox import ipc, links, secrets, settings  # noqa: E402
 from couchbox.voice import cdp, tools  # noqa: E402
 
 PORT = 8791
@@ -58,6 +60,14 @@ SEND_BODY = 16384         # bytes: a link and nothing much else
 _sends: list[float] = []
 _send_lock = threading.Lock()
 _opening = threading.Lock()   # one link opens at a time
+KEY_LIMIT = 10            # SSH public keys offered per minute
+KEY_BODY = 32768          # bytes: an ML-DSA public key is ~1.9 KB
+_key_tries: list[float] = []
+_key_lock = threading.Lock()
+
+
+def call_daemon(method, **params):
+    return ipc.call(method, **params)
 
 # US layout: character -> (key, shift)
 CHARS = {c: (getattr(e, f"KEY_{c.upper()}"), c.isupper()) for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"}
@@ -476,6 +486,218 @@ font:18px/1.4 -apple-system,system-ui,sans-serif;padding:24px;box-sizing:border-
 </head><body><p>__MSG__</p></body></html>"""
 
 
+KEY_PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1222">
+<title>Add an SSH key — __HOST__</title>
+<style>
+  :root { color-scheme: dark; --bg: #0e1222; --card: #181e3c; --card2: #222a52; --line: #2c3566;
+          --text: #eef0ff; --dim: #9aa3d0; --accent: #8f7cf8; --accent2: #b3a6ff;
+          --good: #4ade80; --bad: #ff9b9b; }
+  * { box-sizing: border-box; }
+  ::selection { background: rgba(143, 124, 248, .35); color: var(--text); }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+               font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; }
+  body { display: flex; align-items: flex-start; justify-content: center; padding: max(36px, 9vh) 16px 32px; }
+  main { width: 100%; max-width: 600px; display: flex; flex-direction: column; gap: 18px; }
+  header { display: flex; flex-direction: column; gap: 4px; }
+  h1 { margin: 0; font-size: 28px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.15; }
+  .host { margin: 0; color: var(--dim); font-size: 15px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px;
+           display: flex; flex-direction: column; gap: 16px; min-height: 468px;
+           transition: border-color .15s, background .15s; }
+  .panel.drag { border-color: var(--accent); background: #1d2448; }
+  .closed { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+            text-align: center; gap: 14px; padding: 24px 8px; }
+  .closed p { margin: 0; max-width: 34ch; color: var(--text); font-size: 17px; font-weight: 550; }
+  .closed small { color: var(--dim); font-size: 14px; }
+  .filebar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .pick { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; min-height: 44px;
+          border-radius: 12px; background: var(--card2); border: 1px solid var(--line); color: var(--text);
+          font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+          transition: background .12s, border-color .12s; }
+  .pick:hover { border-color: var(--accent); }
+  .pick:focus-visible, button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pick svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .fname { color: var(--dim); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+  textarea { width: 100%; min-height: 126px; resize: vertical; padding: 14px; border-radius: 14px;
+             background: var(--bg); border: 1.5px solid var(--line); color: var(--text); caret-color: var(--accent);
+             font: 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+             overflow-wrap: anywhere; scrollbar-color: var(--line) var(--bg); }
+  textarea:focus { border-color: var(--accent); outline: none; }
+  textarea::placeholder { color: var(--dim); opacity: .8; }
+  .primary { width: 100%; min-height: 50px; border-radius: 14px; border: 1px solid var(--accent);
+             background: var(--accent); color: #0e1222; font: inherit; font-size: 16px; font-weight: 700;
+             cursor: pointer; transition: background .12s, transform .06s, opacity .12s; }
+  .primary:hover:not(:disabled) { background: var(--accent2); border-color: var(--accent2); }
+  .primary:active:not(:disabled) { transform: scale(0.99); }
+  .primary:disabled { opacity: .5; cursor: default; }
+  .status { display: flex; align-items: flex-start; gap: 10px; min-height: 112px; font-size: 15px; color: var(--dim); }
+  .status-icon { position: relative; width: 18px; height: 18px; flex: 0 0 18px; margin-top: 2px; }
+  .status-icon > * { position: absolute; inset: 0; margin: 0; }
+  .status-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.3;
+                     stroke-linecap: round; stroke-linejoin: round; }
+  .status-body { flex: 1; min-width: 0; }
+  .status.good { color: var(--good); font-weight: 600; }
+  .status.bad { color: var(--bad); }
+  .status.wait { color: var(--text); }
+  .fp { margin-top: 6px; padding: 8px 11px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line);
+        color: var(--text); font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .spin { width: 18px; height: 18px; flex: 0 0 18px; margin-top: 2px; border-radius: 50%;
+          border: 2.5px solid rgba(143, 124, 248, .25); border-top-color: var(--accent);
+          animation: rot .9s linear infinite; }
+  .off { visibility: hidden; animation: none; }
+  @media (min-width: 520px) {
+    .panel { min-height: 404px; }
+    .status { min-height: 80px; }
+  }
+  @keyframes rot { to { transform: rotate(360deg); } }
+  footer { color: var(--dim); font-size: 13.5px; display: flex; flex-direction: column; gap: 6px; }
+  footer code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                color: var(--text); background: var(--card); border: 1px solid var(--line);
+                border-radius: 8px; padding: 2px 6px; margin: 0 2px; }
+  [hidden] { display: none !important; }
+</style></head><body><main>
+  <header>
+    <h1>Add an SSH key</h1>
+    <p class="host">__HOST__</p>
+  </header>
+  <section class="panel" id="panel">
+    <div class="closed" id="closed"__CLOSED_HIDDEN__>
+      <div class="spin" aria-hidden="true"></div>
+      <p>Open Settings → Remote access → Add a key on the TV.</p>
+      <small>This page unlocks automatically while that screen is open.</small>
+    </div>
+    <form id="form" novalidate onsubmit="event.preventDefault(); sendKey()"__FORM_HIDDEN__>
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div class="filebar">
+          <label class="pick" tabindex="0" for="file" id="pickbtn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            Choose .pub file
+          </label>
+          <input id="file" type="file" accept=".pub,.keys,text/plain" hidden>
+          <span class="fname" id="fname">or drop it here, or paste below</span>
+        </div>
+        <textarea id="key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                  aria-label="SSH public key" placeholder="ssh-mldsa44-ed25519 AAAA… you@laptop"></textarea>
+        <button class="primary" id="sendbtn" type="submit">Send to TV</button>
+        <div class="status" id="status" role="status" aria-live="polite">
+          <div class="status-icon" aria-hidden="true">
+            <div class="spin off" id="waitspin"></div>
+            <svg class="off" id="goodicon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+            <svg class="off" id="badicon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          </div>
+          <div class="status-body">
+            <div id="statustext"></div>
+            <div class="fp" id="fp" hidden></div>
+          </div>
+        </div>
+      </div>
+    </form>
+  </section>
+  <footer>
+    <span>Post-quantum keys only (<code>ssh-mldsa44-ed25519</code>, OpenSSH 10.6 or later).</span>
+  </footer>
+</main>
+<script>
+const panel = document.getElementById("panel"), closedEl = document.getElementById("closed"),
+      form = document.getElementById("form"), fileEl = document.getElementById("file"),
+      pickBtn = document.getElementById("pickbtn"), fname = document.getElementById("fname"),
+      keyEl = document.getElementById("key"), sendBtn = document.getElementById("sendbtn"),
+      statusEl = document.getElementById("status"), waitSpin = document.getElementById("waitspin"),
+      goodIcon = document.getElementById("goodicon"), badIcon = document.getElementById("badicon"),
+      statusText = document.getElementById("statustext"), fpEl = document.getElementById("fp");
+const PRIV_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+let offerId = "", tvOpen = __INIT_OPEN__, finished = false;
+
+pickBtn.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); fileEl.click(); } });
+function setStatus(kind, text, fp) {
+  statusEl.className = "status" + (kind ? " " + kind : "");
+  waitSpin.classList.toggle("off", kind !== "wait");
+  goodIcon.classList.toggle("off", kind !== "good");
+  badIcon.classList.toggle("off", kind !== "bad");
+  statusText.textContent = text || "";
+  fpEl.textContent = fp || "";
+  fpEl.hidden = !fp;
+}
+function loadFile(f) {
+  if (!f) return;
+  if (f.size > 32768) { setStatus("bad", "Too large for a single SSH public key."); return; }
+  const r = new FileReader();
+  r.onload = () => {
+    const txt = String(r.result || "").trim();
+    if (PRIV_RE.test(txt)) { setStatus("bad", "That's a private key — pick the .pub file instead. Nothing was sent."); return; }
+    keyEl.value = txt; fname.textContent = f.name; setStatus("", "");
+  };
+  r.readAsText(f);
+}
+fileEl.addEventListener("change", () => loadFile(fileEl.files[0]));
+for (const ev of ["dragenter", "dragover"]) panel.addEventListener(ev, e => { e.preventDefault(); if (tvOpen) panel.classList.add("drag"); });
+for (const ev of ["dragleave", "drop"]) panel.addEventListener(ev, e => { e.preventDefault(); panel.classList.remove("drag"); });
+panel.addEventListener("drop", e => { if (tvOpen && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
+
+async function sendKey() {
+  const val = keyEl.value.trim();
+  if (!val) { setStatus("bad", "Choose a .pub file or paste a key first."); keyEl.focus(); return; }
+  if (PRIV_RE.test(val)) { setStatus("bad", "That's a private key — send the .pub file instead. Nothing was sent."); return; }
+  sendBtn.disabled = true; finished = false;
+  setStatus("wait", "Sending…");
+  try {
+    const r = await fetch("/key", {method: "POST", headers: {"Content-Type": "text/plain; charset=utf-8", "Accept": "application/json"}, body: val});
+    const res = await r.json();
+    if (!res.ok) {
+      setStatus("bad", res.message || "Couldn't send key.");
+      if (r.status === 403) showOpen(false);
+      else sendBtn.disabled = false;
+      return;
+    }
+    offerId = res.offer_id || "";
+    const label = res.comment ? res.comment + " · " + res.fingerprint : res.fingerprint;
+    setStatus("wait", "Waiting for OK on the TV…", label);
+  } catch (err) {
+    setStatus("bad", "The TV isn't answering.");
+    sendBtn.disabled = false;
+  }
+}
+function showOpen(isOpen) {
+  tvOpen = isOpen;
+  if (isOpen) {
+    closedEl.hidden = true; form.hidden = false;
+    if (!offerId && finished) { finished = false; sendBtn.disabled = false; setStatus("", ""); keyEl.value = ""; fname.textContent = "or drop it here, or paste below"; }
+  } else if (!offerId && !finished) {
+    closedEl.hidden = false; form.hidden = true;
+  }
+}
+async function poll() {
+  if (document.hidden) return;
+  try {
+    const q = offerId ? "?id=" + encodeURIComponent(offerId) : "";
+    const r = await fetch("/key/status" + q, {cache: "no-store"});
+    if (!r.ok) return;
+    const st = await r.json();
+    if (offerId && st.offer && st.offer.status !== "waiting") {
+      const o = st.offer;
+      const label = o.comment ? o.comment + " · " + o.fingerprint : o.fingerprint;
+      setStatus(o.status === "added" ? "good" : "bad", o.message, label);
+      offerId = ""; finished = true; sendBtn.disabled = !st.open;
+      return;
+    }
+    if (offerId && !st.open && !st.offer) {
+      setStatus("bad", "Closed on the TV.");
+      offerId = ""; finished = true; sendBtn.disabled = true;
+      return;
+    }
+    showOpen(!!st.open);
+    if (!offerId && !finished) sendBtn.disabled = !st.open;
+  } catch (e) {}
+}
+setInterval(poll, 1500);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+</script></body></html>
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def allowed(self):
         ip = ipaddress.ip_address(self.client_address[0])
@@ -497,16 +719,95 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed():
             return
-        if self.path.split("?", 1)[0] in ("/spotify/login", "/spotify/callback"):
+        path = self.path.split("?", 1)[0]
+        if path in ("/spotify/login", "/spotify/callback"):
             return self.spotify()
+        if path in ("/key", "/key/"):
+            return self.key_page()
+        if path == "/key/status":
+            return self.key_status()
         self.reply(200, PAGE, "text/html; charset=utf-8")
+
+    def _same_origin(self):
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        ip = ipaddress.ip_address(self.client_address[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        host = (self.headers.get("X-Forwarded-Host") if ip.is_loopback else None) or self.headers.get("Host") or ""
+        host = host.split(",")[0].strip().lower()
+        return bool(host) and urlparse(origin).netloc.lower() == host
+
+    def _is_remote_key_call(self):
+        if "X-Couchbox-Token" in self.headers:
+            return True
+        ip = ipaddress.ip_address(self.client_address[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        return bool(ip.is_loopback and self.headers.get("X-Couchbox") == "1" and not self.headers.get("X-Forwarded-For"))
+
+    def key_page(self):
+        try:
+            is_open = bool(call_daemon("ssh.receive_status").get("open"))
+        except Exception:  # noqa: BLE001
+            is_open = False
+        name = settings.get("network.hostname") or socket.gethostname()
+        body = (
+            KEY_PAGE.replace("__HOST__", html.escape(f"{name}.local"))
+            .replace("__INIT_OPEN__", "true" if is_open else "false")
+            .replace("__CLOSED_HIDDEN__", " hidden" if is_open else "")
+            .replace("__FORM_HIDDEN__", "" if is_open else " hidden")
+        )
+        self.reply(200, body, "text/html; charset=utf-8")
+
+    def key_status(self):
+        q = parse_qs(urlparse(self.path).query)
+        oid = (q.get("id") or [""])[0][:64]
+        try:
+            st = call_daemon("ssh.receive_status", offer_id=oid)
+        except Exception:  # noqa: BLE001
+            return self.reply(503, {"open": False, "pending": False, "offer": None})
+        self.reply(200, st)
+
+    def receive_ssh_key(self):
+        want_json = "application/json" in (self.headers.get("Accept") or "").lower()
+
+        def answer(code, res):
+            if want_json:
+                return self.reply(code, res)
+            self.reply(code, (res.get("message") or "Error") + "\n", "text/plain; charset=utf-8")
+
+        if not self._same_origin():
+            return answer(403, {"ok": False, "message": "Cross-site requests aren't allowed."})
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return answer(400, {"ok": False, "message": "Bad Content-Length."})
+        if size > KEY_BODY:
+            return answer(413, {"ok": False, "message": "Too large for a single SSH public key."})
+        with _key_lock:
+            now = time.monotonic()
+            _key_tries[:] = [t for t in _key_tries if now - t < 60]
+            if len(_key_tries) >= KEY_LIMIT:
+                return answer(429, {"ok": False, "message": "Too many tries. Wait a minute."})
+            _key_tries.append(now)
+        raw = self.rfile.read(size) if size > 0 else b""
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return answer(400, {"ok": False, "message": "That's not a plain-text SSH public key."})
+        sender = self.headers.get("X-Forwarded-For") or self.client_address[0]
+        try:
+            res = call_daemon("ssh.receive_offer", key=text, sender=str(sender).split(",")[0].strip())
+        except Exception as err:  # noqa: BLE001
+            return answer(503, {"ok": False, "message": f"The TV service isn't answering: {err}"})
+        code = int(res.get("code") or (202 if res.get("ok") else 400))
+        print(f"{self.client_address[0]} /key(ssh) {code}", flush=True)
+        answer(code, {k: v for k, v in res.items() if k != "code"})
 
     def spotify(self):
         """Signing in to Spotify from a phone (the Spotify app on the TV shows the QR code):
         /spotify/login goes to Spotify's sign-in page, /spotify/callback is where Spotify sends
         the phone back (over Tailscale's https) with the code, handed to the app to finish."""
-        from urllib.parse import parse_qs, urlparse
-
         from couchbox import appctl
         path, q = self.path.split("?", 1)[0], parse_qs(urlparse(self.path).query)
         fn = "login_url" if path == "/spotify/login" else "login_finish"
@@ -532,7 +833,6 @@ class Handler(BaseHTTPRequestHandler):
         ok = not res.get("error")
         msg = (f"Signed in to Spotify as {res.get('user') or 'you'}. You can close this page." if ok and fn == "login_finish"
                else res.get("error") or "Something went wrong.")
-        import html
         self.reply(200 if ok else 400, SPOTIFY_PAGE.replace("__MSG__", html.escape(msg)), "text/html; charset=utf-8")
 
     def paired(self):
@@ -638,8 +938,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
-        if self.path == "/pair":
+        path = self.path.split("?", 1)[0]
+        if path == "/pair":
             return self.pair()
+        if path in ("/key", "/key/") and not self._is_remote_key_call():
+            return self.receive_ssh_key()
         if not self.paired():
             return
         if self.path == "/send":
