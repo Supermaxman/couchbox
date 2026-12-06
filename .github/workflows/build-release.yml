@@ -134,4 +134,15 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}", TAG: "${{ inputs.tag }}", PRE: "${{ inputs.prerelease }}"}
         run: |
           gh release upload "$TAG" dist/* --clobber
+          published=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          PUBLISHED="$published" python3 - <<'PY'
+          import json, os, sys
+          have = {n.strip() for n in os.environ["PUBLISHED"].splitlines() if n.strip()}
+          with open("dist/release.json") as fh:
+              want = set(json.load(fh)["assets"])
+          want |= {"release.json", "release.json.sig", "release.json.pq.sig", "SHA256SUMS"}
+          missing = sorted(want - have)
+          if missing:
+              sys.exit("uploaded assets do not match release.json: " + ", ".join(missing))
+          PY
           gh release edit "$TAG" --prerelease="$PRE" --latest="$([ "$PRE" = true ] && echo false || echo true)"
