@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.2](https://github.com/Supermaxman/couchbox/compare/v0.35.1...v0.35.2) (2026-12-06)
+
+
+### Fixed
+
+* **release:** normalize release asset filenames for GitHub ([#184](https://github.com/Supermaxman/couchbox/issues/184)) ([0852e96](https://github.com/Supermaxman/couchbox/commit/0852e96a5a294e490277b08f95282b947e1e007c))
+
 ## [0.35.1](https://github.com/Supermaxman/couchbox/compare/v0.35.0...v0.35.1) (2026-12-06)
 
 
