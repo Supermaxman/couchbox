@@ -36,6 +36,7 @@ done
 
 REPO=${COUCHBOX_REPO:-Supermaxman/couchbox}
 SIGNERS='__ALLOWED_SIGNERS__'
+SIGNERS_PQ='__ALLOWED_SIGNERS_PQ__'   # post-quantum, checked where OpenSSH is 10.6 or later
 TV=tv
 TVHOME=$(getent passwd "$TV" | cut -d: -f6 || true)
 FW=/boot/firmware
@@ -86,13 +87,16 @@ fetch_release() {  # -> $REL (a directory with the .debs and couchbox's Python p
   REL=$(mktemp -d /var/tmp/couchbox-convert.XXXX)
   if [[ -n $DEBS ]]; then
     cp "$DEBS"/couchbox*.deb "$REL/" || return 1
+    cp "$DEBS"/openssh-*.deb "$REL/" 2>/dev/null || true
     ok "using the .debs in $DEBS ($(cd "$REL" && ls couchbox*.deb | tr '\n' ' '))"
   else
     local base="https://github.com/$REPO/releases/latest/download"
-    curl -fsSL -o "$REL/release.json" "$base/release.json" && curl -fsSL -o "$REL/release.json.sig" "$base/release.json.sig" \
+    local sig=release.json.sig signers=$SIGNERS
+    if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then sig=release.json.pq.sig signers=$SIGNERS_PQ; fi
+    curl -fsSL -o "$REL/release.json" "$base/release.json" && curl -fsSL -o "$REL/$sig" "$base/$sig" \
       || { fail "can't download the latest release"; return 1; }
-    printf '%s\n' "$SIGNERS" > "$REL/allowed_signers"
-    ssh-keygen -Y verify -f "$REL/allowed_signers" -I release@couchbox -n couchbox-release -s "$REL/release.json.sig" \
+    printf '%s\n' "$signers" > "$REL/allowed_signers"
+    ssh-keygen -Y verify -f "$REL/allowed_signers" -I release@couchbox -n couchbox-release -s "$REL/$sig" \
       < "$REL/release.json" >/dev/null || { fail "the release's signature doesn't match"; return 1; }
     local line name sum
     while read -r line; do
@@ -156,7 +160,9 @@ check() {
   # the release and what installing it would do
   say "The release"
   fetch_release || { say "NOT READY: the release (above). Nothing was changed."; return 1; }
-  local sim; sim=$(apt-get -s -o Debug::NoLocking=1 install "$REL"/couchbox*.deb 2>&1) || { fail "apt can't install it: $(echo "$sim" | tail -3)"; say "NOT READY. Nothing was changed."; return 1; }
+  local sim
+  # shellcheck disable=SC2046  # OpenSSH's .debs, if there are any (no spaces in their names)
+  sim=$(apt-get -s -o Debug::NoLocking=1 install --allow-downgrades "$REL"/couchbox*.deb $(compgen -G "$REL/openssh-*.deb") 2>&1) || { fail "apt can't install it: $(echo "$sim" | tail -3)"; say "NOT READY. Nothing was changed."; return 1; }
   local inst rem; inst=$(echo "$sim" | grep -c '^Inst ' || true); rem=$(echo "$sim" | grep '^Remv ' | awk '{print $2}' | tr '\n' ' ' || true)
   ok "apt would install $inst packages"
   [[ -z $rem ]] && ok "apt would remove nothing" || fail "apt would remove: $rem"
@@ -259,7 +265,8 @@ PY
 
   say "Installing Couchbox"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -o DPkg::Lock::Timeout=900 install -y "$REL"/couchbox*.deb 2>&1 | tail -5 | tee -a "$LOG"
+  # shellcheck disable=SC2046
+  apt-get -o DPkg::Lock::Timeout=900 install -y --allow-downgrades "$REL"/couchbox*.deb $(compgen -G "$REL/openssh-*.deb") 2>&1 | tail -5 | tee -a "$LOG"
   local ver; ver=$(dpkg-query -W -f '${Version}' couchbox)
   install -d -m 700 "/var/lib/couchbox/updates/$ver"
   cp "$REL"/*.deb "/var/lib/couchbox/updates/$ver/"; [[ -f $REL/release.json ]] && cp "$REL/release.json" "/var/lib/couchbox/updates/$ver/"

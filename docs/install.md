@@ -51,7 +51,7 @@ You write Couchbox to the stick with **Raspberry Pi Imager**, the free official 
    - **Hostname:** for example `livingroom`, otherwise `couchbox`.
    - **Time zone.**
    - **Username and password:** Couchbox doesn't need them. If Imager insists, use anything: the TV logs in by itself.
-   - **SSH:** leave it off here. If you want remote access, turn it on later in Settings → Remote access → SSH, and add your key there. You log in as `admin`.
+   - **SSH:** optional. Couchbox accepts post-quantum keys only (`ssh-mldsa44-ed25519`, OpenSSH 10.6 or later). Choose or paste your `.pub` file in Imager to enable SSH on first boot, or leave it off and send a key later in Settings → Remote access → SSH. You log in as `admin`.
 6. **Write**, and wait for Imager to write and check the stick. That takes 5–10 minutes.
 
 <details>

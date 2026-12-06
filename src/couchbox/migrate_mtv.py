@@ -61,7 +61,6 @@ def read(path: str = "/etc/mtv") -> tuple[dict[str, Any], dict[str, str]]:
     put("apps.airplay.name", c.get("MTV_AIRPLAY_NAME"))
     put("apps.airplay.pin", c.get("MTV_AIRPLAY_PIN"))
     put("tailscale.tags", c.get("MTV_TS_TAGS"))
-    put("ssh.github_user", c.get("MTV_GITHUB_KEYS"))
     put("voice.llm.url", c.get("MTV_LLM_URL"))
     put("voice.llm.model", c.get("MTV_LLM_MODEL"))
     put("voice.stt.url", c.get("MTV_STT_URL"))

@@ -181,16 +181,42 @@ def candidates(channel: str, source: str) -> list[tuple[Version, str]]:
 
 
 # ------------------------------------------------------------------ verification
-def allowed_signers() -> Path:
+PQ_KEY = "ssh-mldsa44-ed25519"
+
+
+def post_quantum() -> bool:
+    """True when this box's OpenSSH checks the post-quantum (ML-DSA) release signature
+    (OpenSSH 10.6, which the couchbox package requires). Then only that signature counts."""
+    try:
+        r = subprocess.run(["ssh", "-Q", "key"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return PQ_KEY in r.stdout.split()
+
+
+def allowed_signers(pq: bool = False) -> Path:
+    if pq:
+        return Path(os.environ.get("COUCHBOX_ALLOWED_SIGNERS_PQ", str(paths.share() / "keys/allowed_signers-pq")))
     return Path(os.environ.get("COUCHBOX_ALLOWED_SIGNERS", str(paths.share() / "keys/allowed_signers")))
 
 
-def verify_manifest(data: bytes, sig: bytes) -> dict[str, Any]:
+def signature_name(pq: bool) -> str:
+    """Releases carry two signatures: ML-DSA (release.json.pq.sig) and, for boxes from before
+    it, Ed25519 (release.json.sig)."""
+    return f"{MANIFEST}.pq.sig" if pq else f"{MANIFEST}.sig"
+
+
+def fetch_manifest(url: str) -> dict[str, Any]:
+    pq = post_quantum()
+    return verify_manifest(_get(f"{url}/{MANIFEST}"), _get(f"{url}/{signature_name(pq)}"), pq)
+
+
+def verify_manifest(data: bytes, sig: bytes, pq: bool = False) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as d:
         sf = Path(d) / "release.json.sig"
         sf.write_bytes(sig)
         r = subprocess.run(
-            ["ssh-keygen", "-Y", "verify", "-f", str(allowed_signers()), "-I", SIGNER, "-n", NAMESPACE, "-s", str(sf)],
+            ["ssh-keygen", "-Y", "verify", "-f", str(allowed_signers(pq)), "-I", SIGNER, "-n", NAMESPACE, "-s", str(sf)],
             input=data,
             capture_output=True,
         )
@@ -220,7 +246,7 @@ def check(st: dict[str, Any] | None = None) -> dict[str, Any] | None:
         if v <= me or str(v) in st.get("bad", []):
             continue
         try:
-            m = verify_manifest(_get(f"{url}/{MANIFEST}"), _get(f"{url}/{MANIFEST}.sig"))
+            m = fetch_manifest(url)
         except urllib.error.HTTPError as e:
             if e.code != 404:
                 raise
@@ -248,10 +274,16 @@ def os_version() -> str:
     return ""
 
 
+# every box gets these; the release's other packages (couchbox-media, the OpenSSH server) only
+# where they're installed
+ALWAYS = ("couchbox_", "openssh-client_", "openssh-common_")
+
+
 def wanted_assets(m: dict[str, Any]) -> list[str]:
-    names = [n for n in m["assets"] if n.endswith(".deb")]
-    have_media = (paths.root() / "var/lib/dpkg/info/couchbox-media.list").exists()
-    return [n for n in names if not n.startswith("couchbox-media_") or have_media]
+    def installed(name: str) -> bool:
+        return (paths.root() / f"var/lib/dpkg/info/{name.split('_')[0]}.list").exists()
+
+    return [n for n in m["assets"] if n.endswith(".deb") and (n.startswith(ALWAYS) or installed(n))]
 
 
 def download(m: dict[str, Any]) -> Path:
@@ -324,7 +356,7 @@ def ensure_rollback_set() -> bool:
     s = settings.load()
     url = f"{base_url(s['updates.source'])}/download/v{__version__}"
     try:
-        m = verify_manifest(_get(f"{url}/{MANIFEST}"), _get(f"{url}/{MANIFEST}.sig"))
+        m = fetch_manifest(url)
         m["_url"] = url
         download(m)
         return True

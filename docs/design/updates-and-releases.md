@@ -65,13 +65,14 @@ PRs merged to main ──► release-please keeps a "Release vX.Y.Z" PR updated 
 - **`min_from`:** devices on older versions update to an intermediate release first. The updater walks the chain.
 - **`restart`:** which parts restart. `services` is quiet; `session` restarts the TV interface. `reboot` is only for kernel or initrd changes.
 - **`base`:** a release with a different base never installs automatically. Settings offers it as a "System upgrade" with its own flow (R1 in the plan).
-- **`next_key`:** announces a new signing key, signed by the current one, for key rotation.
+- **`next_key`:** reserved for announcing a new signing key. (The move to ML-DSA didn't need it: the new public key arrived in a package the old key signed.)
 
 ### Signing
 
-- **Key:** an ed25519 SSH key, kept only in the `release` environment secret `RELEASE_SIGNING_KEY`. An offline backup lives in the maintainer's password manager.
-- **Signing:** `ssh-keygen -Y sign -f key -n couchbox-release release.json`.
-- **Devices verify** with the public key the package ships (`/usr/share/couchbox/keys/allowed_signers`): `ssh-keygen -Y verify -f allowed_signers -I release@couchbox -n couchbox-release -s release.json.sig < release.json`. Then every asset's SHA-256 is checked against the manifest before dpkg sees it.
+- **Keys:** a post-quantum ML-DSA key (`ssh-mldsa44-ed25519`, OpenSSH 10.6), in the `release` environment secret `RELEASE_SIGNING_KEY_PQ`, and the older Ed25519 key in `RELEASE_SIGNING_KEY`. Offline backups of both live in the maintainer's password manager.
+- **Signing:** every release is signed with both: `release.json.pq.sig` (ML-DSA, signed inside Ubuntu 26.10 with the release's own OpenSSH 10.6) and `release.json.sig` (Ed25519).
+- **Devices verify** with the public keys the package ships (`/usr/share/couchbox/keys/`): `ssh-keygen -Y verify -f allowed_signers-pq -I release@couchbox -n couchbox-release -s release.json.pq.sig < release.json`. Then every asset's SHA-256 is checked against the manifest before dpkg sees it. A box whose OpenSSH can do ML-DSA (10.6, which the package requires) accepts only that signature, checked against a file holding only the ML-DSA key, so an Ed25519 signature can't stand in for it. Only an OpenSSH without ML-DSA falls back to `release.json.sig` and `allowed_signers`.
+- **The move to ML-DSA:** boxes from before it check only `release.json.sig`. They install the first dual-signed release with its OpenSSH 10.6, and from then on require ML-DSA. `install.sh` checks ML-DSA where the computer's OpenSSH can (Ubuntu 26.10's 10.5 can't), else Ed25519. The Ed25519 signature stops once the image is on Ubuntu 27.04, which ships 10.6.
 - **Provenance:** `actions/attest-build-provenance` attests each asset as well. Anyone can check one with `gh attestation verify <file> -R Supermaxman/couchbox`. Devices don't need this, but it shows that CI built the asset from that commit.
 
 ## The updater (`couchbox-updater`)

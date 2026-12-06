@@ -43,6 +43,17 @@ ssid = "TestNet"
 password = "test-fake-password"
 [updates]
 mode = "manual"
+[ssh]
+keys = ["ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVAdGVzdA== test@image"]
+X
+# what Raspberry Pi Imager writes to user-data (cloud-init drops ssh-mldsa44-ed25519, so firstboot reads it)
+cat > "$W/root/boot/firmware/user-data" <<'X'
+#cloud-config
+users:
+  - name: pi
+    ssh_authorized_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoldkey old@imager"
+      - "ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVBaW1hZ2Vy imager@laptop"
 X
 # what cloud-init writes from Raspberry Pi Imager's Wi-Fi settings (renderer networkd)
 cat > "$W/root/etc/netplan/50-imager-test.yaml" <<'X'
@@ -98,6 +109,20 @@ cyc=$({ journalctl -M cbtest -b --no-pager; run /bin/sh -c 'systemd-analyze veri
   | grep -i 'ordering cycle' | grep -i couchbox || true)
 if [[ -n $cyc ]]; then echo "!! ordering cycle with a Couchbox unit:"; echo "$cyc"; FAIL=1
 else ok "no ordering cycles with Couchbox units (as booted, and with cloud-init as on a Pi)"; fi
+# SSH: post-quantum only, with OpenSSH 10.6 and a standard ML-DSA host key made at first boot
+eff=$(run /bin/sh -c 'install -d -m 755 /run/sshd; sshd -T' 2>&1 || true)
+hk=$(cut -d' ' -f1 "$W/root/etc/ssh/ssh_host_mldsa44_ed25519_key.pub" 2>/dev/null || true)
+if run ssh -V 2>&1 | grep -q 'OpenSSH_10\.[6-9]' && [[ $hk == ssh-mldsa44-ed25519 ]] \
+  && grep -qix 'hostkeyalgorithms ssh-mldsa44-ed25519' <<<"$eff" && grep -qix 'pubkeyacceptedalgorithms ssh-mldsa44-ed25519' <<<"$eff" \
+  && grep -qix 'passwordauthentication no' <<<"$eff" && grep -qi '^kexalgorithms mlkem768x25519-sha256,' <<<"$eff"; then
+  ok "SSH is post-quantum only (OpenSSH 10.6, ML-DSA host key)"
+else echo "!! SSH isn't post-quantum: host key ${hk:-missing}; $(run ssh -V 2>&1)"; grep -iE '^(kexalg|hostkeyalg|pubkeyaccepted|passwordauth)' <<<"$eff"; FAIL=1; fi
+ak=$W/root$(chroot "$W/root" getent passwd admin | cut -d: -f6)/.ssh/authorized_keys
+if grep -q 'test@image' "$ak" 2>/dev/null && grep -q 'imager@laptop' "$ak" 2>/dev/null \
+  && ! grep -q 'old@imager' "$ak" 2>/dev/null && run /usr/bin/couchbox config get ssh.enabled | grep -qix true \
+  && [[ $(systemctl -M cbtest is-active ssh.service || true) == active ]]; then
+  ok "SSH active with preseed and Imager post-quantum keys (older Imager key skipped)"
+else echo "!! SSH key/service problem: $(systemctl -M cbtest is-active ssh.service || true)"; cat "$ak" 2>/dev/null || true; FAIL=1; fi
 run /usr/bin/couchbox doctor --container || FAIL=1
 echo "failed units:"; systemctl -M cbtest list-units --failed --no-pager --plain | head -20 || true
 [[ -z ${FAIL:-} ]] || { echo "image test: FAILED"; exit 1; }

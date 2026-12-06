@@ -83,7 +83,7 @@ share:
 	cp -r shell/theme/tiles/. $(SHAREDIR)/tiles/
 	install -m 644 system/chromium/policies.json $(SHAREDIR)/chromium/
 	install -m 644 system/web-extension/* $(SHAREDIR)/web-extension/
-	install -m 644 system/keys/allowed_signers $(SHAREDIR)/keys/
+	install -m 644 system/keys/allowed_signers system/keys/allowed_signers-pq $(SHAREDIR)/keys/
 	find $(SHAREDIR) -name __pycache__ -prune -exec rm -rf {} +
 
 stage:

@@ -11,7 +11,7 @@
 #     box, erases the SSD, and restarts. The box starts from the stick and the setup begins from
 #     Hello (Install to SSD included). Everything on the SSD is lost.
 #     --preseed FILE        a couchbox.toml for the stick's boot partition. To reach the box again
-#                           over SSH it needs `[ssh] github_user` (SSH is off on a new box), and over
+#                           over SSH it needs `[ssh] keys` (SSH is off on a new box), and over
 #                           Tailscale a `[tailscale] auth_key` (the box is a new device there).
 #     --keys FILE           public keys for the admin account on the stick (authorized_keys)
 #     The box keeps its Ethernet: it's the way back in. Test Wi-Fi afterwards with box-wifi-check.sh.

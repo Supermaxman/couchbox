@@ -1,0 +1,77 @@
+#!/bin/sh
+# The SSH server's settings: keys only, post-quantum (/etc/ssh/sshd_config.d/00-couchbox.conf).
+#   couchbox-sshd-config [--image]
+# Run by the package's postinst (--image while building the image) and after a key is added.
+#
+# Post-quantum: ML-KEM/NTRU key exchange, and the ssh-mldsa44-ed25519 host key and login keys
+# only (OpenSSH 10.6). A box that was set up with older keys (Ed25519, RSA, ECDSA) and has no
+# post-quantum key yet keeps accepting them, with post-quantum key exchange, so an update
+# never locks it out; adding a post-quantum key moves it over. A box without any key keeps
+# whatever it has (an install over SSH may still use a password until a key is added).
+set -eu
+CONF=/etc/ssh/sshd_config.d/00-couchbox.conf
+HOSTKEY=/etc/ssh/ssh_host_mldsa44_ed25519_key
+PQ=ssh-mldsa44-ed25519
+image=0
+[ "${1:-}" = --image ] && image=1
+
+pq=0
+ssh -Q key 2>/dev/null | grep -qx "$PQ" && pq=1
+keys=$(cat /home/*/.ssh/authorized_keys /root/.ssh/authorized_keys 2>/dev/null | grep -Ev '^[[:space:]]*(#|$)' || true)
+has_pq=0 has_old=0
+printf '%s\n' "$keys" | grep -q "$PQ " && has_pq=1
+printf '%s\n' "$keys" | grep -v "$PQ " | grep -q . && has_old=1
+if [ $image = 0 ] && [ -z "$keys" ]; then
+    exit 0
+fi
+pq_only=0
+if [ $pq = 1 ] && { [ $image = 1 ] || [ $has_pq = 1 ] || [ $has_old = 0 ]; }; then
+    pq_only=1
+fi
+
+# OpenSSH 10.4/10.5 made an experimental ML-DSA host key (ssh-mldsa44-ed25519@openssh.com)
+# that 10.6 ignores: replace it with a standard one
+if [ $pq = 1 ] && [ $image = 0 ]; then
+    if grep -q "^$PQ@openssh.com " "$HOSTKEY.pub" 2>/dev/null; then
+        rm -f "$HOSTKEY" "$HOSTKEY.pub"
+    fi
+    [ -e "$HOSTKEY" ] || ssh-keygen -A >/dev/null
+fi
+
+# HostKey lines add up across files: one naming this key already (a hand-written file) is enough
+hostkey_line=1
+for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [ "$f" != "$CONF" ] && grep -qsx "HostKey $HOSTKEY" "$f" && hostkey_line=0
+done
+new=$(
+    echo "# Couchbox: SSH is keys only (Settings → Remote access). 00- sorts first; sshd keeps the first value."
+    echo "PermitRootLogin no"
+    echo "PasswordAuthentication no"
+    echo "KbdInteractiveAuthentication no"
+    echo "AuthenticationMethods publickey"
+    echo "# post-quantum key exchange (OpenSSH 9.0 and later can connect)"
+    echo "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"
+    if [ $pq_only = 1 ]; then
+        echo "# post-quantum host key and login keys (OpenSSH 10.6 and later can connect)"
+        [ $hostkey_line = 0 ] || echo "HostKey $HOSTKEY"
+        echo "HostKeyAlgorithms $PQ"
+        echo "PubkeyAcceptedAlgorithms $PQ"
+    elif [ $pq = 0 ]; then
+        echo "# older host and login keys: this OpenSSH can't do post-quantum keys (it needs 10.6)"
+    else
+        echo "# older login keys still work: no post-quantum ($PQ) key is authorized yet"
+    fi
+)
+old=$(cat "$CONF" 2>/dev/null || true)
+[ "$new" = "$old" ] && exit 0
+install -d /etc/ssh/sshd_config.d
+printf '%s\n' "$new" > "$CONF"
+[ $image = 1 ] && exit 0
+install -d -m 755 /run/sshd
+if ! err=$(sshd -t 2>&1); then
+    # never leave settings sshd won't start with: that's a box nobody can log in to
+    if [ -n "$old" ]; then printf '%s\n' "$old" > "$CONF"; else rm -f "$CONF"; fi
+    echo "couchbox-sshd-config: sshd refused the new settings, kept the old ones: $err" >&2
+    exit 1
+fi
+systemctl try-reload-or-restart ssh.service >/dev/null 2>&1 || true

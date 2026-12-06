@@ -62,7 +62,8 @@ Window {
         function onPick(title, options, current, done) { picker.open(title, options, current, done); }
         function onConfirm(title, text, yes, done) { dialog.show(title, text, "", "", ["Cancel", yes], i => { if (i === 1) done(); }); }
         function onMessage(title, text, qr, extra) { dialog.show(title, text, qr, extra, ["OK"]); }
-        function onCloseMessage() { if (dialog.visible) dialog.close(-1); }
+        function onRichDialog(opts) { dialog.showRich(opts); }
+        function onCloseMessage() { if (dialog.visible) dialog.close(-1, true); }
         function onToast(text) { toast.show(text); }
     }
     property var typed: null
