@@ -57,7 +57,9 @@ FocusScope {
                 font.family: Y.font; font.pixelSize: 36 * Y.u; font.weight: Font.Bold
             }
             Rectangle {
-                visible: parent.on
+                opacity: parent.on ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
                 anchors { fill: parent; margins: -Y.ring }
                 radius: Y.radius + Y.ring
                 color: "transparent"

@@ -19,11 +19,13 @@ QtObject {
     property bool videoSide: false            // the player's side panel is open: the video sits to its left
     property real openedW: bigW               // the width of the card a video was opened from (its picture's size)
     readonly property rect sideRect: Qt.rect(54 * u, 219 * u, 1146 * u, 1146 * u * 9 / 16)   // ... there
-    // motion: one set of timings for the whole app (a key's answer is quick; a panel's slower)
-    readonly property int tFocus: 140         // the focus moving between rows, a row's colours
-    readonly property int tPanel: 260         // a panel opening beside the video, the video moving
-    readonly property int tMenu: 200          // the card menu opening
+    // motion: one set of timings and YouTube TV's deceleration curve for the whole app
+    readonly property int tFocus: 150         // the focus moving between rows, a row's colours
+    readonly property int tPanel: 240         // a panel opening beside the video, the video moving
+    readonly property int tMenu: 200          // the card menu opening, guide opening
+    readonly property int tPage: 180          // page and section transitions
     readonly property int tOut: 140           // anything closing (faster than it opened)
+    readonly property var curve: [0.2, 0, 0, 1, 1, 1]   // YouTube TV's deceleration bezier
     property rect videoRect: Qt.rect(0, 0, 0, 0)   // somewhere else entirely (Shorts: upright, mid-screen)
     property var queue: []                    // cards to play next (a card's menu: Play next, Add to queue)
     property bool queueAuto: false            // the queue is a playlist's rest (it ends with the player)
@@ -34,8 +36,67 @@ QtObject {
         open(it);
     }
     property bool shot: false                 // --shot: still (no blinking caret)
-    // the TV's settings (ytextras.Settings: SponsorBlock, DeArrow, dislikes, Hide Shorts, H.264 only)
-    property var settings: ({sponsorblock: true, skip: {sponsor: true}, dearrow: false, dislikes: false, hide_shorts: false, h264: true})
+    // the TV's settings (ytextras.Settings: SponsorBlock, DeArrow, dislikes, Hide Shorts, H.264 only, caption_style)
+    property var settings: ({sponsorblock: true, skip: {sponsor: true}, dearrow: false, dislikes: false, hide_shorts: false, h264: true,
+                             caption_style: captionStyleDefaults})
+    readonly property var captionStyleDefaults: ({font: "proportional_sans", color: "white", size: "100", text_opacity: "100",
+                                                  edge: "none", bg_color: "black", bg_opacity: "75", window_color: "black", window_opacity: "0"})
+    readonly property var captionFonts: [
+        ["proportional_sans", "Proportional Sans-Serif"],
+        ["monospaced_sans", "Monospaced Sans-Serif"],
+        ["proportional_serif", "Proportional Serif"],
+        ["monospaced_serif", "Monospaced Serif"],
+        ["casual", "Casual"],
+        ["cursive", "Cursive"],
+        ["small_caps", "Small Capitals"]
+    ]
+    readonly property var captionTextColors: [
+        ["white", "White", "#ffffff"], ["yellow", "Yellow", "#ffff00"], ["green", "Green", "#00ff00"], ["cyan", "Cyan", "#00ffff"],
+        ["blue", "Blue", "#2b7bff"], ["magenta", "Magenta", "#ff00ff"], ["red", "Red", "#ff2a2a"], ["black", "Black", "#000000"]
+    ]
+    readonly property var captionBoxColors: [
+        ["black", "Black", "#000000"], ["white", "White", "#ffffff"], ["yellow", "Yellow", "#ffff00"], ["green", "Green", "#00ff00"],
+        ["cyan", "Cyan", "#00ffff"], ["blue", "Blue", "#2b7bff"], ["magenta", "Magenta", "#ff00ff"], ["red", "Red", "#ff2a2a"]
+    ]
+    readonly property var captionSizes: [["50", "50%"], ["75", "75%"], ["100", "100%"], ["150", "150%"], ["200", "200%"], ["300", "300%"]]
+    readonly property var captionTextOpacities: [["25", "25%"], ["50", "50%"], ["75", "75%"], ["100", "100%"]]
+    readonly property var captionOpacities: [["0", "0%"], ["25", "25%"], ["50", "50%"], ["75", "75%"], ["100", "100%"]]
+    readonly property var captionEdges: [["none", "None"], ["drop_shadow", "Drop Shadow"], ["raised", "Raised"], ["depressed", "Depressed"], ["uniform", "Uniform"]]
+    readonly property var translateLanguages: [
+        ["en", "English"], ["es", "Spanish"], ["fr", "French"], ["de", "German"], ["it", "Italian"],
+        ["pt", "Portuguese"], ["ja", "Japanese"], ["ko", "Korean"], ["zh-Hans", "Chinese (Simplified)"],
+        ["zh-Hant", "Chinese (Traditional)"], ["ar", "Arabic"], ["ru", "Russian"], ["hi", "Hindi"],
+        ["nl", "Dutch"], ["pl", "Polish"], ["tr", "Turkish"], ["vi", "Vietnamese"], ["th", "Thai"],
+        ["id", "Indonesian"], ["uk", "Ukrainian"], ["sv", "Swedish"]
+    ]
+    function captionStyle() { return Object.assign({}, captionStyleDefaults, (settings && settings.caption_style) || {}); }
+    function captionChoiceList(field) {
+        if (field === "font") return captionFonts;
+        if (field === "color") return captionTextColors;
+        if (field === "size") return captionSizes;
+        if (field === "text_opacity") return captionTextOpacities;
+        if (field === "edge") return captionEdges;
+        if (field === "bg_color" || field === "window_color") return captionBoxColors;
+        if (field === "bg_opacity" || field === "window_opacity") return captionOpacities;
+        return [];
+    }
+    function captionLabel(field, val) {
+        const hit = captionChoiceList(field).find(c => c[0] === String(val));
+        return hit ? hit[1] : String(val || "");
+    }
+    function captionColorHex(name) {
+        const hit = captionTextColors.find(c => c[0] === String(name));
+        return hit ? hit[2] : "#ffffff";
+    }
+    function pickFont(candidates) {
+        const have = Qt.fontFamilies();
+        for (const f of candidates) if (have.indexOf(f) >= 0) return f;
+        return font;
+    }
+    readonly property string monoSansFont: pickFont(["Ubuntu Sans Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Roboto"])
+    readonly property string serifFont: pickFont(["Noto Serif", "DejaVu Serif", "Liberation Serif", "Roboto"])
+    readonly property string monoSerifFont: pickFont(["DejaVu Sans Mono", "Noto Mono", "Ubuntu Mono", "Roboto"])
+    readonly property string casualFont: pickFont(["Ubuntu", "Inter", "Roboto"])
     function setting(key, value, code, done) {
         call("setting", {key: key, value: value, code: code || ""}, s => { y.settings = s; if (done) done(true); },
              e => { y.toast(e); if (done) done(false); });

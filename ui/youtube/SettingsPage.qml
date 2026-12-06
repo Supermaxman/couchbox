@@ -31,7 +31,9 @@ FocusScope {
         Y.call("about", {}, a => page.about = a, () => {});
         Y.call("settings", {}, st => Y.settings = st, () => {});
     }
-    onCurChanged: { area = "list"; row = 0; if (item.key === "tvcode" && !tvCode) newCode(); }
+    onCurChanged: { area = "list"; row = 0; pane.contentY = 0; if (item.key === "tvcode" && !tvCode) newCode(); }
+    onRowChanged: pane.follow()
+    onAreaChanged: pane.follow()
     // "Link with TV code": 12 digits from couchbox-yt-cast for the phone app's Settings → Watch on TV
     property string tvCode: ""
     property string codeProblem: ""
@@ -81,10 +83,23 @@ FocusScope {
             return {title: "Parent code", facts: [],
                     body: st.parent_lock ? "Restricted mode can be turned off, and this code changed, only with it." : "Four digits that keep Restricted mode as it is.",
                     rows: [{key: "parent_code", label: st.parent_lock ? "Remove the parent code" : "Set a parent code", button: true}]};
-        if (item.key === "captions")
-            return {title: "Captions", body: "CC on the player turns them on or off for the video playing.", facts: [], rows: [
+        if (item.key === "captions") {
+            const cs = Y.captionStyle();
+            return {title: "Captions", captionPreview: true, body: "", facts: [], rows: [
                 {key: "captions_always", label: "Always show captions", on: st.captions_always !== false, group: "Every video",
-                 desc: "In English when there are any (the video's own, then automatic, then translated), else in the video's language. Turned off with CC, they stay off for that video."}]};
+                 desc: "Turn captions on automatically when available."},
+                {key: "caption_style.font", label: "Font family", group: "Caption style", value: cs.font, choices: Y.captionFonts},
+                {key: "caption_style.color", label: "Font color", group: "Caption style", value: cs.color, choices: Y.captionTextColors, swatch: Y.captionColorHex(cs.color)},
+                {key: "caption_style.size", label: "Font size", group: "Caption style", value: cs.size, choices: Y.captionSizes},
+                {key: "caption_style.text_opacity", label: "Text opacity", group: "Caption style", value: cs.text_opacity, choices: Y.captionTextOpacities},
+                {key: "caption_style.edge", label: "Character edge style", group: "Caption style", value: cs.edge, choices: Y.captionEdges},
+                {key: "caption_style.bg_color", label: "Background color", group: "Caption style", value: cs.bg_color, choices: Y.captionBoxColors, swatch: Y.captionColorHex(cs.bg_color)},
+                {key: "caption_style.bg_opacity", label: "Background opacity", group: "Caption style", value: cs.bg_opacity, choices: Y.captionOpacities},
+                {key: "caption_style.window_color", label: "Window color", group: "Caption style", value: cs.window_color, choices: Y.captionBoxColors, swatch: Y.captionColorHex(cs.window_color)},
+                {key: "caption_style.window_opacity", label: "Window opacity", group: "Caption style", value: cs.window_opacity, choices: Y.captionOpacities},
+                {key: "caption_style.reset", label: "Reset style", group: "Caption style", action: true,
+                 desc: "Restore default font, colors, edge style and background."}]};
+        }
         if (item.key === "wifi")
             return {title: "Link with Wi-Fi", facts: [], rows: [{key: "cast", label: "Cast from phones", on: st.cast !== false,
                     desc: "Phones on this Wi-Fi see the TV in the YouTube app's cast list, under its name (Settings → Network → Device name)"}],
@@ -127,6 +142,7 @@ FocusScope {
         else if (r.key === "parent_code") askCode(Y.settings.parent_lock ? "remove" : "set");
         else if (r.key === "restricted" && r.locked) askCode("restricted");
         else if (r.key === "newcode") newCode();
+        else if (r.key === "caption_style.reset") Y.setting("caption_style.reset", true, "", ok => { if (ok) Y.toast("Caption style reset to default"); });
         else if (r.choices) {                 // a choice: OK steps to the next
             const keys = r.choices.map(c => c[0]), i = keys.indexOf(r.value);
             Y.setting(r.key, keys[(i + 1) % keys.length]);
@@ -198,7 +214,7 @@ FocusScope {
             if (fit.length) want = fit[0];
             contentY = Math.max(0, Math.min(Math.max(0, contentHeight - height), want));
         }
-        Behavior on contentY { NumberAnimation { duration: 140 } }
+        Behavior on contentY { NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
     Column {
         id: catCol
         y: 20 * Y.u
@@ -229,12 +245,14 @@ FocusScope {
                         width: grp.width; height: 78 * Y.u
                         radius: 16 * Y.u
                         color: on ? Y.text : sel ? Y.raised : "transparent"
+                        Behavior on color { ColorAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
                         Text {
                             x: 18 * Y.u; anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 36 * Y.u
                             elide: Text.ElideRight
                             text: parent.modelData.label
                             color: parent.on ? Y.ink : Y.text
+                            Behavior on color { ColorAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
                             font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
                         }
                     }
@@ -288,29 +306,83 @@ FocusScope {
         }
     }
     }
+    // Pinned live preview above the scrolling caption options so changes stay visible down to Window opacity
+    Column {
+        id: captionStage
+        visible: !!page.detail.captionPreview
+        x: page.listX + 470 * Y.u; y: 192 * Y.u
+        width: page.width - x - 42 * Y.u
+        spacing: 16 * Y.u
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: page.detail.title || ""
+            color: Y.text; font.family: Y.titleFont; font.pixelSize: 52 * Y.titleScale * Y.u; font.weight: Font.Bold
+        }
+        Rectangle {
+            width: parent.width
+            height: 184 * Y.u
+            radius: 16 * Y.u
+            clip: true
+            border.color: "#38ffffff"; border.width: 1.5 * Y.u
+            // Mid-tone scenic gradient so dark caption backgrounds, drop shadows, and window boxes are clearly visible
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#2d425e" }
+                GradientStop { position: 0.52; color: "#4d6175" }
+                GradientStop { position: 1.0; color: "#686259" }
+            }
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: parent.height * 0.42
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: "#22181410" }
+                    GradientStop { position: 0.5; color: "#26ffffff" }
+                    GradientStop { position: 1.0; color: "#22181410" }
+                }
+            }
+            CaptionOverlay {
+                anchors.fill: parent
+                text: "Subtitles/CC look like this"
+                style: Y.captionStyle()
+                scaleBase: Y.u * 0.72
+                bottomMargin: 28 * Y.u
+            }
+        }
+    }
     // the details, centred: a large heading, the line under it, facts, a button, or the rows of
     // switches in VacuumTube's look (cards on a darker panel, a count of them, capital sub-headers)
     Flickable {
         id: pane
-        x: page.listX + 470 * Y.u; y: 192 * Y.u
+        x: page.listX + 470 * Y.u
+        y: page.detail.captionPreview ? captionStage.y + captionStage.height + 24 * Y.u : 192 * Y.u
         width: page.width - x - 42 * Y.u
-        height: page.height - y - 30 * Y.u
+        height: page.height - y - 24 * Y.u
         clip: true
         interactive: false
-        contentHeight: paneCol.height + 40 * Y.u
-        contentY: {
+        contentHeight: paneCol.height + 44 * Y.u
+        function follow() {
             const it = rowsCol.children[page.row];
-            if (page.area !== "rows" || !it || !page.detail.rows.length || page.detail.rows[0].button) return 0;
-            const bottom = rowsBox.y + rowsHead.height + 4 * Y.u + rowsCol.y + it.y + it.height + 30 * Y.u;
-            return Math.max(0, Math.min(contentHeight - height, bottom - height));
+            if (page.area !== "rows" || !it || !page.rows.length || page.rows[0].button) { contentY = 0; return; }
+            const headOff = rowsHead.visible ? rowsHead.height + 4 * Y.u : 0;
+            const top = rowsBox.y + headOff + rowsCol.y + it.y - 24 * Y.u;
+            const bottom = top + it.height + 56 * Y.u;
+            const maxY = Math.max(0, contentHeight - height);
+            let want = contentY;
+            if (bottom > want + height) want = bottom - height;
+            if (top < want) want = top;
+            contentY = Math.max(0, Math.min(maxY, want));
         }
-        Behavior on contentY { NumberAnimation { duration: 140 } }
+        onHeightChanged: follow()
+        onContentHeightChanged: follow()
+        Behavior on contentY { NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         Column {
             id: paneCol
             width: pane.width
             spacing: 22 * Y.u
-            Item { width: 1; height: 4 * Y.u }
+            Item { width: 1; height: 4 * Y.u; visible: !page.detail.captionPreview }
             Text {
+                visible: !page.detail.captionPreview
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: page.detail.title || ""
@@ -354,18 +426,20 @@ FocusScope {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: bt.implicitWidth + 120 * Y.u; height: 96 * Y.u; radius: height / 2
                     color: on ? Y.text : Y.raised
-                    Text { id: bt; anchors.centerIn: parent; text: parent.modelData.label; color: parent.on ? Y.ink : Y.text; font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium }
+                    Behavior on color { ColorAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
+                    Text { id: bt; anchors.centerIn: parent; text: parent.modelData.label; color: parent.on ? Y.ink : Y.text; Behavior on color { ColorAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } } font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium }
                 }
             }
             Item {                            // the switches
                 id: rowsBox
                 visible: page.rows.length > 0 && !page.rows[0].button
                 width: parent.width
-                height: visible ? rowsHead.height + rowsCol.height + 36 * Y.u : 0
+                height: visible ? (rowsHead.visible ? rowsHead.height + 4 * Y.u : 0) + rowsCol.height + 32 * Y.u : 0
                 Row {
                     id: rowsHead
+                    visible: !page.detail.captionPreview
                     width: parent.width
-                    height: 40 * Y.u
+                    height: visible ? 40 * Y.u : 0
                     Text {                    // (no second heading: the title above says it)
                         width: parent.width
                         horizontalAlignment: Text.AlignRight
@@ -374,7 +448,7 @@ FocusScope {
                     }
                 }
                 Rectangle {
-                    y: rowsHead.height + 4 * Y.u
+                    y: rowsHead.visible ? rowsHead.height + 4 * Y.u : 0
                     width: parent.width
                     height: rowsCol.height + 24 * Y.u
                     radius: 18 * Y.u
@@ -410,14 +484,16 @@ FocusScope {
                                 height: Math.max(92 * Y.u, rcol.height + 36 * Y.u)
                                 radius: 14 * Y.u
                                 color: focused ? "#3a3a3a" : "#2b2b2b"
+                                Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
                                 border.color: focused ? Y.text : "transparent"
+                                Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
                                 border.width: 3 * Y.u
                                 opacity: r.modelData.off ? 0.45 : 1
                                 Column {
                                     id: rcol
                                     x: 24 * Y.u
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width - 190 * Y.u
+                                    width: parent.width - (r.modelData.choices ? 420 : 190) * Y.u
                                     spacing: 6 * Y.u
                                     Text { text: r.modelData.label; color: Y.text; font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Medium }
                                     Text {
@@ -428,22 +504,41 @@ FocusScope {
                                         wrapMode: Text.WordWrap
                                     }
                                 }
-                                Text {                // a choice: its value (OK: the next)
+                                Row {                 // a choice: optional color swatch + value (OK: the next)
                                     visible: !!r.modelData.choices
+                                    anchors { right: parent.right; rightMargin: 36 * Y.u; verticalCenter: parent.verticalCenter }
+                                    spacing: 14 * Y.u
+                                    Rectangle {
+                                        visible: !!r.modelData.swatch
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 24 * Y.u; height: width; radius: width / 2
+                                        color: r.modelData.swatch || "transparent"
+                                        border.color: "#77ffffff"; border.width: 2 * Y.u
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: r.modelData.choices ? ((r.modelData.choices.find(c => c[0] === r.modelData.value) || [0, ""])[1]) : ""
+                                        color: Y.text; font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Medium
+                                    }
+                                }
+                                Icon {                // an action row (Reset caption style)
+                                    visible: !!r.modelData.action
                                     anchors { right: parent.right; rightMargin: 42 * Y.u; verticalCenter: parent.verticalCenter }
-                                    text: r.modelData.choices ? ((r.modelData.choices.find(c => c[0] === r.modelData.value) || [0, ""])[1]) : ""
-                                    color: Y.text; font.family: Y.font; font.pixelSize: 26 * Y.u; font.weight: Font.Medium
+                                    name: "refresh"; size: 34 * Y.u; color: r.focused ? Y.text : Y.dim
                                 }
                                 Rectangle {           // a switch: white, its knob right, when on
-                                    visible: !r.modelData.choices
+                                    visible: !r.modelData.choices && !r.modelData.action
                                     anchors { right: parent.right; rightMargin: 42 * Y.u; verticalCenter: parent.verticalCenter }
                                     width: 76 * Y.u; height: 42 * Y.u; radius: height / 2
                                     color: r.modelData.on ? Y.text : "#5a5a5a"
+                                    Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                     Rectangle {
                                         width: 32 * Y.u; height: width; radius: width / 2
                                         anchors.verticalCenter: parent.verticalCenter
                                         x: r.modelData.on ? parent.width - width - 5 * Y.u : 5 * Y.u
+                                        Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                         color: r.modelData.on ? "#1f1f1f" : Y.text
+                                        Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                     }
                                 }
                             }
@@ -452,6 +547,27 @@ FocusScope {
                     }
                 }
             }
+        }
+    }
+    // Smooth top and bottom scroll fades over pane so scrolled rows never shear abruptly
+    Rectangle {
+        anchors { left: pane.left; right: pane.right; top: pane.top }
+        height: 76 * Y.u
+        visible: pane.contentY > 4
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Y.bg }
+            GradientStop { position: 0.35; color: Y.bg }
+            GradientStop { position: 1.0; color: "transparent" }
+        }
+    }
+    Rectangle {
+        anchors { left: pane.left; right: pane.right; bottom: pane.bottom }
+        height: 64 * Y.u
+        visible: pane.contentHeight > pane.height && pane.contentY + pane.height < pane.contentHeight - 4
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 0.65; color: Y.bg }
+            GradientStop { position: 1.0; color: Y.bg }
         }
     }
 }

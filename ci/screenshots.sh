@@ -180,10 +180,10 @@ shot yt-library couchbox-yt --open library
 shot yt-library-history couchbox-yt --open library --keys ok
 shot yt-player-channel couchbox-yt --open video:demo0000006 --keys left,left,left,left,ok
 shot yt-player-notify couchbox-yt --open video:demo0000006 --keys left,left,ok
-shot yt-player-save couchbox-yt --open video:demo0000006 --keys right,right,right,right,right,right,ok
+shot yt-player-save couchbox-yt --open video:demo0000006 --keys right,right,right,right,right,ok
 # a video YouTube auto-dubs: Settings with its Audio track row, and the tracks (the original, then "Auto-dubbed")
-shot yt-player-settings-audio couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,right,ok,down,down,down
-shot yt-player-audio couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,right,ok,down,down,down,ok
+shot yt-player-settings-audio couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,down
+shot yt-player-audio couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,down,ok
 shot yt-guide-settings couchbox-yt --keys left,down,down,down,down,down,down,down,down,down,down,down
 # ... the player's M3 parts: Shorts (and its buttons), seeking with the chapters' pictures (and picking
 # one), the Description panel, comments, the settings menu (quality), captions on, the end screen with
@@ -191,6 +191,7 @@ shot yt-guide-settings couchbox-yt --keys left,down,down,down,down,down,down,dow
 # Music's square albums
 shot yt-shorts couchbox-yt --open shorts:
 shot yt-shorts-side couchbox-yt --open shorts: --keys right
+shot yt-shorts-comments couchbox-yt --open shorts: --keys right,down,right,right,ok
 shot yt-player-seek couchbox-yt --open video:demo0000003 --keys up
 shot yt-player-chapters couchbox-yt --open video:demo0000003 --keys up,up,right,right
 shot yt-player-description couchbox-yt --open video:demo0000003 --keys left,left,left,ok
@@ -202,15 +203,19 @@ shot yt-player-comment-open couchbox-yt --open video:demo0000003 --keys left,lef
 shot yt-player-comment-liked couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,down,ok,down,down,ok,wait:1,ok
 shot yt-player-comment-reply couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,down,ok,down,down,ok,wait:1,down,down,ok
 shot yt-player-comment-plain couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,down,ok,down,down,down,down,ok,wait:1,right
-shot yt-player-settings couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,right,ok
-shot yt-player-quality couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,right,ok,ok
-shot yt-player-cc couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,ok
+shot yt-player-settings couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok
+shot yt-player-quality couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,ok
+shot yt-player-captions couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,ok
+shot yt-player-caption-style couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,ok,up,up,ok
+shot yt-player-caption-color couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,ok,up,up,ok,down,ok
+shot yt-player-stats couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,down,down,down,down,ok,back
+shot yt-player-cc couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,ok
 # ... Autoplay next video in it (the same switch as Settings'), focused, and flipped off
-shot yt-player-autoplay couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,right,ok,down,down,down
-shot yt-player-autoplay-off couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,right,right,ok,down,down,down,ok,wait:1
+shot yt-player-autoplay couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,down,down
+shot yt-player-autoplay-off couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,right,ok,down,down,down,down,ok,wait:1
 shot yt-player-end couchbox-yt --open video:demo0000003@3598
 # ... with autoplay turned off in the player first: no countdown, AUTOPLAY IS OFF beside UP NEXT
-shot yt-player-end-autoplay-off couchbox-yt --open video:demo0000003@3592 --keys right,right,right,right,right,right,right,right,right,ok,down,down,down,ok,back,back,wait:6
+shot yt-player-end-autoplay-off couchbox-yt --open video:demo0000003@3592 --keys right,right,right,right,right,right,right,ok,down,down,down,down,ok,back,back,wait:6
 # ... its Replay focused (Left), the row of more videos (Down)
 shot yt-player-end-replay couchbox-yt --open video:demo0000003@3598 --keys wait:3,left
 shot yt-player-end-more couchbox-yt --open video:demo0000003@3598 --keys wait:3,down,right
@@ -241,6 +246,7 @@ shot settings-apps-youtube couchbox-settings --page apps --in --wait 4500 --keys
 # ... M4: Settings' SponsorBlock rows (switches), the player skipping a sponsor (the notice, OK to
 # undo) and the bar with the segments in SponsorBlock's colours
 shot yt-settings-sponsorblock couchbox-yt --open settings --keys down,down,down,ok
+shot yt-settings-captions couchbox-yt --open settings --keys down,down,down,down,down,down,down,right
 shot yt-player-sponsor-skip couchbox-yt --open video:demo0000003@1799 --keys wait:3
 shot yt-player-segments couchbox-yt --open video:demo0000003@1700 --keys up
 # focus at the edges: the first, last and bottom cards and rows (each shot also fails if a

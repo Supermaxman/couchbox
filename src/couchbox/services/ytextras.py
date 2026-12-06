@@ -41,6 +41,29 @@ CATEGORIES = {
     "filler": "Filler",
     "music_offtopic": "Non-music part",
 }
+# YouTube TV's closed caption style options (Player → Settings → Captions → Caption style, and Settings → Captions)
+CAPTION_STYLE_CHOICES: dict[str, tuple[str, ...]] = {
+    "font": ("proportional_sans", "monospaced_sans", "proportional_serif", "monospaced_serif", "casual", "cursive", "small_caps"),
+    "color": ("white", "yellow", "green", "cyan", "blue", "magenta", "red", "black"),
+    "size": ("50", "75", "100", "150", "200", "300"),
+    "text_opacity": ("25", "50", "75", "100"),
+    "edge": ("none", "drop_shadow", "raised", "depressed", "uniform"),
+    "bg_color": ("black", "white", "yellow", "green", "cyan", "blue", "magenta", "red"),
+    "bg_opacity": ("0", "25", "50", "75", "100"),
+    "window_color": ("black", "white", "yellow", "green", "cyan", "blue", "magenta", "red"),
+    "window_opacity": ("0", "25", "50", "75", "100"),
+}
+CAPTION_STYLE_DEFAULTS: dict[str, str] = {
+    "font": "proportional_sans",
+    "color": "white",
+    "size": "100",
+    "text_opacity": "100",
+    "edge": "none",
+    "bg_color": "black",
+    "bg_opacity": "75",
+    "window_color": "black",
+    "window_opacity": "0",
+}
 # VacuumTube's defaults: SponsorBlock on, skipping sponsors only; the rest off; H.264 only
 DEFAULTS: dict[str, Any] = {
     "sponsorblock": True,
@@ -56,6 +79,7 @@ DEFAULTS: dict[str, Any] = {
     "pause_on_blur": False,  # pause when another window comes in front
     "remaining_time": False,  # the time left instead of the length
     "captions_always": True,  # captions on for every video, English first (VacuumTube's keep_captions)
+    "caption_style": dict(CAPTION_STYLE_DEFAULTS),
     "autoplay": True,  # the next video plays by itself when one ends (YouTube's Autoplay next video)
     "restricted": False,  # YouTube's Restricted mode (InnerTube's safety mode) for every profile on this TV
     "parent_code": "",  # a parent code's hash: Restricted mode and the code itself change only with it
@@ -84,6 +108,10 @@ class Settings:
                 out["skip"].update({c: bool(on) for c, on in v.items() if c in CATEGORIES})
             elif k == "guide_tabs" and isinstance(v, dict):
                 out["guide_tabs"].update({t: bool(on) for t, on in v.items() if t in DEFAULTS["guide_tabs"]})
+            elif k == "caption_style" and isinstance(v, dict):
+                for ck, cv in v.items():
+                    if ck in CAPTION_STYLE_CHOICES and str(cv) in CAPTION_STYLE_CHOICES[ck]:
+                        out["caption_style"][ck] = str(cv)
             elif k == "match_rate":
                 out[k] = v if v in ("off", "film", "always") else DEFAULTS[k]
             elif k in DEFAULTS and isinstance(v, type(DEFAULTS[k])):
@@ -102,6 +130,16 @@ class Settings:
                 if key[4:] not in DEFAULTS["guide_tabs"]:
                     raise ValueError(f"no guide tab {key[4:]}")
                 cur["guide_tabs"][key[4:]] = bool(value)
+            elif key == "caption_style.reset":
+                cur["caption_style"] = dict(CAPTION_STYLE_DEFAULTS)
+            elif key.startswith("caption_style."):
+                ck = key[14:]
+                if ck not in CAPTION_STYLE_CHOICES:
+                    raise ValueError(f"no caption style {ck}")
+                sv = str(value)
+                if sv not in CAPTION_STYLE_CHOICES[ck]:
+                    raise ValueError(f"no caption style value {sv!r} for {ck}")
+                cur["caption_style"][ck] = sv
             elif key == "match_rate":
                 if value not in ("off", "film", "always"):
                     raise ValueError(f"no frame rate matching {value!r}")

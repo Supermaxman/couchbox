@@ -18,11 +18,13 @@ FocusScope {
         height: 72 * Y.u
         radius: height / 2
         color: header.activeFocus ? Y.text : header.idle
-        Behavior on width { NumberAnimation { duration: 160 } }
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Behavior on width { NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         Text {
             anchors { left: parent.left; leftMargin: 34 * Y.u; right: parent.right; rightMargin: 34 * Y.u; verticalCenter: parent.verticalCenter }
             text: header.query || "Search"
             color: header.activeFocus ? Y.ink : header.query ? Y.text : "#bfbfbf"
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
             font.family: Y.font; font.pixelSize: 34 * Y.u; font.weight: Font.Medium
             elide: Text.ElideRight
         }

@@ -11,6 +11,7 @@ Rectangle {
     property bool ended: false
     property var subtitles: [{id: 1, title: "English", lang: "en"}]
     property int subtitle: 0
+    property string subTextValue: subtitle > 0 ? "And as we look closer at how it works,\nevery part clicks into place." : ""
     property string error: ""
     property bool hasFrame: false                 // the file's first picture drawn (a moment after it opens)
     function load(url, start) { position = start; duration = 3600; paused = false; ended = false; hasFrame = false; firstFrame.restart(); }
@@ -31,8 +32,10 @@ Rectangle {
     function warmUp() {}
     function preload(url, start, opts) {}
     function cancelPreload() {}
-    function videoInfo() { return ""; }
-    function subText() { return ""; }
+    function videoInfo() { return "1920x1080@30 avc1"; }
+    function subText() { return subTextValue; }
+    function setLoop(on) {}
+    function stats() { return {videoInfo: "1920x1080@30 avc1", vcodec: "h264", acodec: "aac", width: 1920, height: 1080, fps: 30, dropped: 0, cacheSec: 42.5, cacheMb: 18.4, speed: 1}; }
     function setRatePolicy(p) {}
     function setRateHold(on) {}
     function setSubtitleShown(on) {}

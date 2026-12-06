@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0](https://github.com/Supermaxman/couchbox/compare/v0.33.0...v0.34.0) (2026-12-04)
+
+
+### New
+
+* **youtube:** closed caption customization, player and Shorts parity, and smooth TV animations ([#178](https://github.com/Supermaxman/couchbox/issues/178)) ([7eb6bdf](https://github.com/Supermaxman/couchbox/commit/7eb6bdf72c230e0ccd227c475dc69ae5473f61bc))
+
 ## [0.33.0](https://github.com/Supermaxman/couchbox/compare/v0.32.0...v0.33.0) (2026-12-03)
 
 

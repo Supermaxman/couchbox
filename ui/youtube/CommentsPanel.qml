@@ -7,10 +7,12 @@
 // nears its end), sliding in over the comments. OK on a reply opens that one's page the same way.
 // Back goes back a page (on the same comment), or closes.
 import QtQuick
+import QtQuick.Effects
 
 FocusScope {
     id: panel
     property bool open: false                 // shown: it slides in from the right (PlayerPage)
+    property bool skipHandoff: false          // Shorts: land directly on the first comment without the mobile-app banner
     property string token: ""                 // the first page's continuation (the watch page's)
     property string count: ""
     property string more: ""                  // the comments' next page
@@ -98,7 +100,7 @@ FocusScope {
         Y.call("comments", {token: t}, r => {
             if (!panel || panel.gen !== g) return;   // (another video meanwhile)
             loading = false;
-            if (!commentModel.count && r.handoff && (r.items || []).length) { commentModel.append(handoffRow(r.handoff)); keys["handoff"] = true; }
+            if (!commentModel.count && !panel.skipHandoff && r.handoff && (r.items || []).length) { commentModel.append(handoffRow(r.handoff)); keys["handoff"] = true; }
             addTo(commentModel, keys, r.items);
             if (comments.currentIndex < 0 && commentModel.count) comments.currentIndex = 0;
             more = r.more || "";
@@ -232,37 +234,63 @@ FocusScope {
     Head { opacity: panel.commentsA; x: -48 * Y.u * panel.t; title: "Comments"; count: panel.count }
     Head { opacity: panel.repliesA; x: 48 * Y.u * (1 - panel.t); title: "Replies" }   // (YouTube's: no count)
 
-    CommentList {
-        id: comments
-        objectName: "commentList"
-        y: 120 * Y.u
-        width: panel.width
-        height: panel.height - y - 30 * Y.u
-        model: commentModel
-        opacity: panel.commentsA
-        x: -48 * Y.u * panel.t
-        live: !panel.thread
-        focused: panel.activeFocus || !panel.open
-        busy: panel.loading
-        note: panel.problem
-        pulse: panel.pulse
+    Item {
+        id: listMask
+        visible: false
+        layer.enabled: true
+        width: Math.max(1, panel.width)
+        height: Math.max(1, panel.height - 120 * Y.u - 30 * Y.u)
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "white" }
+                GradientStop { position: 0.80; color: "white" }
+                GradientStop { position: 0.97; color: "transparent" }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+        }
     }
-    CommentList {
-        id: replies
-        objectName: "replyList"
+    Item {
         y: 120 * Y.u
         width: panel.width
-        height: panel.height - y - 30 * Y.u
-        model: replyModel
-        replies: true
-        opacity: panel.repliesA * panel.nest
-        x: 48 * Y.u * (1 - panel.t) + 48 * Y.u * (1 - panel.nest) * panel.nestDir
-        button: panel.button
-        live: !!panel.thread
-        focused: panel.activeFocus || !panel.open
-        busy: panel.replyLoading
-        note: panel.replyProblem
-        pulse: panel.pulse
+        height: Math.max(1, panel.height - y - 30 * Y.u)
+        layer.enabled: panel.visible
+        layer.effect: MultiEffect {
+            maskEnabled: true
+            maskSource: listMask
+            maskThresholdMin: 0.0
+            maskSpreadAtMin: 1.0
+        }
+        CommentList {
+            id: comments
+            objectName: "commentList"
+            width: parent.width
+            height: parent.height
+            model: commentModel
+            opacity: panel.commentsA
+            x: -48 * Y.u * panel.t
+            live: !panel.thread
+            focused: panel.activeFocus || !panel.open
+            busy: panel.loading
+            note: panel.problem
+            pulse: panel.pulse
+        }
+        CommentList {
+            id: replies
+            objectName: "replyList"
+            width: parent.width
+            height: parent.height
+            model: replyModel
+            replies: true
+            opacity: panel.repliesA * panel.nest
+            x: 48 * Y.u * (1 - panel.t) + 48 * Y.u * (1 - panel.nest) * panel.nestDir
+            button: panel.button
+            live: !!panel.thread
+            focused: panel.activeFocus || !panel.open
+            busy: panel.replyLoading
+            note: panel.replyProblem
+            pulse: panel.pulse
+        }
     }
 
     component Head: Row {

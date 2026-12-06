@@ -140,13 +140,13 @@ ApplicationWindow {
         else page(section).forceActiveFocus();
     }
     function push(c, props) {
-        stack.push(c, props, StackView.Immediate);
+        stack.push(c, props, win.shot ? StackView.Immediate : StackView.Transition);
         stack.currentItem.forceActiveFocus();
         updateState();
     }
     function pop() {
         if (win.playing && Y.queueAuto) { Y.queue = []; Y.queueAuto = false; }   // a playlist's rest ends with its player
-        if (stack.depth > 1) stack.pop(StackView.Immediate);
+        if (stack.depth > 1) stack.pop(win.shot ? StackView.Immediate : StackView.Transition);
         else stack.clear(StackView.Immediate);            // pop() never takes the last page off
         if (!stack.depth && homeLater) { homeLater = false; if (section === "home" && !home.loaded) home.load(); }
         if (!stack.depth && shortsFromGuide) {                // back on the guide, on Shorts
@@ -347,7 +347,7 @@ ApplicationWindow {
             // a panel beside the player: the video glides into its place left of it (scaled, not
             // resized: mpv keeps drawing the same picture, nothing reallocated on the way)
             property real side: Y.videoSide && !placed ? 1 : 0
-            Behavior on side { NumberAnimation { duration: Y.tPanel; easing.type: Easing.OutCubic } }
+            Behavior on side { NumberAnimation { duration: Y.tPanel; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
             transformOrigin: Item.TopLeft
             scale: 1 - side * (1 - Y.sideRect.width / win.width)
             x: placed ? Y.videoRect.x : side * Y.sideRect.x
@@ -373,19 +373,28 @@ ApplicationWindow {
             visible: !stack.depth
             // the open guide pushes the page to the right, as YouTube's does
             x: guide.open ? Y.guideOpen - Y.left : 0
-            Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Behavior on x { NumberAnimation { duration: Y.tMenu; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
+            NumberAnimation { id: sectionFade; target: pages; property: "opacity"; from: 0.72; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic }
+            Connections { target: win; function onSectionChanged() { if (!win.shot && pages.visible) sectionFade.restart(); } }
             BrowsePage { id: home; objectName: "home"; anchors.fill: parent; key: "home"; browseId: "FEtopics"; visible: win.section === "home" }
             Loader { id: tabL; anchors.fill: parent; active: false; visible: !!win.tabs[win.section]
                      sourceComponent: BrowsePage { objectName: "tab"; key: "music" } }
             Loader { id: searchL; anchors.fill: parent; active: false; visible: win.section === "search"
                      sourceComponent: SearchPage {} }
-            MessagePage { id: message; objectName: "message"; anchors.fill: parent; visible: win.page(win.section) === message }
+            MessagePage { id: message; objectName: "message"; anchors.fill: parent; visible: !Y.signedIn && (win.section === "subscriptions" || win.section === "library") }
             Loader { id: subscriptionsL; anchors.fill: parent; active: false; visible: win.section === "subscriptions" && Y.signedIn
                      sourceComponent: SubscriptionsPage { objectName: "subscriptions" } }
             Loader { id: settingsL; anchors.fill: parent; active: false; visible: win.section === "settings"
                      sourceComponent: SettingsPage {} }
             Loader { id: libraryL; anchors.fill: parent; active: false; visible: win.section === "library" && Y.signedIn
                      sourceComponent: LibraryPage { objectName: "library" } }
+        }
+        Rectangle {                           // dims the page behind the open guide while it holds focus
+            anchors.fill: parent
+            color: "#000000"
+            opacity: Y.dimmed && !stack.depth ? 0.36 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Y.tMenu; easing.type: Easing.OutCubic } }
         }
         Guide {
             id: guide
@@ -404,6 +413,10 @@ ApplicationWindow {
             id: stack
             anchors.fill: parent
             visible: depth > 0
+            pushEnter: Transition { PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic } }
+            pushExit: Transition { PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: Y.tOut; easing.type: Easing.OutCubic } }
+            popEnter: Transition { PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic } }
+            popExit: Transition { PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: Y.tOut; easing.type: Easing.OutCubic } }
         }
         ProfilesPage {
             id: profilesPage
@@ -464,16 +477,17 @@ ApplicationWindow {
     Rectangle {                                  // notices
         id: toast
         function show(t) { toastText.text = t; opacity = 1; toastTimer.restart(); }
-        // playing: top right, above the title (clear of it and of the captions); else bottom centre
-        x: win.playing ? parent.width - width - 96 * win.u : (parent.width - width) / 2
-        y: win.playing ? 18 * win.u : parent.height - height - 56 * win.u
+        // playing: top right above the title; Settings: top right clear of scrolled rows; else bottom centre
+        readonly property bool topRight: win.playing || (!stack.depth && !win.picking && win.section === "settings")
+        x: topRight ? parent.width - width - (win.playing ? 96 : 48) * win.u : (parent.width - width) / 2
+        y: win.playing ? 18 * win.u : topRight ? 52 * win.u : parent.height - height - 56 * win.u
         width: Math.min(toastText.implicitWidth + 64 * win.u, parent.width * (win.playing ? 0.5 : 0.8))
         height: 76 * win.u
         radius: height / 2
         color: "#f2212121"
         opacity: 0
         z: 200
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Behavior on opacity { NumberAnimation { duration: Y.tMenu; easing.type: Easing.OutCubic } }
         Text {
             id: toastText
             anchors.centerIn: parent

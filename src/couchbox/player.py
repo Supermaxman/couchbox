@@ -213,6 +213,7 @@ class MpvVideo(QQuickFramebufferObject):
     endedChanged = Signal()
     tracksChanged = Signal()
     subtitleChanged = Signal()
+    subTextChanged = Signal()
     errorChanged = Signal()
     hasFrameChanged = Signal()
     _prop = Signal(str, object)  # from mpv's thread to Qt's
@@ -268,7 +269,16 @@ class MpvVideo(QQuickFramebufferObject):
                 self.mpv["sub-clear-on-seek"] = "yes"
             except Exception:  # noqa: BLE001
                 pass
-        if os.environ.get("COUCHBOX_MPV_SUB_BOX") == "1":
+        self._sub_qml = os.environ.get("COUCHBOX_MPV_SUB_QML") == "1"
+        if self._sub_qml:
+            # QML renders captions itself from mpv's observed sub-text property (full YouTube TV
+            # caption customization + smooth vertical gliding + live preview); mpv still decodes
+            # WebVTT and live CEA-608 tracks frame-accurately while hiding its own OSD drawing.
+            try:
+                self.mpv.sub_visibility = False
+            except Exception:  # noqa: BLE001
+                pass
+        elif os.environ.get("COUCHBOX_MPV_SUB_BOX") == "1":
             # an app's caption look, the YouTube app's as VacuumTube draws them (measured at 1080p):
             # Roboto at 48 px on a solid black box, lines left-aligned from 441 px in, the last one
             # 54 px off the bottom (mpv's sizes are for a 720-line screen: two thirds of those)
@@ -306,6 +316,7 @@ class MpvVideo(QQuickFramebufferObject):
         self._ended = False
         self._tracks = []
         self._sid = 0
+        self._sub_text = ""
         self._error = ""
         # a new file's first picture: until it's drawn the item still holds the file before's last
         # one, so the apps cover it (hasFrame). "restart": waiting for mpv to have the picture,
@@ -332,7 +343,7 @@ class MpvVideo(QQuickFramebufferObject):
         threading.Thread(target=_follow_rate, args=(weakref.ref(self),), daemon=True).start()
         self.frameReady.connect(self.update, Qt.QueuedConnection)
         self._prop.connect(self._on_prop, Qt.QueuedConnection)
-        for name in ("time-pos", "duration", "pause", "paused-for-cache", "eof-reached", "track-list", "sid"):
+        for name in ("time-pos", "duration", "pause", "paused-for-cache", "eof-reached", "track-list", "sid", "sub-text"):
             self.mpv.observe_property(name, lambda n, v: self._prop.emit(n, v))
 
         @self.mpv.event_callback("file-loaded")
@@ -400,7 +411,15 @@ class MpvVideo(QQuickFramebufferObject):
             self.tracksChanged.emit()
         elif name == "sid":
             self._sid = int(value) if isinstance(value, int) else 0
+            if not self._sid and self._sub_text:
+                self._sub_text = ""
+                self.subTextChanged.emit()
             self.subtitleChanged.emit()
+        elif name == "sub-text":
+            txt = str(value or "")
+            if txt != self._sub_text:
+                self._sub_text = txt
+                self.subTextChanged.emit()
         elif name == "error":
             self._error = value
             self.errorChanged.emit()
@@ -613,10 +632,51 @@ class MpvVideo(QQuickFramebufferObject):
     @Slot(bool)
     def setSubtitleShown(self, on):
         """Captions shown (or kept, hidden, under something drawn over them)."""
+        if self._sub_qml:
+            return
         try:
             self.mpv.sub_visibility = bool(on)
         except Exception:  # noqa: BLE001
             pass
+
+    @Slot(bool)
+    def setLoop(self, on):
+        """Repeat the current file (YouTube's Repeat toggle)."""
+        try:
+            self.mpv.loop_file = "inf" if on else "no"
+        except Exception:  # noqa: BLE001
+            pass
+
+    @Slot(result="QVariantMap")
+    def stats(self):
+        """Playback diagnostics for the player's Stats for nerds overlay."""
+
+        def _g(prop, default=None):
+            try:
+                v = getattr(self.mpv, prop)
+                return default if v is None else v
+            except Exception:  # noqa: BLE001
+                return default
+
+        vp = _g("video_params", {}) or {}
+        st = _g("demuxer_cache_state", {}) or {}
+        pos = float(_g("time_pos", 0) or 0)
+        cache_time = float(_g("demuxer_cache_time", 0) or 0)
+        cache_sec = float(_g("demuxer_cache_duration", 0) or st.get("cache-duration") or max(0.0, cache_time - pos))
+        vcodec = str(_g("video_format") or _g("video_codec") or "")
+        acodec = str(_g("audio_codec_name") or _g("audio_codec") or "")
+        return {
+            "videoInfo": self.videoInfo(),
+            "vcodec": vcodec,
+            "acodec": acodec,
+            "width": int(vp.get("w") or 0),
+            "height": int(vp.get("h") or 0),
+            "fps": round(float(_g("container_fps", 0) or _g("estimated_vf_fps", 0) or 0), 2),
+            "dropped": int(_g("frame_drop_count", 0) or 0),
+            "cacheSec": round(max(0.0, cache_sec), 1),
+            "cacheMb": round(float(st.get("fw-bytes") or st.get("total-bytes") or 0) / (1024 * 1024), 1),
+            "speed": float(_g("speed", 1.0) or 1.0),
+        }
 
     @Slot(int)
     def setSubtitlePosition(self, percent):
@@ -746,5 +806,6 @@ class MpvVideo(QQuickFramebufferObject):
     ended = Property(bool, lambda s: s._ended, notify=endedChanged)
     subtitles = Property("QVariantList", lambda s: s._tracks, notify=tracksChanged)
     subtitle = Property(int, lambda s: s._sid, notify=subtitleChanged)
+    subTextValue = Property(str, lambda s: s._sub_text, notify=subTextChanged)
     error = Property(str, lambda s: s._error, notify=errorChanged)
     hasFrame = Property(bool, lambda s: s._has_frame, notify=hasFrameChanged)
