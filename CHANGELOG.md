@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/Supermaxman/couchbox/compare/v0.35.0...v0.35.1) (2026-12-06)
+
+
+### Fixed
+
+* **release:** make release.json.pq.sig readable by the runner ([#182](https://github.com/Supermaxman/couchbox/issues/182)) ([9a87020](https://github.com/Supermaxman/couchbox/commit/9a870204a287bc5d21157f98e79f964f42b47514))
+
 ## [0.35.0](https://github.com/Supermaxman/couchbox/compare/v0.34.0...v0.35.0) (2026-12-06)
 
 
