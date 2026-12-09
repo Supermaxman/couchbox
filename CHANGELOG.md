@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.3](https://github.com/Supermaxman/couchbox/compare/v0.35.2...v0.35.3) (2026-12-09)
+
+
+### Docs
+
+* remote console and power for a dev box (Debug Probe, Shelly plug) and tools to recover it ([#186](https://github.com/Supermaxman/couchbox/issues/186)) ([b5978dc](https://github.com/Supermaxman/couchbox/commit/b5978dce630477801428eb10ef1c04ceacc37089))
+
 ## [0.35.2](https://github.com/Supermaxman/couchbox/compare/v0.35.1...v0.35.2) (2026-12-06)
 
 
