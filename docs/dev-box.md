@@ -8,6 +8,8 @@ Keep it separate from the box your household watches. Pushed files and scripted 
 - [Set it up](#set-it-up)
 - [The accounts on the box](#the-accounts-on-the-box)
 - [The dev loop](#the-dev-loop)
+- [Testing the setup again](#testing-the-setup-again)
+- [Remote console and power](#remote-console-and-power)
 - [Screenshots and recordings](#screenshots-and-recordings)
 - [Running all the time](#running-all-the-time)
 
@@ -17,6 +19,7 @@ Use the [reference hardware](design/first-boot.md#reference-hardware), so that w
 - **The official 27 W power supply.** Weaker supplies cause undervoltage under load, and the Pi slows itself down.
 - **The Active Cooler.** Without it, long playback throttles.
 - **Ethernet.** SSH and pushes don't depend on Wi-Fi.
+- **A Raspberry Pi Debug Probe and a Shelly smart plug** (optional, about $30 together), so a box that stops answering comes back without anyone at it: [Remote console and power](#remote-console-and-power).
 
 A PC monitor works as its screen. It has no HDMI-CEC, so the TV-remote and TV power checks (CEC) need a real TV.
 
@@ -91,6 +94,46 @@ ci/box-wifi-check.sh couchbox-dev MyWiFi wifi-password.txt --hotspot --scan-from
 - **`--image VERSION|latest`** is a first start as on a new box: it writes that release onto the stick (checked against its published checksum), adds the preseed and the admin keys, blanks the SSD's partition table and start-up partition, and restarts at once. The Pi tries the SSD before USB, so the box starts from the stick, and the setup runs from Hello, Install to SSD included. The preseed needs `[ssh] keys` (SSH is off on a new box) and, to find the box on Tailscale, a `[tailscale] auth_key`.
 - **`box-wifi-check.sh`** joins a Wi-Fi network the way the setup does, with Ethernet off, checks it's online over Wi-Fi, and (`--hotspot`) starts the setup's own Wi-Fi while another Linux host with Wi-Fi scans for it on a timer. A timer on the box brings Ethernet back whatever happens (`--lifeline MINUTES`). The password is read from a file and never put on a command line.
 - Drive the setup's screens with `couchbox-remote` and check each one with a screenshot (below). Only pairing a remote needs a hand on it.
+
+## Remote console and power
+
+Two cheap parts make the dev box recoverable from anywhere. The console shows why a start failed (the bootloader, the kernel, an emergency shell), which the screen and SSH can't. The plug cuts the power when the box doesn't answer at all.
+
+- **Console: a [Raspberry Pi Debug Probe](https://www.raspberrypi.com/products/debug-probe/).** Its 3-pin cable goes into the Pi 5's UART socket, between the two micro-HDMI ports, and its USB end into a computer that's always on. Couchbox already writes its console there (`console=serial0,115200`), with a login prompt once the box has started.
+- **Power: a Shelly Gen2 or later smart plug** (Plug US Gen4, Plug S Gen3, …) on your Wi-Fi, with the box's power supply in it. The scripts use its local HTTP API, without the cloud. In the Shelly app, check it's on your network (Settings → Device information shows its IP address).
+  - Put the plug where its Wi-Fi is good: on a weak signal it drops most requests. `ci/box-power.sh HOST status` shows its signal.
+  - Set it to come back on after a power cut: `curl "http://PLUG/rpc/Switch.SetConfig?id=0&config=%7B%22initial_state%22%3A%22on%22%7D"`. It comes back off by default, which leaves the box dark.
+  - A factory reset only works in the first minute after plugging the plug into the wall (hold its button 10 s). At other times the button only turns the outlet on or off.
+
+Tell the scripts about them in a file on your computer, outside the repo: `~/.config/couchbox/boxes/HOST.env`, where HOST is the name you give the scripts.
+
+```sh
+POWER_PLUG=192.168.1.50      # the plug's IP address
+POWER_VIA=lan-host           # optional: an ssh host on the plug's network, if this computer can't reach it
+CONSOLE_HOST=probe-host      # the ssh host the probe is plugged into (with sudo)
+CONSOLE_DEV=/dev/serial/by-id/usb-Raspberry_Pi_Debug_Probe__CMSIS-DAP__<serial>-if01
+```
+
+Then, once, start the recording on the probe's computer: a service that writes the console to `/var/log/couchbox-console/HOST.log` all the time (rotated at 5 MB), so the last failed start is always there to read.
+
+```sh
+ci/box-console.sh couchbox-dev install
+```
+
+Using them:
+
+```sh
+ci/box-console.sh couchbox-dev            # the console's last 50 lines (tail N for more)
+ci/box-console.sh couchbox-dev boot       # everything since the box last started
+ci/box-console.sh couchbox-dev follow     # live
+ci/box-power.sh couchbox-dev status       # on or off, the power it draws, the plug's Wi-Fi signal
+ci/box-power.sh couchbox-dev cycle        # off for 10 s, then back on by itself
+ci/box-recover.sh couchbox-dev            # bring back a box that doesn't answer
+```
+
+- **`box-recover.sh HOST`** is for a box that stopped answering. It saves the console's last lines, cuts the power for 10 s and watches the box start on the console, until the login prompt and SSH answering again (about a minute). An emergency shell, or no start in 5 minutes, gets one more power cycle. If that fails too, it prints what the console showed. Everything it saw is in `build/box-recover/`. If the box still answers, it does nothing. `--force` restarts it anyway: a clean shutdown first, then the power cycle.
+- **`box-power.sh cycle`** has the plug turn itself back on, so a lost reply can't leave the box off. Use it on a box that answers only after shutting it down (`--force` does both).
+- **`box-reset.sh --image`** watches the box start from the stick on the console, and power-cycles it once if the start hangs or stops in an emergency shell.
 
 ## Screenshots and recordings
 
