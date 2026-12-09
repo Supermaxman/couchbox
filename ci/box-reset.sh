@@ -15,9 +15,15 @@
 #                           Tailscale a `[tailscale] auth_key` (the box is a new device there).
 #     --keys FILE           public keys for the admin account on the stick (authorized_keys)
 #     The box keeps its Ethernet: it's the way back in. Test Wi-Fi afterwards with box-wifi-check.sh.
+#     With a console set up for HOST (box-console.sh), it watches the box start from the stick and
+#     waits for the login prompt; a start that hangs or stops in an emergency shell gets one power
+#     cycle (box-power.sh) before it gives up and shows the console.
 #
 # HOST is anything `ssh HOST` reaches, logged in as an account with passwordless sudo (admin).
 set -euo pipefail
+here=$(dirname "$0")
+# shellcheck source=ci/box-lib.sh
+. "$here/box-lib.sh"
 usage() {
   echo "usage: $0 HOST --quick [--keep-remote]" >&2
   echo "       $0 HOST --image VERSION|latest [--preseed FILE] [--keys FILE]" >&2
@@ -39,6 +45,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ -n $MODE ]] || usage
+box_load "$HOST"
 
 if [[ $MODE == quick ]]; then
   # shellcheck disable=SC2016  # expanded on the box
@@ -70,6 +77,8 @@ if [[ $VERSION == latest ]]; then
   VERSION=$(curl -fsSL https://api.github.com/repos/Supermaxman/couchbox/releases/latest | jq -r .tag_name)
 fi
 VERSION=${VERSION#v}
+offset=0
+box_has_console && offset=$(box_console_offset)
 ssh "$HOST" "sudo install -d -m 700 /run/couchbox-reset"
 [[ -z $PRESEED ]] || ssh "$HOST" 'sudo sh -c "umask 077; cat > /run/couchbox-reset/couchbox.toml"' <"$PRESEED"
 [[ -z $KEYS ]] || ssh "$HOST" 'sudo sh -c "umask 077; cat > /run/couchbox-reset/authorized_keys"' <"$KEYS"
@@ -121,5 +130,26 @@ sync
 echo 1 >/proc/sys/kernel/sysrq
 (sleep 1; echo b >/proc/sysrq-trigger) >/dev/null 2>&1 &
 BOX
-echo "$HOST is restarting from the stick (v$VERSION). The setup opens on the TV in 3-4 minutes."
-echo "It's a new device on Tailscale: reach it by the name in the preseed, or on the LAN over Ethernet."
+echo "$HOST is restarting from the stick (v$VERSION)."
+if ! box_has_console; then
+  echo "The setup opens on the TV in 3-4 minutes."
+  echo "It's a new device on Tailscale: reach it by the name in the preseed, or on the LAN over Ethernet."
+  exit 0
+fi
+for try in 1 2; do
+  result=0
+  box_console_wait "$offset" 600 || result=$?
+  if [[ $result == 0 ]]; then
+    echo "$HOST started from the stick (its console shows the login prompt): the setup opens on the TV."
+    echo "It's a new device on Tailscale: reach it by the name in the preseed, or on the LAN over Ethernet."
+    exit 0
+  fi
+  if [[ $result == 3 ]]; then echo "$HOST stopped in an emergency shell"; else echo "$HOST didn't start within 10 minutes"; fi
+  if [[ $try == 2 ]] || ! box_has_power; then break; fi
+  offset=$(box_console_offset)
+  box_power_cycle 10
+  echo "power cycled $HOST, watching it start again"
+done
+echo "--- $HOST's console since the restart:" >&2
+box_console_since "$offset" | grep -av 'brcmf_set_channel' | tail -n 40 >&2
+exit 1

@@ -7,7 +7,10 @@ The owner has a second box for development, the dev box ([docs/dev-box.md](docs/
 - Run every on-box test, UI check, screenshot, recording and pushed build on the dev box. Use the household box only when the owner asks for it.
 - Drive the dev box entirely with the tools: `ci/box-push.sh`, `ci/box-check.sh`, `ci/box-reset.sh`, `ci/box-wifi-check.sh`, and `couchbox-remote` and `couchbox-screenshot` on the box. Never need the owner at it.
   - Keep its Ethernet connected: it's the way back in.
-  - Don't run a full reset (`ci/box-reset.sh --image`) unless you can see the box's console if its start fails.
+- The dev box has a remote console and power ([docs/dev-box.md](docs/dev-box.md#remote-console-and-power)), set up in your own `~/.config/couchbox/boxes/<name>.env`. Use them before ever asking the owner to go to the box:
+  - It stops answering: `ci/box-recover.sh <name>`. It power-cycles the box and watches it start on the console.
+  - Why a start failed, or what it printed: `ci/box-console.sh <name> boot`.
+  - A full reset (`ci/box-reset.sh --image`) only on a box with a console set up. It watches the start and power-cycles once if needed.
 - Copying credentials is approved: logins and settings the dev box needs for a test (Frigate, Jellyfin, Seerr, the voice endpoints, a test YouTube sign-in) may be copied from the household box onto the dev box over SSH. Copy them box to box; never print, commit or log them.
 - The boxes' names and addresses are the owner's private setup (your own notes and SSH config), never in this repo.
 
