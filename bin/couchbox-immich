@@ -1,0 +1,237 @@
+#!/usr/bin/python3
+"""couchbox-immich: Immich (self-hosted photo and video library) as a TV app.
+
+Left sidebar rail (Memories, Recent, Sign out), fullscreen photo/video slideshow with Play/Pause,
+Left/Right stepping, configurable interval (5/8/15/30 s), subtle info overlay toggle, mpv video
+playback, and exact Back-key focus & scroll restoration.
+
+Sign-in: explicit shared-TV privacy opt-in; creates a strictly read-only named API key
+("Couchbox TV (<hostname>)") with only asset.read, timeline.read, asset.view, memory.read, and
+user.read, immediately logs out the temporary password session, and never writes passwords or
+overprivileged tokens to disk. Optional read-only API key entry for OAuth-only servers.
+
+  couchbox-immich [--open memories | recent | memory:ID | viewer | empty-memories | empty-recent | offline]
+  couchbox-immich --demo --shot FILE [--open ...] [--signin] [--signin-apikey] [--keys k1,k2,...]
+Tests: COUCHBOX_MUTE=1 (no sound), COUCHBOX_NO_MPRIS=1.
+"""
+
+import json
+import locale
+import os
+import sys
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+
+from couchbox import paths, settings  # noqa: E402
+
+QML = os.environ.get("COUCHBOX_IMMICH_QML", str(paths.share() / "ui/immich/Main.qml"))
+TVKIT = os.environ.get("COUCHBOX_TVKIT", str(paths.share() / "ui"))
+SITE = "immich"
+
+
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv and sys.argv.index(name) + 1 < len(sys.argv) else ""
+
+
+# libmpv draws on Qt Quick's thread: the basic render loop (mpv deadlocks with the threaded one)
+os.environ.setdefault("QSG_RENDER_LOOP", "basic")
+os.environ["QML_XHR_ALLOW_FILE_READ"] = "1"  # CouchKit reads the phone page's address
+os.environ.setdefault("COUCHBOX_MPV_KEYFRAME_SEEKS", "1")
+
+from PySide6.QtCore import QObject, QUrl, Signal, Slot  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface  # noqa: E402
+
+from couchbox.services import immich  # noqa: E402
+
+
+class Backend(QObject):
+    """QML's bridge to immich.py: call(id, op, args) answers asynchronously via reply(id, json)."""
+
+    reply = Signal(int, str)
+    expired = Signal(str)
+
+    def __init__(self, demo: bool, demo_mode: str = ""):
+        super().__init__()
+        self.demo = demo
+        self.im = immich.Immich(settings.get("media.immich.url"), demo=demo, demo_mode=demo_mode, on_expired=self.expired.emit)
+        self.pool = ThreadPoolExecutor(max_workers=4)
+
+    def run(self, op: str, a: dict):
+        im = self.im
+        ops = {
+            "status": lambda: im.status(),
+            "probe": lambda: im.probe(),
+            "prefs": lambda: im.get_prefs(),
+            "setPrefs": lambda: im.set_prefs(a),
+            "login": lambda: im.login(a.get("email", ""), a.get("password", "")),
+            "loginApiKey": lambda: im.login_api_key(a.get("apiKey", "")),
+            "signout": lambda: im.sign_out(),
+            "memories": lambda: im.memories(),
+            "recent": lambda: im.recent(a.get("bucketIndex", 0), a.get("minItems", 48), a.get("refresh", False)),
+        }
+        return ops[op]()
+
+    @Slot(int, str, str)
+    def call(self, rid, op, args):
+        def work():
+            try:
+                out = self.run(op, json.loads(args or "{}"))
+            except immich.SignInNeeded as err:
+                out = {"error": str(err), "signin": True}
+            except Exception as err:
+                traceback.print_exc()
+                out = {"error": str(err) or err.__class__.__name__}
+            self.reply.emit(rid, json.dumps(out))
+
+        self.pool.submit(work)
+
+
+class Control(QObject):
+    """The control socket (couchbox.appctl): a second launch hands its --open to this one."""
+
+    command = Signal(str)
+
+    def __init__(self, backend):
+        super().__init__()
+        self.backend = backend
+        self.state = {"page": "starting"}
+        self.server = None
+
+    def start(self):
+        from couchbox import appctl
+
+        try:
+            self.server = appctl.Server(SITE, self.handle)
+            self.server.start()
+        except OSError as err:
+            print(f"control socket: {err}", flush=True)
+
+    @Slot(str)
+    def setState(self, js):
+        try:
+            self.state = json.loads(js)
+        except ValueError:
+            pass
+
+    def handle(self, req):
+        op = req.get("op")
+        if op == "ping":
+            return {"ok": True, "site": SITE}
+        if op == "state":
+            return dict(self.state, site="Immich")
+        if op in ("open", "media"):
+            self.command.emit(json.dumps(req))
+            return {"ok": True}
+        return {"error": f"unknown op {op}"}
+
+
+def forward_to_running():
+    from couchbox import appctl
+
+    if "--shot" in sys.argv or not appctl.running(SITE):
+        return False
+    target = arg("--open")
+    appctl.call(SITE, {"op": "open", "target": target})
+    return True
+
+
+class Shooter(QObject):
+    """--shot: save the window to a PNG; --keys: remote key presses."""
+
+    window = None
+
+    @Slot(str)
+    def save(self, path):
+        from couchbox import qtcheck
+
+        qtcheck.clipped(self.window)
+        self.window.grabWindow().save(path)
+
+    @Slot(str)
+    def press(self, name):
+        from PySide6.QtCore import QCoreApplication, QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        key = {
+            "up": Qt.Key_Up,
+            "down": Qt.Key_Down,
+            "left": Qt.Key_Left,
+            "right": Qt.Key_Right,
+            "ok": Qt.Key_Return,
+            "back": Qt.Key_Escape,
+            "playpause": Qt.Key_MediaTogglePlayPause,
+            "next": Qt.Key_MediaNext,
+            "prev": Qt.Key_MediaPrevious,
+        }.get(name)
+        if key is None:
+            return
+        for t in (QEvent.KeyPress, QEvent.KeyRelease):
+            QCoreApplication.sendEvent(self.window, QKeyEvent(t, key, Qt.NoModifier))
+
+
+def main():
+    demo = "--demo" in sys.argv
+    open_arg = arg("--open")
+    demo_mode = open_arg if demo and open_arg in ("empty-memories", "empty-recent", "offline") else ""
+    if "--shot" in sys.argv and "QT_QPA_PLATFORM" not in os.environ:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.OpenGL)
+    app = QGuiApplication(sys.argv)
+    locale.setlocale(locale.LC_NUMERIC, "C")  # libmpv needs it
+    if forward_to_running():
+        sys.exit(0)
+    app.setApplicationName("couchbox-immich")
+    app.setApplicationDisplayName("Immich")
+    app.setDesktopFileName("couchbox-immich")  # Wayland app id: matches couchbox-immich.desktop
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        from couchbox import player
+
+        qmlRegisterType(player.MpvVideo, "CouchPlayer", 1, 0, "MpvVideo")
+    else:
+        os.environ["COUCHBOX_NO_VIDEO"] = "1"
+    engine = QQmlApplicationEngine()
+    engine.addImportPath(TVKIT)
+    if os.environ.get("COUCHBOX_NO_VIDEO"):
+        engine.addImportPath(str(paths.share() / "ui/stubs"))
+    backend = Backend(demo, demo_mode=demo_mode)
+    shooter = Shooter()
+    control = Control(backend)
+    if "--shot" not in sys.argv:
+        control.start()
+    mpris = None
+    if not os.environ.get("COUCHBOX_NO_VIDEO") and not os.environ.get("COUCHBOX_NO_MPRIS"):
+        try:
+            from couchbox import mpris as mpris_mod
+
+            mpris = mpris_mod.Mpris("couchbox_immich", "Immich", "couchbox-immich")
+        except Exception as err:
+            print(f"MPRIS not available: {err}", flush=True)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("backend", backend)
+    ctx.setContextProperty("control", control)
+    ctx.setContextProperty("shooter", shooter)
+    ctx.setContextProperty("mpris", mpris)
+    ctx.setContextProperty("demo", demo)
+    ctx.setContextProperty("noVideo", bool(os.environ.get("COUCHBOX_NO_VIDEO")))
+    engine.load(QUrl.fromLocalFile(QML))
+    if not engine.rootObjects():
+        sys.exit("Main.qml didn't load")
+    shooter.window = engine.rootObjects()[0]
+    from couchbox import frameclock, keyguard
+
+    frameclock.attach(shooter.window)
+    shooter.guard = keyguard.install(shooter.window)
+    code = app.exec()
+    if control.server:
+        control.server.close()
+    if backend.im.relay:
+        backend.im.relay.close()
+    backend.pool.shutdown(wait=False, cancel_futures=True)
+    os._exit(code)
+
+
+if __name__ == "__main__":
+    main()

@@ -95,6 +95,9 @@ def ui():
     if _ui is None:
         _ui = UInput({e.EV_KEY: sorted({k for k, _ in CHARS.values()} | set(KEYS.values()) |
                                        {e.KEY_LEFTSHIFT, e.KEY_LEFTCTRL, e.KEY_A})}, name="couchbox-phone")
+        # The compositor discovers the new input device asynchronously. Give it time
+        # to attach before sending the first press, including from the phone page.
+        time.sleep(1.0)
     return _ui
 
 
@@ -116,8 +119,8 @@ _typing = threading.Lock()     # one text at a time, so two sends never interlea
 
 def tap(key, shift=False, ctrl=False):
     mods = [m for m, on in ((e.KEY_LEFTSHIFT, shift), (e.KEY_LEFTCTRL, ctrl)) if on]
-    k = ui()
     with _keys:
+        k = ui()
         if mods:
             for m in mods:
                 k.write(e.EV_KEY, m, 1)
@@ -1091,7 +1094,6 @@ def main():
             sys.exit(0 if res.ok else 1)
         if sys.argv[1].startswith("-"):
             sys.exit(__doc__)
-        time.sleep(0.5)                       # let the desktop pick up the new keyboard
         print(type_text(" ".join(sys.argv[1:])))
         return
     if not settings.get("phone.enabled"):

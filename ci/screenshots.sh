@@ -65,6 +65,19 @@ shot weather-popup-rain-compact couchbox-frigate-popup --weather rain --compact
 shot weather-popup-warning couchbox-frigate-popup --weather warning
 shot weather-popup-snow couchbox-frigate-popup --weather snow --size small --position bottom-left
 shot frigate-popup-snapshots couchbox-frigate-popup --picture snapshots --size large --position top-left
+# Immich with fictional scenic photos: Memories (left rail), Memory detail, Recent grid,
+# fullscreen slideshow with HUD and hidden HUD, sign-in (email + API key), empty & offline states
+shot immich-memories couchbox-immich
+shot immich-memory-detail couchbox-immich --open memory:demo-mem-1
+shot immich-recent couchbox-immich --open recent
+shot immich-viewer-hud couchbox-immich --open viewer
+shot immich-viewer-clean couchbox-immich --open viewer --keys back
+shot immich-viewer-interval couchbox-immich --open viewer --keys right,right,ok
+shot immich-signin couchbox-immich --signin
+shot immich-signin-apikey couchbox-immich --signin-apikey
+shot immich-empty-memories couchbox-immich --open empty-memories
+shot immich-empty-recent couchbox-immich --open empty-recent
+shot immich-offline couchbox-immich --open offline
 # the Weather app with a made-up fortnight: Today, the 14 days, a day in detail (from an hour
 # picked on Today, and from the list), the alert, the radar (playing; paused a frame back, zoomed in)
 shot weather-today couchbox-weather
@@ -259,6 +272,8 @@ shot edge-weather-hours-first couchbox-weather --keys down
 shot edge-weather-hours-far couchbox-weather --keys down,$r6,$r6,$r6
 shot edge-frigate-live-last couchbox-frigate --keys down,down,down,$r6
 shot edge-frigate-review-last couchbox-frigate --open review --keys $r6,down,down,down
+shot edge-immich-memories-last couchbox-immich --keys $r6
+shot edge-immich-recent-last couchbox-immich --open recent --keys $r6,down,down,down
 shot edge-spotify-home-far couchbox-spotify --keys down,$r6,$r6
 shot edge-spotify-artist-shelves couchbox-spotify --open artist:ar1 --keys down,down,down,right
 shot edge-maps-places-last couchbox-maps --keys $r6,down,down,down

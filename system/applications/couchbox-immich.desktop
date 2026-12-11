@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Immich
+Comment=Browse your Immich memories, recent photos and slideshows
+Icon=image-x-generic
+Categories=AudioVideo;Graphics;
+Exec=/usr/lib/couchbox/bin/couchbox-immich
+StartupWMClass=couchbox-immich
