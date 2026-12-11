@@ -216,15 +216,31 @@ def settings_reset(key: str) -> dict[str, Any]:
 
 @method("settings.export", write=False)
 def settings_export() -> dict[str, Any]:
-    return {"couchbox": __version__, "settings": settings.changed()}
+    from couchbox.settings import backup
+
+    return backup.export_backup()
 
 
 @method("settings.import")
 @_user_errors
-def settings_import(data: dict[str, Any]) -> dict[str, Any]:
-    values = data.get("settings", data)
-    known = {k: v for k, v in values.items() if k in settings.schema()["settings"]}
-    return settings_set(known) if known else {"changed": {}, "notes": []}
+def settings_import(data: Any) -> dict[str, Any]:
+    from couchbox.settings import backup
+
+    plan = backup.plan_import(data)
+    if plan["invalid"]:
+        errs = "; ".join(x["error"] for x in plan["invalid"])
+        raise UserError(errs)
+    res = settings_set(plan["apply_values"]) if plan["apply_values"] else {"changed": {}, "notes": []}
+    return {
+        **res,
+        "unchanged": plan["unchanged"],
+        "migrated": plan["migrated"],
+        "unknown": plan["unknown"],
+        "excluded": plan["excluded"],
+        "warnings": plan["warnings"],
+        "source_version": plan["source_version"],
+        "target_version": plan["target_version"],
+    }
 
 
 @method("secrets.status", write=False)
@@ -1217,6 +1233,7 @@ def setup_save(step: int, completed: list[str] | None = None, done: bool = False
 # ------------------------------------------------------------------ the rest lives in modules
 from . import (  # noqa: E402,F401
     api_assistant,
+    api_backup,
     api_display,
     api_encryption,
     api_extra,

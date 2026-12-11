@@ -64,6 +64,19 @@ def test_secrets_are_write_only(daemon):
     assert not any(n.startswith("secrets.get") for n in api.METHODS)
 
 
+def test_full_size_portable_backup_over_daemon_socket(daemon):
+    from couchbox.settings.backup import BACKUP_MAX_BYTES
+
+    session = ipc.call("settings.backup_start")
+    try:
+        token = ipc.call("settings.backup_claim", code=session["code"])["token"]
+        payload = '{"home.clock":"12h"}'.ljust(BACKUP_MAX_BYTES)
+        plan = ipc.call("settings.backup_preview", token=token, payload=payload)
+        assert plan["can_apply"] and [row["key"] for row in plan["changes"]] == ["home.clock"]
+    finally:
+        ipc.call("settings.backup_stop", session=session["session"])
+
+
 def test_home_methods(daemon):
     ipc.call("home.move", app="twitch", index=0)
     assert ipc.call("settings.get", keys=["home.layout"])["home.layout"][0] == "twitch"

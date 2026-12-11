@@ -9,6 +9,7 @@ Only changed keys are stored, so better defaults reach everyone in updates. Secr
 live here: see couchbox.secrets.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -172,32 +173,45 @@ def _web_app(v: dict[str, Any]) -> dict[str, str]:
     return {"id": wid, "name": name, "url": url}
 
 
-def update(changes: dict[str, Any]) -> dict[str, Any]:
+def update(changes: dict[str, Any], *, expected: dict[str, Any] | None = None) -> dict[str, Any]:
     """Validate and store changes (all or nothing). A value equal to the default is dropped
     from the file. Returns the changed keys with their new values."""
     clean = {k: validate(k, v) for k, v in changes.items()}
-    current = _read_overrides()
-    d = defaults()
-    for k, v in clean.items():
-        if v == d[k]:
-            current.pop(k, None)
-        else:
-            current[k] = v
-    write_overrides(current)
-    write_env()
+    # All writers lock the stable directory: the settings inode changes at
+    # each atomic rename. Concurrent edits to unrelated keys must survive.
+    directory = paths.settings_file().parent
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if expected is not None:
+            before = load()
+            if any(before[k] != v for k, v in expected.items()):
+                raise SettingsError("A setting changed since the preview. Open a new backup session and review it again.")
+        current = _read_overrides()
+        d = defaults()
+        for k, v in clean.items():
+            if v == d[k]:
+                current.pop(k, None)
+            else:
+                current[k] = v
+        write_overrides(current)
+        write_env()
+    finally:
+        os.close(fd)
     return clean
 
 
 def reset(key: str) -> None:
-    spec(key)
-    current = _read_overrides()
-    current.pop(key, None)
-    write_overrides(current)
-    write_env()
+    update({key: spec(key)["default"]})
+
+
+def current_version() -> int:
+    return max(MIGRATIONS, default=0) + 1 if MIGRATIONS else 1
 
 
 def write_overrides(values: dict[str, Any]) -> None:
-    data = {"version": max(MIGRATIONS, default=0) + 1 if MIGRATIONS else 1, "values": dict(sorted(values.items()))}
+    data = {"version": current_version(), "values": dict(sorted(values.items()))}
     _atomic_write(paths.settings_file(), json.dumps(data, indent=2) + "\n", 0o644)
 
 
