@@ -12,16 +12,22 @@ FocusScope {
     property var items: []              // couchbox.ontv items
     property var apps: []               // the home row's apps (HomeData.apps): badges and colours
     property Item navigationUp
-    property real cardWidth: 270
-    property real cardHeight: 152
-    property real gap: 22
+    property real cardWidth: 268
+    property real cardHeight: 151
+    property real gap: Math.max(10, Math.round(24 * Style.u))
+    property real trackX: 0
+    property real trackWidth: width
+    property real gutterWidth: Math.round(width * 0.05)
     signal opened(var item)
     signal options(var item, bool held)   // held: OK is still down (it opened them)
     signal moved()
 
     readonly property bool shown: items.length > 0
     readonly property var currentItem: list.currentIndex >= 0 && list.currentIndex < items.length ? items[list.currentIndex] : null
-    height: label.height + 22 + cardHeight + 52
+    readonly property int ringPad: Style.ringPad
+    readonly property int headingGap: Math.round(16 * Style.u)
+    readonly property int bottomPad: ringPad + Math.round(14 * Style.u) + Math.round(62 * Style.tu)
+    height: label.height + headingGap + listClip.height
 
     function appOf(id) {
         for (const a of apps) if (a.app === id) return a;
@@ -51,72 +57,86 @@ FocusScope {
 
     Text {
         id: label
+        x: root.trackX
         // only While you were out's or Today at home's cards: the household just came home
         text: root.items.length > 0 && root.items.every(root.welcome) ? "Welcome back" : "Continue watching"
-        color: list.activeFocus ? Style.text : Style.textDim
+        color: list.activeFocus ? Style.text : Style.textSoft
         font.family: Style.font
-        font.pixelSize: 19
+        font.pixelSize: Style.tHead
         font.weight: Font.DemiBold
         Behavior on color { ColorAnimation { duration: Style.duration } }
     }
 
-    ListView {
-        id: list
-        anchors { top: label.bottom; topMargin: 22; left: parent.left; right: parent.right }
-        height: root.cardHeight
-        orientation: ListView.Horizontal
-        spacing: root.gap
-        clip: false
-        focus: true
-        keyNavigationEnabled: false
-        highlightMoveDuration: Style.duration
-        highlightRangeMode: ListView.ApplyRange
-        preferredHighlightBegin: 0
-        preferredHighlightEnd: width
-        boundsBehavior: Flickable.StopAtBounds
-        onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < root.items.length) root.focusedKey = root.items[currentIndex].key
+    // Clipped track matching the app row: keeps dual focus ring & labels unclipped while
+    // preventing off-screen cards from bleeding into the 5% margin or under gutter chevrons.
+    Item {
+        id: listClip
+        x: root.trackX - root.ringPad
+        y: label.height + root.headingGap
+        width: root.trackWidth + root.ringPad * 2
+        height: root.ringPad + root.cardHeight + root.bottomPad
+        clip: true
 
-        delegate: ContinueCard {
-            required property var modelData
-            required property int index
-            width: root.cardWidth
+        ListView {
+            id: list
+            x: root.ringPad
+            y: root.ringPad
+            width: root.trackWidth
             height: root.cardHeight
-            item: modelData
-            app: root.appOf(modelData.app)
-            current: ListView.isCurrentItem && list.activeFocus
-            pressed: current && list.okDown
-            dimmed: list.activeFocus && !ListView.isCurrentItem
-            MouseArea {
-                anchors.fill: parent
-                onClicked: { list.currentIndex = index; list.forceActiveFocus(); root.opened(modelData); }
-            }
-        }
+            orientation: ListView.Horizontal
+            spacing: root.gap
+            clip: false
+            focus: true
+            keyNavigationEnabled: false
+            highlightMoveDuration: Style.duration
+            highlightRangeMode: ListView.ApplyRange
+            preferredHighlightBegin: 0
+            preferredHighlightEnd: width
+            boundsBehavior: Flickable.StopAtBounds
+            onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < root.items.length) root.focusedKey = root.items[currentIndex].key || ""
 
-        Keys.onLeftPressed: if (currentIndex > 0) { root.moved(); decrementCurrentIndex(); }
-        Keys.onRightPressed: if (currentIndex < count - 1) { root.moved(); incrementCurrentIndex(); }
-        Keys.onUpPressed: root.leave()
-        Keys.onDownPressed: (event) => event.accepted = true
-        Keys.onEscapePressed: root.leave()
-        Keys.onBackPressed: root.leave()
-        // OK plays the card when it's let go; held for half a second it opens the options instead
-        property bool okDown: false          // OK is down on the current card (it dips)
-        onActiveFocusChanged: if (!activeFocus) okDown = false
-        Timer { id: hold; interval: 550; onTriggered: { list.okDown = false; if (root.currentItem) root.options(root.currentItem, true); } }
-        function isOk(key) { return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Select; }
-        Keys.onPressed: (event) => {
-            if (isOk(event.key)) {
-                event.accepted = true;
-                if (!event.isAutoRepeat) { list.okDown = true; hold.restart(); }
-            } else if (event.key === Qt.Key_Menu) {
-                event.accepted = true;
-                if (root.currentItem) root.options(root.currentItem, false);
+            delegate: ContinueCard {
+                required property var modelData
+                required property int index
+                width: root.cardWidth
+                height: root.cardHeight
+                item: modelData
+                app: root.appOf(modelData.app)
+                current: ListView.isCurrentItem && list.activeFocus
+                pressed: current && list.okDown
+                dimmed: list.activeFocus && !ListView.isCurrentItem
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: { list.currentIndex = index; list.forceActiveFocus(); root.opened(modelData); }
+                }
             }
-        }
-        Keys.onReleased: (event) => {
-            if (!isOk(event.key) || event.isAutoRepeat) return;
-            event.accepted = true;
-            list.okDown = false;
-            if (hold.running) { hold.stop(); if (root.currentItem) root.opened(root.currentItem); }
+
+            Keys.onLeftPressed: (event) => { if (currentIndex > 0) { root.moved(); decrementCurrentIndex(); } event.accepted = true; }
+            Keys.onRightPressed: (event) => { if (currentIndex < count - 1) { root.moved(); incrementCurrentIndex(); } event.accepted = true; }
+            Keys.onUpPressed: (event) => { root.leave(); event.accepted = true; }
+            Keys.onDownPressed: (event) => { event.accepted = true; }
+            Keys.onEscapePressed: (event) => { root.leave(); event.accepted = true; }
+            Keys.onBackPressed: (event) => { root.leave(); event.accepted = true; }
+            // OK plays the card when it's let go; held for half a second it opens the options instead
+            property bool okDown: false          // OK is down on the current card
+            onActiveFocusChanged: if (!activeFocus) okDown = false
+            Timer { id: hold; interval: 550; onTriggered: { list.okDown = false; if (root.currentItem) root.options(root.currentItem, true); } }
+            function isOk(key) { return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Select; }
+            Keys.onPressed: (event) => {
+                if (isOk(event.key)) {
+                    event.accepted = true;
+                    if (!event.isAutoRepeat) { list.okDown = true; hold.restart(); }
+                } else if (event.key === Qt.Key_Menu) {
+                    event.accepted = true;
+                    if (root.currentItem) root.options(root.currentItem, false);
+                }
+            }
+            Keys.onReleased: (event) => {
+                if (!isOk(event.key) || event.isAutoRepeat) return;
+                event.accepted = true;
+                list.okDown = false;
+                if (hold.running) { hold.stop(); if (root.currentItem) root.opened(root.currentItem); }
+            }
         }
     }
     function leave() {
@@ -125,28 +145,34 @@ FocusScope {
         navigationUp.forceActiveFocus();
     }
 
-    // More cards off to the right / left
+    // Overflow cues strictly inside the outer 5% margin gutter (zero card overlap)
     Repeater {
         model: [true, false]
         Rectangle {
-            required property bool modelData       // the left edge
+            required property bool modelData       // true = left edge
+            objectName: modelData ? "continueMoreLeft" : "continueMoreRight"
             readonly property bool more: modelData ? list.visibleArea.xPosition > 0.005
                                                    : list.visibleArea.xPosition + list.visibleArea.widthRatio < 0.995
-            x: modelData ? -width / 2 : root.width - width / 2
-            y: list.y + (root.cardHeight - height) / 2
-            width: 46; height: 46; radius: 23
-            color: Qt.rgba(0, 0, 0, 0.45)
-            border.color: Qt.rgba(1, 1, 1, 0.35)
+            readonly property real availableGutter: Math.max(16, root.gutterWidth - root.ringPad)
+            width: Math.min(Math.max(16, Math.round(36 * Style.u)), Math.max(14, availableGutter - 6))
+            height: Math.max(34, Math.round(70 * Style.u))
+            radius: width / 2
+            x: modelData
+                ? -root.gutterWidth + Math.max(2, (root.gutterWidth + root.trackX - root.ringPad - width) / 2)
+                : root.trackX + root.trackWidth + root.ringPad + Math.max(2, (root.gutterWidth - root.ringPad - width) / 2)
+            y: listClip.y + root.ringPad + (root.cardHeight - height) / 2
+            color: Style.gutterBg
+            border.color: Style.gutterBorder
             border.width: 1
             opacity: more && root.shown ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 200 } }
+            Behavior on opacity { NumberAnimation { duration: 180 } }
             Text {
                 anchors.centerIn: parent
-                anchors.horizontalCenterOffset: parent.modelData ? -2 : 2
+                anchors.horizontalCenterOffset: parent.modelData ? -1 : 1
                 text: parent.modelData ? "‹" : "›"
                 color: Style.text
                 font.family: Style.font
-                font.pixelSize: 34
+                font.pixelSize: Math.max(18, Math.round(34 * Style.u))
                 font.weight: Font.Light
             }
         }

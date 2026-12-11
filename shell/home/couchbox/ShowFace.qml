@@ -39,41 +39,42 @@ Item {
             id: pic
             anchors.fill: parent
             source: face.show && face.show.art ? face.show.art : ""
-            sourceSize.width: 640
+            sourceSize: Style.sz(face.width, face.height)
             asynchronous: true
             fillMode: Image.PreserveAspectCrop
             smooth: true
             mipmap: true
         }
     }
-    Rectangle {                          // the shade for the words
+    Rectangle {                          // stronger shade for 10-foot legibility over bright daytime photos
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        height: parent.height * 0.7
+        height: parent.height * 0.78
         radius: face.radius
         gradient: Gradient {
             GradientStop { position: 0; color: "transparent" }
-            GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.84) }
+            GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, 0.48) }
+            GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.90) }
         }
     }
     Column {
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Math.round(face.height * 0.1) }
-        spacing: Math.round(face.height * 0.02)
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Math.round(face.height * 0.08) }
+        spacing: Math.max(1, Math.round(face.height * 0.02))
         Text {
             width: parent.width
             text: face.show ? face.show.name : ""
-            color: "white"
+            color: "#ffffff"
             elide: Text.ElideRight
-            font.family: "Inter"
-            font.pixelSize: Math.round(face.height * 0.19)
+            font.family: Style.font
+            font.pixelSize: Math.min(Math.round(face.height * 0.25), Math.max(Style.tBody, Math.round(face.height * 0.19)))
             font.weight: Font.Bold
         }
         Text {
             width: parent.width
             text: face.show ? face.show.subtitle || "" : ""
-            color: "#ffd89a"
+            color: "#ffe4b5"
             elide: Text.ElideRight
-            font.family: "Inter"
-            font.pixelSize: Math.round(face.height * 0.115)
+            font.family: Style.font
+            font.pixelSize: Math.min(Math.round(face.height * 0.20), Style.tMeta)
             font.weight: Font.DemiBold
         }
     }

@@ -1,5 +1,6 @@
-// couchbox: one card of the Continue watching row: the picture, the app's badge (its home tile,
-// small), how far along (a bar in the app's colour) or LIVE, and the title and episode under it.
+// couchbox: one card of the Continue watching row: the picture, the app's badge (scaled to
+// <=22% of card width), how far along (a bar in the app's colour) or LIVE, and legible title
+// and episode details underneath. Static 1.0x size on focus with a dual-contrast focus ring.
 // Plain Qt Quick (no Plasma), so couchbox-ontv can draw it off screen for the screenshots.
 import QtQuick
 
@@ -12,21 +13,19 @@ Item {
     property bool dimmed: false
 
     readonly property real radius: Math.round(width * 0.045)
-    readonly property color tint: app && app.glow ? app.glow : "#7aa2ff"
+    readonly property color tint: app && app.glow ? app.glow : Style.moveAccent
 
-    property bool pressed: false          // OK is down on it: it dips a little at once
+    property bool pressed: false          // OK is down on it
     z: current ? 1 : 0
-    scale: current ? (pressed ? 1.05 : 1.1) : 1
-    Behavior on scale { NumberAnimation { duration: card.pressed ? Style.pressDuration : Style.duration * 1.25; easing.type: Easing.OutCubic } }
 
-    // A soft shadow under the focused card
+    // Soft elevation shadow under the focused card (static 1.0x card size)
     Rectangle {
         anchors.fill: frame
-        anchors.topMargin: 10
-        anchors.bottomMargin: -10
+        anchors.topMargin: Math.round(8 * Style.u)
+        anchors.bottomMargin: -Math.round(8 * Style.u)
         radius: card.radius
         color: "black"
-        opacity: card.current ? 0.35 : 0
+        opacity: card.current ? 0.42 : 0
         Behavior on opacity { NumberAnimation { duration: Style.duration } }
     }
 
@@ -49,7 +48,7 @@ Item {
             }
             Text {
                 anchors.centerIn: parent
-                width: parent.width - 36
+                width: parent.width - Math.round(28 * Style.u)
                 text: card.item.title || ""
                 color: Style.text
                 horizontalAlignment: Text.AlignHCenter
@@ -57,7 +56,7 @@ Item {
                 maximumLineCount: 2
                 elide: Text.ElideRight
                 font.family: Style.font
-                font.pixelSize: 19
+                font.pixelSize: Style.tBody
                 font.weight: Font.Bold
             }
         }
@@ -66,7 +65,7 @@ Item {
             id: art
             anchors.fill: parent
             source: card.item.art || ""
-            sourceSize.width: 560
+            sourceSize: Style.sz(card.width, card.height)
             asynchronous: true
             fillMode: card.item.fit ? Image.PreserveAspectFit : Image.PreserveAspectCrop
             smooth: true
@@ -78,8 +77,8 @@ Item {
         Rectangle {
             visible: (card.item.progress || 0) > 0 && !card.item.live
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-            height: 6
-            color: Qt.rgba(0, 0, 0, 0.55)
+            height: Math.max(4, Math.round(6 * Style.u))
+            color: Qt.rgba(0, 0, 0, 0.62)
             Rectangle {
                 width: parent.width * Math.min(1, card.item.progress || 0)
                 height: parent.height
@@ -87,25 +86,37 @@ Item {
             }
         }
 
-        // Unfocused cards sit back a little while the row has focus
+        // Unfocused cards sit back gently while the row has focus
         Rectangle {
             anchors.fill: parent
             radius: card.radius
             color: "black"
-            opacity: card.dimmed ? 0.35 : 0
+            opacity: card.dimmed ? 0.28 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration } }
+        }
+
+        // Crisp subtle press confirmation (no size shift)
+        Rectangle {
+            anchors.fill: parent
+            radius: card.radius
+            color: "white"
+            opacity: card.pressed ? 0.14 : 0
+            Behavior on opacity { NumberAnimation { duration: Style.pressDuration } }
         }
     }
 
-    // The app: its tile, small, or its name on a plate
+    // The app: its tile scaled cleanly (<=21% of card width at every scale), or its name on a plate
     Rectangle {
         id: badge
-        anchors { left: parent.left; top: parent.top; margins: 8 }
+        objectName: "continueAppBadge"
+        anchors { left: parent.left; top: parent.top; margins: Math.max(5, Math.round(8 * Style.u)) }
         readonly property bool tiled: badgeArt.status === Image.Ready
-        width: tiled ? 72 : badgeName.implicitWidth + 16
-        height: tiled ? 40 : 24
-        radius: 6
-        color: Qt.rgba(0, 0, 0, 0.7)
+        readonly property real maxBadgeW: Math.round(card.width * 0.21)
+        readonly property real maxBadgeH: Math.round(maxBadgeW * 9 / 16)
+        width: tiled ? maxBadgeW : Math.min(card.width * 0.48, badgeName.implicitWidth + Math.round(14 * Style.u))
+        height: tiled ? maxBadgeH : Math.max(Math.round(24 * Style.tu), badgeName.implicitHeight + Math.round(6 * Style.u))
+        radius: Math.max(4, Math.round(6 * Style.u))
+        color: Qt.rgba(0, 0, 0, 0.78)
         border.color: Qt.rgba(1, 1, 1, 0.35)
         border.width: 1
         clip: true
@@ -114,7 +125,7 @@ Item {
             anchors.fill: parent
             anchors.margins: 1
             source: card.app && card.app.tile ? "file://" + card.app.tile : ""
-            sourceSize.width: 160
+            sourceSize: Style.sz(badge.maxBadgeW, badge.maxBadgeH)
             fillMode: Image.PreserveAspectCrop
             smooth: true
             mipmap: true
@@ -123,48 +134,73 @@ Item {
         Text {
             id: badgeName
             anchors.centerIn: parent
+            width: Math.min(implicitWidth, parent.width - Math.round(10 * Style.u))
+            elide: Text.ElideRight
             visible: !badge.tiled
             text: card.item.name || card.item.app || ""
             color: Style.text
             font.family: Style.font
-            font.pixelSize: 12
+            font.pixelSize: Style.tBadge
             font.weight: Font.Bold
         }
     }
 
-    // LIVE (Twitch)
+    // LIVE (Twitch): #dc2626 + #ffffff achieves 4.83:1 WCAG AA contrast
     Rectangle {
         visible: !!card.item.live
-        anchors { right: parent.right; top: parent.top; margins: 8 }
-        width: liveText.implicitWidth + 14
-        height: liveText.implicitHeight + 6
-        radius: 4
-        color: "#eb0400"
-        Text { id: liveText; anchors.centerIn: parent; text: "LIVE"; color: "white"; font.family: Style.font; font.pixelSize: 13; font.weight: Font.Black }
+        anchors { right: parent.right; top: parent.top; margins: Math.max(5, Math.round(8 * Style.u)) }
+        width: liveText.implicitWidth + Math.round(14 * Style.u)
+        height: liveText.implicitHeight + Math.round(5 * Style.u)
+        radius: Math.max(3, Math.round(5 * Style.u))
+        color: "#dc2626"
+        Text {
+            id: liveText
+            anchors.centerIn: parent
+            text: "LIVE"
+            color: "#ffffff"
+            font.family: Style.font
+            font.pixelSize: Style.tBadge
+            font.weight: Font.Black
+        }
     }
 
-    // Focus ring
+    // Dual-contrast focus ring: dark isolation halo + bright outer ring (>=15:1 on snowy/white art too)
     Rectangle {
         anchors.fill: parent
-        anchors.margins: -4
-        radius: card.radius + 4
+        anchors.margins: -(Style.haloWidth + Style.ringWidth)
+        radius: card.radius + Style.haloWidth + Style.ringWidth
         color: "transparent"
         border.color: Style.ring
-        border.width: 2.5
-        opacity: card.current ? 0.95 : 0
+        border.width: Style.ringWidth
+        opacity: card.current ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Style.duration } }
+    }
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -Style.haloWidth
+        radius: card.radius + Style.haloWidth
+        color: "transparent"
+        border.color: Style.ringHalo
+        border.width: Style.haloWidth
+        opacity: card.current ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Style.duration } }
     }
 
     Column {
-        anchors { top: parent.bottom; topMargin: 12; left: parent.left; right: parent.right }
-        spacing: 2
+        anchors {
+            top: parent.bottom
+            topMargin: Style.haloWidth + Style.ringWidth + Math.round(8 * Style.u)
+            left: parent.left
+            right: parent.right
+        }
+        spacing: Math.max(1, Math.round(3 * Style.u))
         Text {
             width: parent.width
             text: card.item.title || ""
             elide: Text.ElideRight
             color: Style.text
             font.family: Style.font
-            font.pixelSize: 15
+            font.pixelSize: Style.tBody
             font.weight: Font.DemiBold
         }
         Text {
@@ -173,7 +209,7 @@ Item {
             elide: Text.ElideRight
             color: Style.textDim
             font.family: Style.font
-            font.pixelSize: 13
+            font.pixelSize: Style.tMeta
             font.weight: Font.Medium
         }
     }
