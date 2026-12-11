@@ -44,14 +44,18 @@ Window {
             try { s = JSON.parse(x.responseText); } catch (e) { }
             darkOn = !!(s && s.dark);           // (no answer: never left black with no way back)
             if (!s) { shown = false; return; }
-            st = s;
             const age = s.now - s.t;
             // long enough to read (a recap of three lines: 15 s or so); a question waits for the
             // answer (hold the mic button)
             const linger = s.question ? 120 : Math.min(20, 3 + (s.reply || "").length / 16);
             // a notice (the TV switching its refresh rate): for as long as it asked
-            shown = s.phase === "notice" ? age < (s.linger || 0)
-                  : s.phase !== "idle" && !((s.phase === "done" || s.phase === "error") && age > linger);
+            const nextShown = s.phase === "notice" ? age < (s.linger || 0)
+                            : s.phase !== "idle" && !((s.phase === "done" || s.phase === "error") && age > linger);
+            // Keep the last visible state frozen during fade-out so cancelling to "idle"
+            // never flashes a blank icon or "Thinking…" while collapsing.
+            if (nextShown)
+                st = s;
+            shown = nextShown;
         };
         x.open("GET", "http://127.0.0.1:8790/state");
         x.send();
@@ -90,7 +94,7 @@ Window {
 
     onShownChanged: {
         win.updateDark();
-        if (shown) { win.visible = true; pill.opacity = 1; pill.lift = 0; }
+        if (shown) { hideTimer.stop(); win.visible = true; pill.opacity = 1; pill.lift = 0; }
         else { pill.opacity = 0; pill.lift = 24; hideTimer.restart(); }
     }
 
@@ -105,15 +109,15 @@ Window {
         anchors.bottomMargin: 48 - lift
         width: Math.min(win.width * 0.62, Math.max(420, row.implicitWidth + 56))
         height: row.implicitHeight + 36
-        radius: height / 2 > 44 ? 28 : height / 2
+        radius: 28
         color: Qt.rgba(0.07, 0.08, 0.10, 0.90)
         border.color: Qt.rgba(1, 1, 1, 0.10)
         border.width: 1
         opacity: 0
         Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
         Behavior on lift { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on width { enabled: win.visible && pill.opacity > 0.5; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on height { enabled: win.visible && pill.opacity > 0.5; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
         // soft accent glow along the top edge while working
         Rectangle {
@@ -220,9 +224,10 @@ Window {
                 }
                 Text {
                     width: Math.min(implicitWidth, win.textMax)
-                    text: win.st.phase === "done" || win.st.phase === "error" || win.st.phase === "notice" ? win.st.reply
+                    text: win.st.phase === "done" || win.st.phase === "error" || win.st.phase === "notice" ? (win.st.reply || "")
                           : win.st.phase === "listening" ? "Listening…"
-                          : (win.st.status || "Thinking") + "…"
+                          : win.busy ? (win.st.status || "Thinking") + "…"
+                          : ""
                     color: win.st.phase === "error" ? "#ffb4b4" : "#f5f6f8"
                     font.family: win.font
                     font.pixelSize: 22
