@@ -8,6 +8,7 @@ import QtQuick
 FocusScope {
     id: page
     property var s: ({})                     // the settings, short keys: enabled, cameras, labels, severity ...
+    property var snooze: ({active: false, until: 0, label: ""})
     property bool running: true              // the pop-up service is up
     property bool loading: true
     property string problem: ""
@@ -18,6 +19,8 @@ FocusScope {
 
     readonly property var secs: [10, 15, 20, 30, 45, 60, 90, 120, 180, 300]
     readonly property var quiet: [0, 30, 60, 120, 300, 600, 1800, 3600]
+    readonly property var snoozeVals: ["off", "30m", "1h", "2h", "morning"]
+    readonly property var snoozeNames: ["Off", "30 minutes", "1 hour", "2 hours", "Until 7 AM"]
     // what the cameras track (frigate.py's config()), and anything chosen before that they no longer do
     readonly property var labelList: {
         const out = F.labels.slice();
@@ -34,7 +37,12 @@ FocusScope {
                    choice("severity", "Show for", ["alert", "any"], ["Alerts only", "Alerts and detections"], "")];
         F.cameras.forEach((c, i) => r.push({kind: "camera", name: c.name, label: c.label, on: camOn(c.name), section: i === 0 ? "Cameras" : ""}));
         labelList.forEach((l, i) => r.push({kind: "label", name: l.name, label: l.label, icon: l.kind, on: labelOn(l.name), section: i === 0 ? "What they see" : ""}));
-        r.push(choice("seconds", "Shows for", secs, secs.map(duration), "Look and timing", "Longer while it's still going on, up to 3 times as long"));
+        r.push({kind: "snooze", label: "Snooze pop-ups", value: snooze.active ? snooze.label : "Off",
+                section: "Look and timing", sub: "Pauses camera and rain pop-ups; weather warnings still show",
+                values: snoozeVals});
+        r.push(choice("while_watching", "While watching video", ["compact", "show"], ["Compact banner", "Full pop-up"], "",
+                      "Compact banner keeps video clear and leaves OK with the player"));
+        r.push(choice("seconds", "Shows for", secs, secs.map(duration), "", "Longer while it's still going on, up to 3 times as long"));
         r.push(choice("cooldown", "Then that camera waits", quiet, quiet.map(duration), "", "Before it can pop up again"));
         r.push(choice("position", "Corner", ["top-right", "top-left", "bottom-right", "bottom-left"], ["Top right", "Top left", "Bottom right", "Bottom left"], ""));
         r.push(choice("size", "Size", ["small", "medium", "large"], ["Small", "Medium", "Large"], ""));
@@ -61,16 +69,31 @@ FocusScope {
 
     function load() {
         loading = true; problem = "";
-        F.call("popup", {}, r => { s = r.settings; running = r.running; loading = false; },
-               e => { problem = e; loading = false; });
+        F.call("popup", {}, r => {
+            s = r.settings;
+            snooze = r.snooze || {active: false, until: 0, label: ""};
+            running = r.running;
+            loading = false;
+        }, e => { problem = e; loading = false; });
     }
     onVisibleChanged: if (visible) load()
 
     function save(ch) {
         const before = s, n = ++saving;
         s = Object.assign({}, s, ch);
-        F.call("popupSet", {changes: ch}, r => { if (n === page.saving) { page.s = r.settings; page.running = r.running; } },
-               e => { if (n === page.saving) page.s = before; F.toast(e); });
+        F.call("popupSet", {changes: ch}, r => {
+            if (n === page.saving) {
+                page.s = r.settings;
+                page.snooze = r.snooze || page.snooze;
+                page.running = r.running;
+            }
+        }, e => { if (n === page.saving) page.s = before; F.toast(e); });
+    }
+    function setSnooze(dur) {
+        F.call("popupSnooze", {duration: dur}, r => {
+            page.snooze = r.snooze || {active: false, until: 0, label: ""};
+            F.toast(page.snooze.active ? "Pop-ups snoozed (" + page.snooze.label + ")." : "Pop-ups resumed.");
+        }, e => F.toast(e));
     }
     // turn one camera (or label) on or off; all on is saved as [] (everything, also what's added later)
     function toggle(key, all, name, on, what) {
@@ -83,6 +106,12 @@ FocusScope {
     }
     function step(row, d) {
         if (row.kind === "test") { if (testCams.length) testIdx = (testIdx + d + testCams.length) % testCams.length; return; }
+        if (row.kind === "snooze") {
+            const curIdx = snooze.active ? Math.max(1, snoozeVals.indexOf(snooze.preset || "1h")) : 0;
+            const next = snoozeVals[(curIdx + d + snoozeVals.length) % snoozeVals.length];
+            setSnooze(next);
+            return;
+        }
         const vals = row.values, cur = s[row.key];
         let i = vals.indexOf(cur);
         if (i >= 0) i = (i + d + vals.length) % vals.length;
@@ -101,11 +130,12 @@ FocusScope {
         if (!r || loading) return;
         if (r.kind === "switch") save({enabled: !s.enabled});
         else if (r.kind === "test") runTest();
+        else if (r.kind === "snooze") setSnooze(snooze.active ? "off" : "1h");
         else if (r.kind === "choice") step(r, 1);
         else if (r.kind === "camera") toggle("cameras", F.cameras.map(c => c.name), r.name, camOn, "camera");
         else if (r.kind === "label") toggle("labels", labelList.map(l => l.name), r.name, labelOn, "kind of thing");
     }
-    function stepper(r) { return r && (r.kind === "choice" || r.kind === "test"); }
+    function stepper(r) { return r && (r.kind === "choice" || r.kind === "test" || r.kind === "snooze"); }
 
     function ensureVisible() {
         const it = rep.itemAt(idx);

@@ -251,19 +251,27 @@ def test_weather_waits_while_a_camera_shows_then_has_its_turn(service):
     assert p.waiting == []
 
 
-def test_a_camera_over_the_weather_sends_it_back_to_wait(service):
+def test_camera_preempts_rain_but_official_warning_takes_precedence(service):
     import time
 
     p = service
     now = time.time()
-    p.show_weather(p.warning_item({"key": "KPAH.SV.W.0374", "event": "Severe Thunderstorm Warning", "ends": now + 3600}))
-    assert p.current["weather"] == "warnings"
-    p.show(camera())
+    # routine camera still sends rain back to wait
+    p.show_weather(rain(p, now))
+    assert p.current["weather"] == "rain"
+    assert p.show(camera("cam-rain")) is True
     assert p.current["type"] == "camera"
-    assert [w["label"] for w in p.waiting] == ["Severe Thunderstorm Warning"]
+    assert len(p.waiting) == 1 and p.waiting[0]["weather"] == "rain"
+    # official NWS warning immediately preempts an active camera
+    warn = p.warning_item({"key": "KPAH.SV.W.0374", "event": "Severe Thunderstorm Warning", "ends": now + 3600})
+    assert p.show_weather(warn) is True
+    assert p.current["weather"] == "warnings" and p.current["label"] == "Severe Thunderstorm Warning"
+    # routine camera does NOT evict an active NWS warning
+    assert p.show(camera("cam-warn")) is False
+    assert p.current["weather"] == "warnings" and p.current["label"] == "Severe Thunderstorm Warning"
     p.hide("timeout")
     p.offer_waiting()
-    assert p.current["label"] == "Severe Thunderstorm Warning" and p.current["seen"].startswith("Until ")
+    assert p.current["weather"] == "rain" and p.current["label"].startswith("Rain in about")
 
 
 def test_a_warning_goes_before_rain_and_stale_rain_is_dropped(service):

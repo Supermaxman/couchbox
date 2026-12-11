@@ -26,18 +26,22 @@ $XDG_RUNTIME_DIR/couchbox/frigate-popup.shown is there.
   couchbox-frigate-popup --test [CAMERA]  ask it to show a camera now (the first chosen one if
                                           none is named), labelled as a test
   couchbox-frigate-popup --status         what it's showing, cooldowns, sign-in, the settings
-  couchbox-frigate-popup --demo --shot FILE [--test] [--size S] [--position P] [--picture P]
+  couchbox-frigate-popup --snooze 30m|1h|2h|morning|off   pause routine pop-ups until expiry
+  couchbox-frigate-popup --resume         end snooze early
+  couchbox-frigate-popup --demo --shot FILE [--test] [--compact] [--size S] [--position P] [--picture P]
                                           render one pop-up off screen (made-up cameras)
-Weather (couchbox.weather_popup's rules; Settings → Apps and media → Weather pop-ups): every 5
+Weather (couchbox.weather_popup's rules; Settings → Apps and media → Pop-ups): every 5
 minutes it asks Open-Meteo for the next hours in 15-minute steps, and every 2 minutes the US
 National Weather Service for warnings (where it covers), for the town in Settings → Time. A
 shower about to start, or a new warning, pops up once with the radar's last hour as a loop: OK
-opens the Weather app's radar, Back dismisses it. A camera always comes first: weather waits
-while one shows, and a camera that pops up over the weather sends it back to wait. Nothing pops
-in a kind's quiet hours, and nothing while the Weather app is in front.
+opens the Weather app's radar, Back dismisses it. Official weather warnings take precedence over
+routine camera and rain pop-ups; cameras still take precedence over rain. While a foreground video
+plays (notifications.while_watching = "compact"), routine camera and rain alerts show as a compact
+corner banner without hijacking OK; dark Moments and timed Snooze suppress routine alerts while
+keeping enabled official weather warnings active.
 
   couchbox-frigate-popup --test-weather rain|warning    ask it to show a made-up one now
-  couchbox-frigate-popup --demo --shot FILE --weather rain|warning|snow    render one off screen
+  couchbox-frigate-popup --demo --shot FILE --weather rain|warning|snow [--compact]   render off screen
   couchbox-frigate-popup --shot FILE --weather now     ... what the real forecast would pop up now
 Not signed in, or Frigate out of reach: it says so once in its log and keeps trying quietly.
 """
@@ -53,6 +57,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from couchbox import frigate_popup as fp
+from couchbox import notifications as notif
 from couchbox import paths, settings
 from couchbox import weather_popup as wp
 
@@ -74,12 +79,17 @@ def arg(name, default=""):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv and sys.argv.index(name) + 1 < len(sys.argv) else default
 
 
-# ------------------------------------------------------------------ --test, --status
+# ------------------------------------------------------------------ --test, --status, --snooze
 def cli():
     from couchbox import appctl
 
     if "--status" in sys.argv:
         req = {"op": "status"}
+    elif "--resume" in sys.argv:
+        req = {"op": "snooze", "duration": "off"}
+    elif "--snooze" in sys.argv:
+        dur = arg("--snooze", "1h")
+        req = {"op": "snooze", "duration": "1h" if dur.startswith("--") else dur}
     elif "--test-weather" in sys.argv:
         req = {"op": "test", "weather": arg("--test-weather", "rain")}
     else:
@@ -93,11 +103,20 @@ def cli():
         sys.exit(str(err))
     if req["op"] == "test":
         print(f"Showing {r.get('camera') or r.get('weather')} (a test pop-up).")
+    elif req["op"] == "snooze":
+        sn = r.get("snooze") or {}
+        print(f"Snoozed ({sn['label']})." if sn.get("active") else "Snooze off.")
     else:
         print(json.dumps(r, indent=2))
 
 
-if "--status" in sys.argv or "--test-weather" in sys.argv or ("--test" in sys.argv and "--shot" not in sys.argv):
+if (
+    "--status" in sys.argv
+    or "--snooze" in sys.argv
+    or "--resume" in sys.argv
+    or "--test-weather" in sys.argv
+    or ("--test" in sys.argv and "--shot" not in sys.argv)
+):
     cli()
     sys.exit(0)
 
@@ -149,6 +168,12 @@ class Popup(QObject):
         self.weather = weather.Weather(demo=demo)
         self.radar = radar.Radar(demo=demo)
         self.wx_problem = ""
+        self.clock = time.time
+        self.dark_flag = None if demo else notif.DARK_FLAG
+        self.memory_state_path = None if demo else notif.MEMORY_STATE
+        self.state_path = None if demo else notif.state_path()
+        self.snooze_until = 0.0 if demo else float(notif.load_state(self.state_path).get("snooze_until") or 0.0)
+        self.while_watching = "compact"
         self.load_settings()
 
     # ------------------------------------------------------------------ settings
@@ -157,6 +182,7 @@ class Popup(QObject):
         old = getattr(self, "p", None)
         self.p = fp.prefs(values)
         self.wx = wp.prefs(values)
+        self.while_watching = values.get(notif.WHILE_WATCHING_KEY, "compact")
         self.url = values.get("media.frigate.url", "")
         self.place = weather.place_from_settings(values)
         if self.demo:                            # --demo: a made-up town (as the Weather app's)
@@ -185,7 +211,7 @@ class Popup(QObject):
         while True:
             try:
                 for ev in ipc.subscribe(["settings"]):
-                    if any(k.startswith(("media.frigate.", "weather.popup.", "location.", "time.", "home.clock"))
+                    if any(k.startswith(("media.frigate.", "weather.popup.", "notifications.", "location.", "time.", "home.clock"))
                            for k in (ev.get("data") or {})):
                         self.load_settings()
             except Exception:  # noqa: BLE001  (daemon restarting): try again
@@ -236,19 +262,78 @@ class Popup(QObject):
         log(f"{why} (trying again quietly)" if why else "Frigate is answering again")
         self.problem = why
 
-    def front(self):
-        """The window in front: couchbox-mediakeys knows (it follows KWin); else ask KWin."""
+    def media_state(self):
+        """Foreground window and players from couchbox-mediakeys (falling back to KWin for the window)."""
+        if self.demo:
+            return {}
         from couchbox import appctl
 
         try:
-            return (appctl.call("mediakeys", {"op": "state"}, timeout=1) or {}).get("window") or {}
+            st = appctl.call("mediakeys", {"op": "state"}, timeout=1)
+            if isinstance(st, dict):
+                return st
         except Exception:  # noqa: BLE001
             pass
         try:
             out = subprocess.run([os.path.join(BIN, "couchbox-active-window")], capture_output=True, text=True, timeout=5).stdout
-            return json.loads(out or "{}")
+            return {"window": json.loads(out or "{}"), "players": []}
         except (OSError, ValueError, subprocess.SubprocessError):
             return {}
+
+    def front(self, state=None):
+        """The window in front: couchbox-mediakeys knows (it follows KWin); else ask KWin."""
+        st = self.media_state() if state is None else state
+        return (st or {}).get("window") or {}
+
+    def is_watching(self, state=None, now=None):
+        st = self.media_state() if state is None else state
+        mem = notif.read_memory_state(self.memory_state_path) if self.memory_state_path else None
+        return notif.watching_video(st, mem, self.clock() if now is None else now)
+
+    def is_dark(self):
+        return bool(self.dark_flag and notif.is_dark(self.dark_flag))
+
+    def is_snoozed(self, now=None):
+        now = self.clock() if now is None else now
+        with self.lock:
+            if self.snooze_until and self.snooze_until <= now:
+                self.snooze_until = 0.0
+                if self.state_path is not None:
+                    st = notif.load_state(self.state_path)
+                    if st.pop("snooze_until", None) is not None:
+                        notif.save_state(st, self.state_path)
+            return notif.snooze_active(self.snooze_until, now)
+
+    def snooze_info(self, now=None):
+        now = self.clock() if now is None else now
+        self.is_snoozed(now)
+        clock24 = bool(self.place and self.place.get("clock24"))
+        with self.lock:
+            return notif.snooze_info(self.snooze_until, now, self.tz, clock24)
+
+    def set_snooze(self, duration, now=None):
+        now = self.clock() if now is None else now
+        try:
+            until = notif.compute_snooze_until(duration, now, self.tz)
+        except ValueError as err:
+            return {"error": str(err)}
+        with self.lock:
+            self.snooze_until = until
+            if self.state_path is not None:
+                st = notif.load_state(self.state_path)
+                if until > 0:
+                    st["snooze_until"] = until
+                else:
+                    st.pop("snooze_until", None)
+                notif.save_state(st, self.state_path)
+            x = self.current
+            drop = bool(until > now and x and not x.get("test") and not notif.is_emergency(x))
+        if drop:
+            self.hide("snoozed")
+        if until <= now:
+            self.wake_weather.set()
+            self.wake.set()
+        return {"ok": True, "snooze": self.snooze_info(now)}
 
     # ------------------------------------------------------------------ the poll loop
     def poll(self):
@@ -284,7 +369,7 @@ class Popup(QObject):
             self.note(f"can't reach Frigate: {err.__class__.__name__}")
             return RETRY
         self.note("")
-        now = time.time()
+        now = self.clock()
         self.follow(items, now)
         with self.lock:
             item = self.picker.pick(items, p, now)
@@ -292,12 +377,16 @@ class Popup(QObject):
                 self.picker.mark(item["id"], now)
             showing = self.current
         if item:
-            if not self.demo and fp.is_frigate(self.front()):
+            ms = self.media_state()
+            if not self.demo and fp.is_frigate(self.front(ms)):
                 log(f"{item['cameraLabel']}: {fp.seen(item)} (not shown: the Frigate app is in front)")
             else:
-                self.show(self.item_popup(item))
-        elif showing and showing["type"] == "camera" and not showing["test"] and not self.demo and fp.is_frigate(self.front()):
-            self.hide("the Frigate app came to the front")
+                self.show(self.item_popup(item), media_state=ms, now=now)
+        elif showing and showing["type"] == "camera" and not showing["test"]:
+            if self.is_dark():
+                self.hide("dark moment")
+            elif not self.demo and fp.is_frigate(self.front()):
+                self.hide("the Frigate app came to the front")
         return POLL
 
     def follow(self, items, now):
@@ -311,6 +400,8 @@ class Popup(QObject):
                 return
             x["live"], x["end"] = it["live"], it["end"]
             x["seen"] = fp.seen(it)
+            if x.get("compact"):
+                return
             until = fp.deadline(x["shownAt"], x["seconds"], now, it["live"], it["end"])
             if abs(until - x["deadline"]) < 0.5:
                 return
@@ -321,7 +412,7 @@ class Popup(QObject):
         """A pop-up past its time is closed here too, should the QML's timer not have said."""
         with self.lock:
             x = self.current
-        if x and time.time() > x["deadline"] + 3:
+        if x and self.clock() > x["deadline"] + 3:
             self.hide("timeout", x["id"])
 
     # ------------------------------------------------------------------ weather
@@ -360,7 +451,7 @@ class Popup(QObject):
     def check_rain(self, now):
         """Rain due soon: pop it (once). Returns how long to wait before asking again."""
         w = self.wx
-        if not w["rain"] or not self.place or wp.quiet(w["rain_quiet"], self.local(now)):
+        if not w["rain"] or not self.place or wp.quiet(w["rain_quiet"], self.local(now)) or self.is_dark() or self.is_snoozed(now):
             return 60
         try:
             m15 = self.weather.minutely(self.place)
@@ -371,7 +462,7 @@ class Popup(QObject):
         r = self.tracker.next_rain(m15, now)
         if r:
             self.tracker.rained(r)
-            self.offer(self.rain_item(r))
+            self.offer(self.rain_item(r), now=now)
         return RAIN_EVERY
 
     def check_alerts(self, now):
@@ -389,7 +480,7 @@ class Popup(QObject):
         if new and not wp.quiet(w["warnings_quiet"], self.local(now)):
             for a in new:
                 self.tracker.warned_of(a, now)
-                self.offer(self.warning_item(a))
+                self.offer(self.warning_item(a), now=now)
         return ALERTS_EVERY
 
     def rain_item(self, r, test=False):
@@ -405,17 +496,18 @@ class Popup(QObject):
     def still_good(self, item, now):
         """Whether weather that waited for the corner is still worth showing."""
         if item["weather"] == "rain":
-            ok = now < item["rain"]["start"] + wp.LATE
+            ok = now < item["rain"]["start"] + wp.LATE and not self.is_dark() and not self.is_snoozed(now)
         else:
             ok = not item["ends"] or item["ends"] > now
         return ok and self.wx[item["weather"]] and not wp.quiet(self.wx[item["weather"] + "_quiet"], self.local(now))
 
-    def offer(self, item):
-        """Show weather now if the corner is free (or shows weather that matters less), else wait."""
-        if not self.demo and fp.is_app(self.front(), WEATHER_APP):
+    def offer(self, item, now=None):
+        """Show weather now if the corner is free (or shows something that matters less), else wait."""
+        ms = self.media_state()
+        if not self.demo and fp.is_app(self.front(ms), WEATHER_APP):
             log(f"{item['id']}: not shown (the Weather app is in front)")
-            return
-        self.show_weather(item)
+            return False
+        return self.show_weather(item, media_state=ms, now=now)
 
     def wait_for_corner(self, item):
         """(Under self.lock.) Weather that waits for the corner: warnings first, then the oldest."""
@@ -427,54 +519,75 @@ class Popup(QObject):
         with self.lock:
             if self.current or not self.waiting:
                 return
-            now = time.time()
+            now = self.clock()
             self.waiting = [w for w in self.waiting if self.still_good(w, now)]
             if not self.waiting:
                 return
             item = self.waiting.pop(0)
-        self.show_weather(item)
+        self.show_weather(item, now=now)
 
-    def show_weather(self, item):
-        """Show a weather pop-up, with the radar's last hour (when there is one), unless a camera
-        (or a warning, for rain) has the corner: then it waits."""
-        now = time.time()
-        x = dict(item, item=item)
+    def show_weather(self, item, media_state=None, now=None):
+        """Show a weather pop-up (or compact rain banner while watching). Official warnings take
+        precedence over cameras and rain, while still respecting warnings toggle & quiet hours."""
+        now = self.clock() if now is None else now
+        if not item.get("test"):
+            kind = item["weather"]
+            if not self.wx.get(kind) or wp.quiet(self.wx.get(kind + "_quiet", ""), self.local(now)):
+                return False
+            mode = notif.delivery_mode(
+                item,
+                watching=self.is_watching(media_state, now),
+                dark=self.is_dark(),
+                snoozed=self.is_snoozed(now),
+                while_watching=self.while_watching,
+            )
+            if mode == "suppress":
+                log(f"{item['id']}: suppressed ({'dark moment' if self.is_dark() else 'snoozed'})")
+                return False
+            compact = mode == "compact"
+        else:
+            compact = bool(item.get("compact"))
+
+        x = dict(item, item=item, compact=compact)
         clock24 = bool(self.place and self.place.get("clock24"))
         if item["weather"] == "rain":
             x["label"], x["seen"] = wp.rain_text(item["rain"], now)
         else:
             x["seen"] = wp.until_text(item["ends"], now, self.local(now).tzinfo, clock24)
-        try:
-            info = self.radar.frames(self.place, clock24=clock24, tz=self.tz) if self.place else None
-        except radar.RadarError as err:
-            log(f"radar: {err}")
-            info = None
-        if info:                                 # the last hour, and what's forecast after it
-            past = [f for f in info["frames"] if not f["nowcast"]]
-            newest = past[-1]["time"] if past else now
-            info = dict(info, frames=[f for f in info["frames"] if f["nowcast"] or f["time"] >= newest - 3600])
-        x.update(radar=info, shownAt=now, deadline=now + item["seconds"])
+        info = None
+        if not compact:
+            try:
+                info = self.radar.frames(self.place, clock24=clock24, tz=self.tz) if self.place else None
+            except radar.RadarError as err:
+                log(f"radar: {err}")
+                info = None
+            if info:                                 # the last hour, and what's forecast after it
+                past = [f for f in info["frames"] if not f["nowcast"]]
+                newest = past[-1]["time"] if past else now
+                info = dict(info, frames=[f for f in info["frames"] if f["nowcast"] or f["time"] >= newest - 3600])
+        secs = min(item["seconds"], notif.COMPACT_SECONDS) if compact else item["seconds"]
+        x.update(radar=info, shownAt=now, seconds=secs, deadline=now + secs)
         with self.lock:
-            y = self.current
-            if not item["test"] and y and (y["type"] == "camera" or (y["weather"] == "warnings" and item["weather"] == "rain")):
+            if not notif.can_preempt(x, self.current):
                 self.wait_for_corner(item)
                 return False
             self.current = x
-            self.write_flag(x)
-        log(f"showing {x['label']}: {x['seen']}{' (test)' if x['test'] else ''}")
+            self.write_flag(x, now)
+        log(f"showing {x['label']}: {x['seen']}{' (compact)' if compact else ''}{' (test)' if x['test'] else ''}")
         js = {k: v for k, v in x.items() if k not in ("item", "rain")}
-        self.present.emit(json.dumps(dict(js, left=item["seconds"], total=item["seconds"], look=self.look_now())))
+        self.present.emit(json.dumps(dict(js, left=secs, total=secs, look=self.look_now())))
         return True
 
-    def test_weather(self, kind, test=True):
+    def test_weather(self, kind, test=True, compact=False):
         """Show a made-up rain (snow) or warning pop-up now."""
-        now = time.time()
+        now = self.clock()
         if kind in ("warning", "warnings"):
             item = self.warning_item({"id": f"{now:.3f}", "event": "Severe Thunderstorm Warning", "ends": now + 3600,
                                       "color": "#ef4444"}, test=test)
         else:
             item = self.rain_item({"start": now + 15 * 60, "end": now + 75 * 60, "snow": kind == "snow"}, test=test)
-        self.show_weather(item)
+            item["compact"] = bool(compact)
+        self.show_weather(item, now=now)
         return {"ok": True, "weather": "a warning" if item["weather"] == "warnings" else item["icon"]}
 
     # ------------------------------------------------------------------ showing and hiding
@@ -484,24 +597,48 @@ class Popup(QObject):
                 "seen": fp.seen(item), "kind": (kinds[0]["kind"] if kinds else "motion"), "severity": item.get("severity"),
                 "live": bool(item.get("live")), "end": item.get("end") or 0, "test": False}
 
-    def show(self, x):
-        """Show (or replace what shows with) x: a camera always gets the corner; weather showing
-        goes back to wait for it."""
+    def show(self, x, media_state=None, now=None):
+        """Show (or replace what shows with) x: respects playback compact mode, dark Moment and
+        snooze suppression, and never preempts an active official NWS weather warning."""
+        now = self.clock() if now is None else now
+        x = dict(x)
+        mode = notif.delivery_mode(
+            x,
+            watching=self.is_watching(media_state, now),
+            dark=self.is_dark(),
+            snoozed=self.is_snoozed(now),
+            while_watching=self.while_watching,
+        )
+        if mode == "suppress":
+            log(f"{x.get('label', x['camera'])}: {x.get('seen', '')} (suppressed: {'dark moment' if self.is_dark() else 'snoozed'})")
+            return False
+        compact = mode == "compact"
         f = self.client()
         cam = self.cams.get(x["camera"]) or {"label": x["label"], "stream": x["camera"], "aspect": 16 / 9}
-        now = time.time()
         with self.lock:
+            if not notif.can_preempt(x, self.current):
+                log(f"{cam['label']}: {x.get('seen', '')} (not shown: {self.current['label']} takes precedence)")
+                return False
             p = self.p
-            x.update(label=cam["label"] or x["label"], aspect=cam.get("aspect") or 16 / 9, shownAt=now, seconds=p["seconds"],
-                     deadline=fp.deadline(now, p["seconds"], now, x.get("live"), x.get("end")),
-                     video=f.live(cam["stream"])["url"] if p["picture"] == "live" else "")
+            secs = min(p["seconds"], notif.COMPACT_SECONDS) if compact else p["seconds"]
+            until = now + secs if compact else fp.deadline(now, secs, now, x.get("live"), x.get("end"))
+            x.update(
+                label=cam["label"] or x["label"],
+                aspect=cam.get("aspect") or 16 / 9,
+                shownAt=now,
+                seconds=secs,
+                deadline=until,
+                compact=compact,
+                video="" if compact or p["picture"] != "live" else f.live(cam["stream"])["url"],
+            )
             y = self.current
             if y and y["type"] == "weather" and not y["test"]:
                 self.wait_for_corner(y["item"])
             self.current = x
-            self.write_flag(x)
-        log(f"showing {x['label']}: {x['seen']}{' (test)' if x['test'] else ''}")
+            self.write_flag(x, now)
+        log(f"showing {x['label']}: {x['seen']}{' (compact)' if compact else ''}{' (test)' if x['test'] else ''}")
         self.present.emit(json.dumps(dict(x, left=x["deadline"] - now, total=x["deadline"] - now, look=self.look_now())))
+        return True
 
     def hide(self, why, rid=None):
         """Close the pop-up (only if it's still `rid`, when given). Dismissed, opened or timed
@@ -513,7 +650,7 @@ class Popup(QObject):
                 return False
             self.current = None
             if x["type"] == "camera" and not x["test"] and why in ("back", "ok", "timeout"):
-                self.picker.closed(x["camera"], time.time(), self.p["cooldown"])
+                self.picker.closed(x["camera"], self.clock(), self.p["cooldown"])
             self.drop_flag()
         log(f"hid {x['label']} ({why})")
         self.dismiss.emit()
@@ -527,7 +664,7 @@ class Popup(QObject):
             x = self.current
             if not x or x["id"] != rid:
                 return
-            left = x["deadline"] - time.time()
+            left = x["deadline"] - self.clock()
         if left > 0.5:
             self.extend.emit(rid, left, x["deadline"] - x["shownAt"])
         else:
@@ -539,13 +676,13 @@ class Popup(QObject):
         with self.lock:
             return self.client().snapshot(camera, height) if camera else ""
 
-    def write_flag(self, x):
+    def write_flag(self, x, now=None):
         if not self.flag:
             return
         try:
             self.flag.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.flag.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"id": x["id"], "type": x["type"], "camera": x.get("camera", ""), "t": time.time()}) + "\n")
+            tmp.write_text(json.dumps(notif.flag_payload(x, self.clock() if now is None else now)) + "\n")
             tmp.replace(self.flag)
         except OSError as err:
             log(f"can't write {self.flag}: {err}")
@@ -565,10 +702,12 @@ class Popup(QObject):
             return {"ok": True, "site": fp.SITE}
         if op == "status":
             return self.status()
+        if op == "snooze":
+            return self.set_snooze(req.get("duration", "off"))
         if op == "test" and req.get("weather"):
-            return self.test_weather(str(req["weather"]))
+            return self.test_weather(str(req["weather"]), compact=bool(req.get("compact")))
         if op == "test":
-            return self.test(str(req.get("camera") or ""))
+            return self.test(str(req.get("camera") or ""), compact=bool(req.get("compact")))
         if op == "key":
             return self.key(req.get("key"))
         if op == "hide":
@@ -581,10 +720,12 @@ class Popup(QObject):
             x = self.current
             if not x:
                 self.drop_flag()     # a leftover: the key goes on
-                return {"handled": False}
+                return {"handled": False, "shown": False}
         if k == "back":
             self.hide("back")
             return {"handled": True, "did": f"dismissed {x['label']}"}
+        if k == "ok" and x.get("compact"):
+            return {"handled": False, "shown": True}
         if k == "ok" and x["type"] == "weather":
             self.hide("ok")
             threading.Thread(target=open_radar, daemon=True).start()
@@ -593,7 +734,7 @@ class Popup(QObject):
             self.hide("ok")
             threading.Thread(target=self.open_camera, args=(x["camera"],), daemon=True).start()
             return {"handled": True, "did": f"opened {x['label']}"}
-        return {"handled": False}
+        return {"handled": False, "shown": True}
 
     def open_camera(self, name):
         """The camera full screen in the Frigate app: the running one (brought to the front), or
@@ -615,7 +756,7 @@ class Popup(QObject):
         except (OSError, subprocess.SubprocessError):
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True)
 
-    def test(self, want):
+    def test(self, want, compact=False):
         """Show a camera now: the one named, else the first chosen one, else the first."""
         f = self.client()
         if not f.signed_in:
@@ -634,19 +775,19 @@ class Popup(QObject):
         cam = cam or next((cams[n] for n in self.p["cameras"] if n in cams), None) or next(iter(cams.values()), None)
         if not cam:
             return {"error": "Frigate has no cameras to show."}
-        self.show({"type": "camera", "id": f"test-{time.time():.3f}", "camera": cam["name"], "label": cam["label"], "seen": "Test pop-up",
-                   "kind": "object", "severity": "alert", "live": False, "end": 0, "test": True})
+        self.show({"type": "camera", "id": f"test-{self.clock():.3f}", "camera": cam["name"], "label": cam["label"], "seen": "Test pop-up",
+                   "kind": "object", "severity": "alert", "live": False, "end": 0, "test": True, "compact": bool(compact)})
         return {"ok": True, "camera": cam["label"]}
 
     def status(self):
-        now = time.time()
+        now = self.clock()
         with self.lock:
             x = self.current
             cooling = self.picker.cooling(now)
         f = self.f
         showing = None
         if x:
-            showing = {k: x.get(k) for k in ("id", "type", "camera", "label", "seen", "test")}
+            showing = {k: x.get(k) for k in ("id", "type", "camera", "label", "seen", "test", "compact")}
             showing["left"] = round(x["deadline"] - now, 1)
         return {
             "enabled": self.p["enabled"],
@@ -656,6 +797,9 @@ class Popup(QObject):
             "showing": showing,
             "cooldowns": cooling,
             "settings": self.p,
+            "while_watching": self.while_watching,
+            "snooze": self.snooze_info(now),
+            "dark": self.is_dark(),
             "weather": {"settings": self.wx, "place": bool(self.place), "problem": self.wx_problem,
                         "waiting": [w["label"] for w in self.waiting], "rainUntil": round(self.tracker.rain_until)},
         }
@@ -763,12 +907,17 @@ def main():
     if not engine.rootObjects():
         sys.exit("Popup.qml didn't load")
     shooter.window = engine.rootObjects()[0]
+    compact_shot = "--compact" in sys.argv
+    if shot and compact_shot:
+        popup.while_watching = "compact"
+        popup.is_watching = lambda *_a, **_kw: True
     if shot and arg("--weather") == "now":           # what the weather would pop up now (real forecast)
         QTimer.singleShot(300, lambda: (popup.check_alerts(time.time()), popup.check_rain(time.time())))
     elif shot and "--weather" in sys.argv:           # a made-up weather pop-up (--test: labelled as one)
-        QTimer.singleShot(300, lambda: popup.test_weather(arg("--weather", "rain"), test="--test" in sys.argv))
+        popup.wx = dict(popup.wx, rain_quiet="", warnings_quiet="")
+        QTimer.singleShot(300, lambda: popup.test_weather(arg("--weather", "rain"), test="--test" in sys.argv, compact=compact_shot))
     elif shot:                                       # what the service would show (Popup.qml saves it)
-        QTimer.singleShot(300, lambda: popup.test("") if "--test" in sys.argv else popup.check())
+        QTimer.singleShot(300, lambda: popup.test("", compact=compact_shot) if "--test" in sys.argv else popup.check())
     else:
         from couchbox import appctl
         if not demo:                                 # (--demo: leave the real one's socket alone)
