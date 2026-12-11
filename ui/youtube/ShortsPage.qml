@@ -4,6 +4,7 @@
 // the Short) and Go to channel. Down plays the next Short with a smooth vertical transition, Up
 // the one before; OK pauses; Right goes to the buttons; Back leaves.
 import QtQuick
+import QtQuick.Controls.Basic
 import CouchKit
 
 FocusScope {
@@ -23,6 +24,9 @@ FocusScope {
     property real shiftY: 0                    // smooth vertical slide when moving Up / Down between Shorts
     property real pos: 0
     readonly property var video: Y.video
+    readonly property bool ownsPlayback: Y.playbackOwner === page
+    property var returnPlayback: null
+    property bool resumeOnReturn: false
     readonly property var cur: items[index] || ({})
     readonly property string label: info.title || "Shorts"
     readonly property bool watching: !!s && !video.paused
@@ -31,17 +35,46 @@ FocusScope {
     Behavior on videoX { enabled: !Y.shot; NumberAnimation { duration: Y.tPanel; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
     readonly property rect place: Qt.rect(videoX, 8 * Y.u, 609 * Y.u, 1064 * Y.u)
     readonly property string videoId: cur.id || ""
-    function focusDetail() { return {videoId: videoId, index: index, area: area, side: side}; }
+    function focusDetail() { return {videoId: videoId, index: index, area: area, side: side, position: Math.round(video.position), paused: video.paused}; }
     signal closed()
 
-    onPlaceChanged: Y.videoRect = place
+    function suspendPlayback() {
+        returnPlayback = {position: s ? video.position : 0, paused: !!s && video.paused && !resumeOnReturn};
+        resumeOnReturn = false;
+        releasePlayback();
+    }
+    function releasePlayback() {
+        Y.playbackOwner = null;
+        Y.videoRect = Qt.rect(0, 0, 0, 0);
+        video.stop();
+    }
+    function loadCurrent() {
+        const saved = returnPlayback;
+        returnPlayback = null;
+        const options = ["loop-file=inf", saved && saved.position > 0 ? "hr-seek=yes" : "", saved && saved.paused ? "pause=yes" : ""].filter(Boolean).join(",");
+        video.loadWith(s.url, saved ? saved.position : 0, options);
+        if (saved && saved.paused) video.setPaused(true);
+    }
+    StackView.onActivated: {
+        if (returnPlayback) {
+            Y.playbackOwner = page;
+            Y.videoRect = place;
+            if (s) loadCurrent();              // a pending stream opens when it returns
+        } else if (ownsPlayback && resumeOnReturn) {
+            resumeOnReturn = false;
+            video.setPaused(false);
+        }
+    }
+    onPlaceChanged: if (ownsPlayback) Y.videoRect = place
     Component.onCompleted: {
+        Y.playbackOwner = page;
         Y.videoRect = place;
         if (startId) { items = [{type: "short", id: startId, thumb: "", color: ""}]; play(0, 0); }
         loadMore();
     }
-    Component.onDestruction: { Y.videoRect = Qt.rect(0, 0, 0, 0); video.stop(); }
-    Timer { interval: 200; repeat: true; running: page.visible && !!page.s; onTriggered: page.pos = video.position }
+    Component.onDestruction: if (ownsPlayback) releasePlayback()
+    StackView.onRemoved: if (ownsPlayback) releasePlayback()
+    Timer { interval: 200; repeat: true; running: page.ownsPlayback && page.visible && !!page.s; onTriggered: page.pos = video.position }
 
     function loadMore() {
         Y.call("shorts", {token: more}, r => {
@@ -50,7 +83,7 @@ FocusScope {
             items = items.concat(add);
             more = r.more || "";
             emptyTries = add.length ? 0 : emptyTries + 1;
-            if (!s && items.length) play(0, 0);
+            if (ownsPlayback && !s && items.length) play(0, 0);
             else if (!items.length && more && emptyTries < 4) loadMore();
             else if (!items.length) problem = "No Shorts to show right now.";
             fetchNext();
@@ -64,7 +97,7 @@ FocusScope {
         info = {};
         if (dir && !Y.shot) { shiftY = dir * 56 * Y.u; slideAnim.restart(); }
         const id = items[i].id;
-        Y.call("stream", {id: id}, r => { if (!page || page.videoId !== id) return; page.s = r; video.loadWith(r.url, 0, "loop-file=inf"); });
+        Y.call("stream", {id: id}, r => { if (!page || page.videoId !== id) return; page.s = r; if (page.ownsPlayback) page.loadCurrent(); });
         Y.call("short", {id: id}, r => { if (page && page.videoId === id) page.info = r; }, () => {});
         fetchNext();
         if (items.length - i < 4 && more) loadMore();
@@ -144,7 +177,11 @@ FocusScope {
         } else if (side === 3) {
             openComments();
         } else if (side === 4) {
-            if (info.channelId) Y.open({type: "channel", id: info.channelId});
+            if (info.channelId) {
+                resumeOnReturn = !video.paused;
+                video.setPaused(true);
+                Y.open({type: "channel", id: info.channelId});
+            }
             else Y.toast("Channel info isn't available for this Short.");
         }
     }

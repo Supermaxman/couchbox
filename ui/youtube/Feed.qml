@@ -81,6 +81,15 @@ FocusScope {
     onRowsChanged: remodel()
     Component.onCompleted: remodel()
 
+    // Suggested searches can arrive after a result is selected or opened.
+    // Insert their row without rebuilding the viewer's selected shelf.
+    function insertRow(at, row) {
+        const k = shown.length;
+        shown.push(row);
+        rows.splice(at, 0, row);
+        rowModel.insert(at, {k: k});
+    }
+
     ListView {
         id: list
         anchors.fill: parent
