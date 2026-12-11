@@ -20,7 +20,20 @@ log = logging.getLogger("couchbox.qtapp")
 
 # every event prefix the apps' QML listens for (test_qtapp_topics checks): couchboxd sends only these.
 # "install" was missing, so setup's Install to the SSD never saw its progress or its end.
-TOPICS = ["settings", "secrets", "network", "remote", "updates", "encryption", "tailscale", "ssh", "phone", "setup", "install"]
+TOPICS = [
+    "settings",
+    "secrets",
+    "network",
+    "remote",
+    "updates",
+    "encryption",
+    "tailscale",
+    "ssh",
+    "phone",
+    "setup",
+    "install",
+    "notifications",
+]
 
 
 class Backend(QObject):

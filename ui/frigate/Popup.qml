@@ -25,7 +25,8 @@ Window {
     property string snapBase: ""
     readonly property bool atTop: look.position.indexOf("top") === 0
     readonly property bool atLeft: look.position.indexOf("left") > 0
-    readonly property real cardW: ({small: 420, medium: 560, large: 760}[look.size] || 560) * u
+    readonly property bool compact: !!p.compact
+    readonly property real cardW: compact ? 520 * u : ({small: 420, medium: 560, large: 760}[look.size] || 560) * u
     readonly property real mx: 56 * u        // clear of the TV's overscan, like the apps' F.edge
     readonly property real my: 44 * u
     readonly property bool wx: p.type === "weather"        // weather: a radar loop instead of a camera
@@ -57,10 +58,15 @@ Window {
     }
 
     function open(x) {
-        const same = shown && p.type !== "weather" && x.type !== "weather" && p.camera === x.camera && p.video === x.video;  // a newer event, same camera: keep the picture
+        const isCompact = !!x.compact;
+        const same = !isCompact && !compact && shown && p.type !== "weather" && x.type !== "weather" && p.camera === x.camera && p.video === x.video;  // a newer event, same camera: keep the picture
         p = x;
         if (x.look) look = x.look;
-        if (x.type === "weather") {
+        if (isCompact) {
+            radarLoop.info = null;
+            stopVideo();
+            stills = false; snapBase = ""; pics.reset();
+        } else if (x.type === "weather") {
             stopVideo();
             stills = false; snapBase = ""; pics.reset();
             radarLoop.info = x.radar || null;
@@ -124,8 +130,8 @@ Window {
         x: win.still ? (win.atLeft ? win.mx : win.width - width - win.mx) : win.mx
         y: (win.still ? (win.atTop ? win.my : win.height - height - win.my) : win.my) + lift
         width: win.cardW
-        height: col.height + 2 * pad
-        readonly property real pad: 18 * win.u
+        height: win.compact ? 104 * win.u : col.height + 2 * pad
+        readonly property real pad: (win.compact ? 16 : 18) * win.u
         radius: F.radius
         color: Qt.rgba(0.094, 0.094, 0.106, 0.96)          // F.panel, nearly opaque
         border.color: Qt.rgba(win.sevColor.r, win.sevColor.g, win.sevColor.b, 0.85)
@@ -138,11 +144,11 @@ Window {
             id: col
             x: card.pad; y: card.pad
             width: card.width - 2 * card.pad
-            spacing: 14 * win.u
+            spacing: (win.compact ? 12 : 14) * win.u
 
-            Item {                                   // the camera, what was seen, LIVE or TEST (weather: what's coming)
+            Item {                                   // the camera, what was seen, LIVE or TEST (compact: Back keycap)
                 width: parent.width
-                height: Math.max(56 * win.u, heads.implicitHeight)
+                height: win.compact ? 56 * win.u : Math.max(56 * win.u, heads.implicitHeight)
                 KindBadge {
                     id: badge
                     anchors.verticalCenter: parent.verticalCenter
@@ -165,15 +171,33 @@ Window {
                 }
                 Column {
                     id: heads
-                    anchors { left: badge.right; leftMargin: 16 * win.u; right: pill.visible ? pill.left : parent.right; rightMargin: pill.visible ? 14 * win.u : 0; verticalCenter: parent.verticalCenter }
+                    anchors {
+                        left: badge.right; leftMargin: 16 * win.u
+                        right: win.compact ? compactBack.left : (pill.visible ? pill.left : parent.right)
+                        rightMargin: (win.compact || pill.visible) ? 14 * win.u : 0
+                        verticalCenter: parent.verticalCenter
+                    }
                     spacing: 2 * win.u
-                    Text { width: parent.width; text: win.p.label || ""; color: F.text; font.family: F.font; font.pixelSize: 28 * win.u; font.weight: Font.Bold
-                           wrapMode: win.wx ? Text.WordWrap : Text.NoWrap; maximumLineCount: 2; elide: Text.ElideRight; lineHeight: 0.95 }
+                    Text {
+                        width: parent.width
+                        text: win.p.label || ""
+                        color: F.text
+                        font.family: F.font; font.pixelSize: 28 * win.u; font.weight: Font.Bold
+                        wrapMode: win.wx && !win.compact ? Text.WordWrap : Text.NoWrap
+                        maximumLineCount: win.compact ? 1 : (win.wx ? 2 : 1)
+                        elide: Text.ElideRight; lineHeight: 0.95
+                    }
                     Text { width: parent.width; text: win.p.seen || ""; color: F.text2; font.family: F.font; font.pixelSize: 21 * win.u; elide: Text.ElideRight }
+                }
+                KeyCap {
+                    id: compactBack
+                    visible: win.compact
+                    text: "Back"
+                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                 }
                 Rectangle {
                     id: pill
-                    visible: !win.wx || !!win.p.test         // weather says what it is in its words
+                    visible: !win.compact && (!win.wx || !!win.p.test)  // weather says what it is in its words
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     width: pillRow.implicitWidth + 24 * win.u; height: pillRow.implicitHeight + 12 * win.u; radius: 8 * win.u
                     color: win.p.test ? F.accent : win.connected ? F.alert : F.panel2
@@ -189,8 +213,9 @@ Window {
 
             Rectangle {                              // the picture: 16:9 (mpv and the pictures letterbox others)
                 id: picture
+                visible: !win.compact
                 width: parent.width
-                height: Math.round(width * 9 / 16)
+                height: visible ? Math.round(width * 9 / 16) : 0
                 color: "black"
                 clip: true
                 Image {                              // nothing yet
@@ -267,6 +292,7 @@ Window {
             }
 
             Row {                                    // the remote's keys
+                visible: !win.compact
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 10 * win.u
                 KeyCap { text: "OK" }
