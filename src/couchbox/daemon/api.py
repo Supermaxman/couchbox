@@ -1225,4 +1225,5 @@ from . import (  # noqa: E402,F401
     api_setup,
     api_updates,
     api_weather,
+    api_ytmoments,
 )

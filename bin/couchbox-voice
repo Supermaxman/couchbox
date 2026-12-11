@@ -45,7 +45,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from couchbox import secrets, settings
-from couchbox.voice import commands
+from couchbox.voice import commands, find_dictation
 
 PORT = 8790
 SETUP_HINT = "Voice isn't set up. Open Settings → Voice to add a speech-to-text server."
@@ -75,12 +75,12 @@ class Service:
         if self.mode == "assistant" and not (c["voice.llm.url"] and c["voice.llm.model"]):
             self.mode = "dictation"             # no model set up: commands and dictation still work
         key = secrets.get("voice.llm.api_key")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.state = {"seq": 0, "phase": "idle", "heard": "", "status": "", "note": "", "reply": "",
                       "question": False, "t": time.time()}
         self.logs = []
         self.cancel = threading.Event()
-        self.dropped_listen = False
+        self.pressed = None                     # consumed at mic-up, even on Back or a stray tap
         self.typing_until = 0.0                 # one of our apps' keyboard pop-ups is open (POST /typing)
         self.agent = agent.Agent(c["voice.llm.url"], c["voice.llm.model"], key, self.log)
 
@@ -112,6 +112,11 @@ class Service:
             return time.time() - st["t"] < st.get("linger", 0)
         return False
 
+    def set_for(self, cancel, phase, status, **kw):
+        with self.lock:
+            if self.cancel is cancel and not cancel.is_set():
+                self.set(phase, status, **kw)
+
     def notice(self, text, busy, linger):
         """Another program's line on the indicator (the TV about to switch its refresh rate),
         unless the assistant is using it."""
@@ -125,34 +130,39 @@ class Service:
         """Back button: stop whatever the assistant is doing and hide it."""
         with self.lock:
             was = self.showing() and self.state["phase"] != "notice"   # a notice hides, and Back still goes to the app
-        self.cancel.set()
-        self.dropped_listen = self.state["phase"] == "listening"
-        self.agent.asked = False
-        self.set("idle", "", heard="", reply="", note="", question=False)
+            self.cancel.set()
+            self.agent.asked = False
+            self.set("idle", "", heard="", reply="", note="", question=False)
         if was:
             self.log("cancelled (Back)")
         return was
 
     # -------------------------------------------------------------- voice
     def on_press(self):
-        self.cancel.set()                       # a new request interrupts the running one
-        self.dropped_listen = False
-        if self.mode == "off":
-            self.set("done", "", heard="", reply=SETUP_HINT, note="", question=False)
-            return
-        self.set("listening", "Listening", heard="", reply="", note="", question=False)
+        with self.lock:
+            capture = find_dictation.at_press() if self.mode != "off" else None
+            self.cancel.set()                   # a new request interrupts the running one
+            self.pressed = None
+            if self.mode == "off":
+                self.set("done", "", heard="", reply=SETUP_HINT, note="", question=False)
+                return
+            self.pressed = capture or threading.Event()
+            self.cancel = self.pressed
+            self.set("listening", "Listening", heard="", reply="", note="", question=False)
         self.log("mic on")
 
     def on_release(self, pcm):
         self.log(f"mic off: {len(pcm) / 32000:.1f}s of audio")
-        if self.dropped_listen or self.mode == "off":   # Back was pressed while listening
+        with self.lock:
+            cancel, self.pressed = self.pressed, None
+        if cancel is None or cancel.is_set():
             return
         if len(pcm) < 16000:                    # under half a second: a stray press
-            self.set("idle", "")
+            self.set_for(cancel, "idle", "")
             return
-        threading.Thread(target=self.handle, args=(pcm, None), daemon=True).start()
+        threading.Thread(target=self.handle, args=(pcm, None, cancel), daemon=True).start()
 
-    def transcribe(self, pcm):
+    def transcribe(self, pcm, *, find=None):
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
@@ -160,10 +170,13 @@ class Service:
             w.setframerate(16000)
             w.writeframes(pcm)
         import requests
-        for delay in (0, 1, 3):
+        for delay in ((0,) if find is not None else (0, 1, 3)):
             time.sleep(delay)
+            timeout = 60 if find is None else find.expires - time.monotonic()
+            if timeout <= 0 or (find is not None and find.is_set()):
+                return ""
             try:
-                r = requests.post(f"{self.stt_url}/audio/transcriptions", timeout=60,
+                r = requests.post(f"{self.stt_url}/audio/transcriptions", timeout=timeout,
                                   headers={"Authorization": f"Bearer {self.stt_key}"} if self.stt_key else {},
                                   files={"file": ("voice.wav", buf.getvalue(), "audio/wav")},
                                   data={"model": self.stt_model, "language": self.language, "prompt": STT_PROMPT})
@@ -171,13 +184,29 @@ class Service:
                     r.raise_for_status()
                     return r.json().get("text", "").strip()
             except requests.RequestException as err:
-                self.log(f"speech-to-text: {err}")
+                if find is None:
+                    self.log(f"speech-to-text: {err}")
         raise RuntimeError("The speech-to-text server isn't answering.")
 
-    def handle(self, pcm, text):
+    def handle(self, pcm, text, cancel=None):
         from couchbox.voice import agent
-        cancel = threading.Event()
-        self.cancel = cancel
+        if cancel is None:
+            with self.lock:
+                self.cancel.set()
+                self.cancel = cancel = threading.Event()
+        if cancel.is_set():
+            return
+        if isinstance(cancel, find_dictation.FindCapture):
+            # Consume every outcome before the ordinary transcript log, dictation and command routes.
+            try:
+                if cancel.session and time.monotonic() < cancel.expires:
+                    self.set_for(cancel, "transcribing", "Understanding")
+                    cancel.submit(self.transcribe(pcm, find=cancel))
+            except Exception:
+                pass  # a decoder, STT or transport error may itself contain the words
+            finally:
+                self.set_for(cancel, "idle", "")
+            return
         try:
             if pcm is not None:
                 self.set("transcribing", "Understanding")
@@ -282,7 +311,7 @@ class Service:
         return True
 
     # -------------------------------------------------------------- HTTP
-    def serve(self):
+    def make_server(self, port):
         svc = self
 
         class H(BaseHTTPRequestHandler):
@@ -301,11 +330,13 @@ class Service:
                 if self.path.startswith("/state"):
                     from couchbox.voice import moments
                     with svc.lock:
-                        return self.send(dict(svc.state, now=time.time(), dark=moments.dark()))
+                        state = dict(svc.state)
+                    return self.send(dict(state, now=time.time(), dark=moments.dark()))
                 if self.path.startswith("/log"):
                     after = int(self.path.partition("after=")[2] or 0)
                     with svc.lock:
-                        return self.send([l for l in svc.logs if l[0] > after])
+                        lines = [l for l in svc.logs if l[0] > after]
+                    return self.send(lines)
                 if self.path.startswith("/seerr/"):
                     if not self.guarded():
                         return
@@ -451,14 +482,18 @@ class Service:
                 if self.path != "/ask":
                     return self.send({"error": "not found"}, 404)
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-                svc.cancel.set()
                 with svc.lock:
+                    svc.cancel.set()
+                    svc.cancel = cancel = threading.Event()
                     seq = svc.state["seq"]
-                threading.Thread(target=svc.handle, args=(None, body.get("text", "")), daemon=True).start()
+                threading.Thread(target=svc.handle, args=(None, body.get("text", ""), cancel), daemon=True).start()
                 self.send({"ok": True, "seq": seq})
 
         from couchbox.voice import agent as agent_mod
-        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+        return ThreadingHTTPServer(("127.0.0.1", port), H)
+
+    def serve(self):
+        self.make_server(PORT).serve_forever()
 
     def run(self):
         from couchbox.voice import capture

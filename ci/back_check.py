@@ -95,7 +95,7 @@ CASES = [
     ("yt-shorts-comments", "couchbox-yt", ["--open", "shorts:"], "right,down,right,right,ok", "moves"),
     ("yt-player-chapters", "couchbox-yt", ["--open", "video:demo0000003"], "up,up", "moves"),
     ("yt-player-description", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok", "moves"),
-    ("yt-player-comments", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok,down,down,down,ok", "moves"),
+    ("yt-player-comments", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok,down,down,down,down,ok", "moves"),
     ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], YT_SETTINGS + ",ok", "moves"),
     (
         "yt-player-caption-style",
