@@ -205,7 +205,7 @@ FocusScope {
                     width: parent.width; wrapMode: Text.WordWrap
                     text: page.useApiKey
                           ? "Create a read-only key in Immich → Account Settings → API Keys and paste it from the phone page."
-                          : "Creates a read-only “" + (I.status.keyName || "Couchbox TV") + "” API key and immediately forgets your password."
+                          : "Creates a read-only “" + (I.status.keyName || "Couchbox TV") + "” key, ends the login session, and forgets your password."
                     color: I.faint; font.family: I.font; font.pixelSize: 19 * I.u; lineHeight: 1.25
                 }
                 Text {

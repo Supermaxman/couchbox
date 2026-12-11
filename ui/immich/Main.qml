@@ -53,6 +53,7 @@ ApplicationWindow {
 
     function load() {
         mode = "app";
+        section = 0;
         detailOpen = false;
         viewerOpen = false;
         openedArgs = false;
@@ -86,18 +87,12 @@ ApplicationWindow {
     Connections {
         target: I
         function onSignInNeeded(why) {
-            const was = win.mode;
-            viewer.stop();
-            viewerOpen = false;
-            detailOpen = false;
-            memoriesPage.resetData();
-            recentPage.resetData();
-            I.memoryCount = 0;
+            if (win.mode !== "app") return;
+            win.clearLibrary();
             I.call("status", {}, s => {
                 I.status = s;
-                win.mode = "signin";
-                signin.problem = was === "app" ? why : "";
-                signin.notice = "";
+                signin.problem = why;
+                signin.busy = false;
                 signin.checkServer();
                 signin.forceActiveFocus();
                 win.updateState();
@@ -130,25 +125,40 @@ ApplicationWindow {
         updateState();
     }
 
-    function signOutNow() {
+    function clearLibrary() {
+        I.waiting = ({});
+        mode = "signin";
         viewer.stop();
         viewerOpen = false;
+        viewer.list = [];
+        viewer.index = 0;
+        viewer.contextTitle = "";
         detailOpen = false;
+        memoryDetail.show(null);
         memoriesPage.resetData();
         recentPage.resetData();
         I.memoryCount = 0;
+        signin.email = "";
+        signin.password = "";
+        signin.apiKey = "";
+        signin.problem = "";
+        signin.notice = "";
+        signin.idx = 0;
+        signin.busy = true;
+        signin.forceActiveFocus();
+        updateState();
+    }
+
+    function signOutNow() {
+        clearLibrary();
         I.call("signout", {}, s => {
             I.status = s;
-            mode = "signin";
-            signin.email = "";
-            signin.password = "";
-            signin.apiKey = "";
-            signin.problem = "";
+            signin.busy = false;
             signin.notice = s.revokedHint || "Signed out.";
-            signin.idx = 0;
             signin.checkServer();
-            signin.forceActiveFocus();
-            updateState();
+        }, e => {
+            signin.busy = false;
+            signin.problem = e;
         });
     }
 

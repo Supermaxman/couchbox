@@ -273,7 +273,7 @@ FocusScope {
                 // 1: Pause / Play
                 Rectangle {
                     readonly property bool cur: view.activeFocus && view.hudVisible && view.hudIdx === 1
-                    width: playR.implicitWidth + 52 * I.u; height: 54 * I.u; radius: height / 2
+                    width: 158 * I.u; height: 54 * I.u; radius: height / 2
                     color: cur ? I.accent : I.accentDark
                     border.color: cur ? "#ffffff" : "transparent"; border.width: 3 * I.u
                     Row {
@@ -301,7 +301,7 @@ FocusScope {
                 // 3: Interval cycle
                 Rectangle {
                     readonly property bool cur: view.activeFocus && view.hudVisible && view.hudIdx === 3
-                    width: intR.implicitWidth + 36 * I.u; height: 54 * I.u; radius: height / 2
+                    width: 112 * I.u; height: 54 * I.u; radius: height / 2
                     color: cur ? I.panel2 : I.panel
                     border.color: cur ? I.focus : I.line; border.width: (cur ? 3 : 1) * I.u
                     Row {
@@ -314,7 +314,7 @@ FocusScope {
                 // 4: Info toggle
                 Rectangle {
                     readonly property bool cur: view.activeFocus && view.hudVisible && view.hudIdx === 4
-                    width: infoR.implicitWidth + 36 * I.u; height: 54 * I.u; radius: height / 2
+                    width: 160 * I.u; height: 54 * I.u; radius: height / 2
                     color: cur ? I.panel2 : I.panel
                     border.color: cur ? I.focus : I.line; border.width: (cur ? 3 : 1) * I.u
                     Row {

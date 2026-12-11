@@ -81,7 +81,5 @@ Item {
         visible: tile.current
     }
 
-    scale: current ? I.lift : 1
     z: current ? 2 : 1
-    Behavior on scale { NumberAnimation { duration: 120 } }
 }

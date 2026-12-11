@@ -229,7 +229,8 @@ def _atomic_write_json(path: str, data: dict, mode: int = 0o600) -> None:
 
 
 class Immich:
-    def __init__(self, url: str = "", demo: bool = False, demo_mode: str = ""):
+    def __init__(self, url: str = "", demo: bool = False, demo_mode: str = "", on_expired=None):
+        self.on_expired = on_expired
         self.demo = demo
         self.demo_mode = demo_mode  # "" | "empty-memories" | "empty-recent" | "offline"
         self._demo_signed_out = False
@@ -283,8 +284,11 @@ class Immich:
             return
         self.auth = raw
 
-    def _save_session(self) -> None:
-        _atomic_write_json(self.session_file, self.auth, mode=0o600)
+    def _save_session(self, auth: dict) -> None:
+        with self.lock:
+            _atomic_write_json(self.session_file, auth, mode=0o600)
+            self.auth = auth
+            self._buckets_cache = None
 
     def _load_prefs(self) -> None:
         try:
@@ -386,30 +390,30 @@ class Immich:
             }
 
     def _logout_session(self, access_token: str) -> None:
-        """Best-effort revocation of the temporary password-login session."""
-        if not access_token or not self.url:
-            return
         try:
-            self.s.post(
+            response = requests.post(
                 f"{self.url}/api/auth/logout",
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=TIMEOUT,
-            ).close()
-        except requests.RequestException:
-            pass
+                allow_redirects=False,
+            )
+        except requests.RequestException as err:
+            raise RuntimeError("Couldn't confirm sign-out of the temporary Immich session. Check your Immich account sessions.") from err
+        if not 200 <= response.status_code < 300 and response.status_code != 401:
+            raise RuntimeError("Couldn't confirm sign-out of the temporary Immich session. Check your Immich account sessions.")
 
     def _verify_api_key(self, api_key: str) -> tuple[dict, dict]:
         """Verify an API key with GET /api/api-keys/me (fail-closed permissions) and /api/users/me."""
         hdr = {"x-api-key": api_key}
         try:
-            rk = self.s.get(f"{self.url}/api/api-keys/me", headers=hdr, timeout=TIMEOUT)
+            rk = self.s.get(f"{self.url}/api/api-keys/me", headers=hdr, timeout=TIMEOUT, allow_redirects=False)
         except requests.RequestException as err:
             raise RuntimeError(f"Can't reach Immich at {self.url}.") from err
         if rk.status_code == 401:
             raise RuntimeError("That API key didn't work.")
         if rk.status_code in (403, 404):
             raise RuntimeError("This Immich server couldn't verify the API key's permissions.")
-        if not rk.ok:
+        if not 200 <= rk.status_code < 300:
             raise RuntimeError(f"Immich said {rk.status_code}.")
         try:
             key_info = rk.json()
@@ -418,7 +422,7 @@ class Immich:
         validate_permissions(key_info.get("permissions"))
 
         try:
-            ru = self.s.get(f"{self.url}/api/users/me", headers=hdr, timeout=TIMEOUT)
+            ru = self.s.get(f"{self.url}/api/users/me", headers=hdr, timeout=TIMEOUT, allow_redirects=False)
         except requests.RequestException as err:
             raise RuntimeError(f"Can't reach Immich at {self.url}.") from err
         if ru.status_code == 401:
@@ -427,7 +431,7 @@ class Immich:
             raise RuntimeError(
                 f"This API key is missing read permissions (user.read). Required read-only permissions: {', '.join(READ_PERMISSIONS)}."
             )
-        if not ru.ok:
+        if not 200 <= ru.status_code < 300:
             raise RuntimeError(f"Immich said {ru.status_code}.")
         try:
             user_info = ru.json()
@@ -448,10 +452,13 @@ class Immich:
         if not email or not password:
             raise RuntimeError("Enter your email and password first.")
         try:
-            r = self.s.post(
+            # Immich also sends a login cookie, which takes precedence over an API key.
+            # Keep the password exchange out of the long-lived read-only HTTP session.
+            r = requests.post(
                 f"{self.url}/api/auth/login",
                 json={"email": email, "password": password},
                 timeout=TIMEOUT,
+                allow_redirects=False,
             )
         except requests.RequestException as err:
             raise RuntimeError(f"Can't reach Immich at {self.url}.") from err
@@ -459,7 +466,7 @@ class Immich:
             raise RuntimeError("That email and password didn't work.")
         if r.status_code == 429:
             raise RuntimeError("Too many tries: Immich wants a minute's rest.")
-        if not r.ok:
+        if not 200 <= r.status_code < 300:
             raise RuntimeError(f"Immich said {r.status_code}.")
         try:
             login_data = r.json()
@@ -472,15 +479,16 @@ class Immich:
         key_name = device_key_name()
         try:
             try:
-                rk = self.s.post(
+                rk = requests.post(
                     f"{self.url}/api/api-keys",
                     headers={"Authorization": f"Bearer {access_token}"},
                     json={"name": key_name, "permissions": list(READ_PERMISSIONS)},
                     timeout=TIMEOUT,
+                    allow_redirects=False,
                 )
             except requests.RequestException as err:
                 raise RuntimeError(f"Can't reach Immich at {self.url}.") from err
-            if not rk.ok:
+            if not 200 <= rk.status_code < 300:
                 raise RuntimeError(
                     "Couldn't create a read-only device key on this Immich server. "
                     "Sign in with a read-only API key instead (permissions: "
@@ -493,16 +501,15 @@ class Immich:
             secret = created.get("secret") or ""
             if not secret:
                 raise RuntimeError("Immich didn't return a secret for the read-only device key.")
-            # Verify both the creation payload AND live GET /api/api-keys/me before persisting anything
             validate_permissions(created.get("permissions"))
-            key_info, user_info = self._verify_api_key(secret)
         finally:
             self._logout_session(access_token)
 
+        key_info, user_info = self._verify_api_key(secret)
         display_user = (
             user_info.get("name") or login_data.get("name") or user_info.get("email") or login_data.get("userEmail") or email
         ).strip()
-        self.auth = {
+        auth = {
             "url": self.url,
             "kind": "api_key",
             "key": secret,
@@ -513,8 +520,7 @@ class Immich:
             "permissions": list(READ_PERMISSIONS),
             "t": time.time(),
         }
-        self._buckets_cache = None
-        self._save_session()
+        self._save_session(auth)
         return self.status()
 
     def login_api_key(self, api_key: str) -> dict:
@@ -530,7 +536,7 @@ class Immich:
             raise RuntimeError("Enter a read-only API key first.")
         key_info, user_info = self._verify_api_key(key)
         display_user = (user_info.get("name") or user_info.get("email") or "Immich").strip()
-        self.auth = {
+        auth = {
             "url": self.url,
             "kind": "api_key",
             "key": key,
@@ -541,22 +547,26 @@ class Immich:
             "permissions": list(READ_PERMISSIONS),
             "t": time.time(),
         }
-        self._buckets_cache = None
-        self._save_session()
+        self._save_session(auth)
         return self.status()
 
-    def sign_out(self) -> dict:
+    def sign_out(self, expected_auth: dict | None = None) -> dict:
         """Forget local credentials immediately and return status + server-side revocation hint."""
-        key_name = self.auth.get("keyName") or device_key_name()
-        self.auth = {}
-        self._buckets_cache = None
-        if self.demo:
-            self._demo_signed_out = True
-        else:
-            try:
-                os.remove(self.session_file)
-            except OSError:
-                pass
+        with self.lock:
+            if expected_auth is not None and expected_auth is not self.auth:
+                return self.status()
+            key_name = self.auth.get("keyName") or device_key_name()
+            self.auth = {}
+            self._buckets_cache = None
+            if self.relay:
+                self.relay.secret = secrets.token_urlsafe(16)
+            if self.demo:
+                self._demo_signed_out = True
+            else:
+                try:
+                    os.remove(self.session_file)
+                except FileNotFoundError:
+                    pass
         st = self.status()
         st["revokedHint"] = (
             f"Signed out. To remove this device's read-only key from your server too, "
@@ -565,14 +575,16 @@ class Immich:
         return st
 
     # ------------------------------------------------------------------ authenticated HTTP
-    def request(self, method: str, path: str, stream: bool = False, **kw):
+    def request(self, method: str, path: str, stream: bool = False, auth: dict | None = None, **kw):
         """Authenticated read-only request to Immich. 401/403 wipes local session and raises SignInNeeded."""
         if method != "GET":
             raise RuntimeError("Immich TV viewer is read-only.")
         if not self.url:
             raise SignInNeeded("Set the Immich server in Settings → Apps.")
-        key = self.auth.get("key")
-        if self.auth.get("kind") != "api_key" or not key:
+        if auth is None:
+            auth = self.auth
+        key = auth.get("key")
+        if auth is not self.auth or auth.get("kind") != "api_key" or not key:
             raise SignInNeeded("Sign in to Immich.")
         headers = dict(kw.pop("headers", None) or {})
         headers["x-api-key"] = key
@@ -582,20 +594,31 @@ class Immich:
                 f"{self.url}{path}",
                 headers=headers,
                 stream=stream,
+                allow_redirects=False,
                 timeout=kw.pop("timeout", TIMEOUT),
                 **kw,
             )
         except requests.RequestException as err:
             raise RuntimeError("Can't reach Immich right now.") from err
+        if auth is not self.auth:
+            r.close()
+            raise SignInNeeded("This Immich session has ended.")
+        if r.is_redirect:
+            r.close()
+            raise RuntimeError("Set the final Immich server address in Settings.")
         if r.status_code == 401:
             r.close()
-            self.sign_out()
-            raise SignInNeeded("Your Immich sign-in expired or was revoked. Sign in again.")
-        if r.status_code == 403:
+            self.sign_out(expected_auth=auth)
+            message = "Your Immich sign-in expired or was revoked. Sign in again."
+        elif r.status_code == 403:
             r.close()
-            self.sign_out()
-            raise SignInNeeded("This Immich key doesn't have permission to view photos and memories. Sign in again.")
-        return r
+            self.sign_out(expected_auth=auth)
+            message = "This Immich key doesn't have permission to view photos and memories. Sign in again."
+        else:
+            return r
+        if self.on_expired and not self.signed_in:
+            self.on_expired(message)
+        raise SignInNeeded(message)
 
     def get_json(self, path: str, **params):
         r = self.request("GET", path, params=params or None)
@@ -774,13 +797,17 @@ class Immich:
             return [{"timeBucket": "2026-12-01", "count": 12, "label": "December 2026"}]
         if self._buckets_cache is not None and not refresh:
             return self._buckets_cache
+        auth = self.auth
         raw = self.get_json("/api/timeline/buckets", visibility="timeline", isTrashed="false", order="desc")
         out = []
         for b in raw if isinstance(raw, list) else []:
             tb = b.get("timeBucket")
             if tb:
                 out.append({"timeBucket": str(tb), "count": int(b.get("count") or 0), "label": format_bucket_label(str(tb))})
-        self._buckets_cache = out
+        with self.lock:
+            if self.auth is not auth:
+                raise SignInNeeded("This Immich session has ended.")
+            self._buckets_cache = out
         return out
 
     def recent(self, bucket_index: int = 0, min_items: int = 48, refresh: bool = False) -> dict:
@@ -820,7 +847,7 @@ class Immich:
         with self.lock:
             if self.relay is None:
                 self.relay = Relay(self)
-        return f"{self.relay.base}/{rest}"
+            return f"{self.relay.base}/{rest}"
 
     # ------------------------------------------------------------------ demo data
     def _demo_asset(
@@ -991,6 +1018,7 @@ class Relay:
                     pass
 
             def do_GET(self):
+                auth = relay.c.auth
                 prefix = f"/{relay.secret}/"
                 path_only = self.path.split("?", 1)[0]
                 if not path_only.startswith(prefix):
@@ -1009,7 +1037,7 @@ class Relay:
                     if relay.c.demo:
                         relay.serve_demo(self, kind, asset_id)
                     else:
-                        relay.proxy(self, kind, asset_id)
+                        relay.proxy(self, kind, asset_id, auth)
                 except SignInNeeded:
                     self._fail(401)
                 except (BrokenPipeError, ConnectionResetError):
@@ -1018,10 +1046,13 @@ class Relay:
                     self._fail(502)
 
         self.server = _Server(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}/{self.secret}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def proxy(self, h, kind: str, asset_id: str) -> None:
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}/{self.secret}"
+
+    def proxy(self, h, kind: str, asset_id: str, auth: dict) -> None:
         if kind == "thumb":
             upstream = f"/api/assets/{asset_id}/thumbnail?size=thumbnail"
         elif kind == "preview":
@@ -1030,12 +1061,21 @@ class Relay:
             upstream = f"/api/assets/{asset_id}/video/playback"
         rng = h.headers.get("Range")
         hdrs = {"Range": rng} if rng and kind == "video" else None
-        r = self.c.request("GET", upstream, stream=True, headers=hdrs)
+        r = self.c.request("GET", upstream, stream=True, headers=hdrs, auth=auth)
         if kind == "preview" and r.status_code == 404:
             r.close()
-            r = self.c.request("GET", f"/api/assets/{asset_id}/thumbnail?size=thumbnail", stream=True)
+            r = self.c.request("GET", f"/api/assets/{asset_id}/thumbnail?size=thumbnail", stream=True, auth=auth)
         with r:
-            _send(h, r.status_code, r.headers, r.iter_content(64 * 1024))
+
+            def chunks():
+                for chunk in r.iter_content(64 * 1024):
+                    if self.c.auth is not auth:
+                        h.close_connection = True
+                        return
+                    yield chunk
+
+            r.headers["Cache-Control"] = "no-store"
+            _send(h, r.status_code, r.headers, chunks())
 
     def serve_demo(self, h, kind: str, asset_id: str) -> None:
         body = demo_scene_svg(asset_id, full=(kind == "preview"))
@@ -1048,6 +1088,7 @@ class Relay:
 
     def close(self) -> None:
         self.server.shutdown()
+        self.server.server_close()
 
 
 # ------------------------------------------------------------------ deterministic fictional demo SVG art

@@ -38,7 +38,6 @@ QtObject {
     readonly property real radius: 14 * u
     readonly property real gap: 24 * u
     readonly property real ring: 4 * u
-    readonly property real lift: 1.05
 
     readonly property real tTitle: 46 * u
     readonly property real tHead: 30 * u
@@ -70,6 +69,7 @@ QtObject {
     }
     property Connections replies: Connections {
         target: backend
+        function onExpired(why) { app.signInNeeded(why); }
         function onReply(id, json) {
             const cb = app.waiting[id];
             delete app.waiting[id];
@@ -79,7 +79,7 @@ QtObject {
             try {
                 if (r && r.error) {
                     if (r.signin) app.signInNeeded(r.error);
-                    if (cb[1]) cb[1](r.error);
+                    else if (cb[1]) cb[1](r.error);
                 } else if (cb[0]) cb[0](r);
             } catch (e) {}
         }

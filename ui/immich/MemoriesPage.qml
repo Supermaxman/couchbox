@@ -253,7 +253,7 @@ FocusScope {
                 }
             }
 
-            // Horizontal Memories cards row (padded so 1.05x focus lift never clips)
+            // The padding leaves room for the focus outline.
             Item {
                 visible: page.hasMemories
                 width: parent.width

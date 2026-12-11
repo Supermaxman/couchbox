@@ -9,6 +9,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -26,8 +27,12 @@ class FakeImmich:
     def __init__(self):
         self.sessions: set[str] = set()
         self.logged_out: list[str] = []
+        self.pause_preview = False
+        self.preview_requested = threading.Event()
+        self.resume_preview = threading.Event()
         self.api_keys: dict[str, dict] = {}
         self.allow_key_create = True
+        self.allow_logout = True
         self.created_key_perms_override: list[str] | None = None
         self.password_login = True
         self.memories_today: list[dict] = []
@@ -88,9 +93,12 @@ class FakeImmich:
                                     "name": "Alex",
                                 }
                             ).encode(),
+                            headers=[("Set-Cookie", f"immich_access_token={tok}; Path=/; HttpOnly")],
                         )
                     return self._send(401, b'{"message":"Incorrect email or password"}')
                 if self.path == "/api/auth/logout":
+                    if not fake.allow_logout:
+                        return self._send(503)
                     tok = self._bearer()
                     if tok in fake.sessions:
                         fake.sessions.remove(tok)
@@ -125,6 +133,10 @@ class FakeImmich:
                 if u.path == "/api/server/features":
                     return self._send(200, json.dumps({"passwordLogin": fake.password_login, "oauth": not fake.password_login}).encode())
                 if u.path == "/api/api-keys/me":
+                    # Immich authenticates a session cookie ahead of x-api-key. This
+                    # endpoint needs the key itself, even immediately after password login.
+                    if self.headers.get("Cookie") or self._bearer():
+                        return self._send(400, b'{"message":"Not authenticated with an API key"}')
                     k = self._key()
                     if k in fake.api_keys:
                         return self._send(200, json.dumps(fake.api_keys[k]).encode())
@@ -134,6 +146,13 @@ class FakeImmich:
                     if st != "ok":
                         return self._send(401 if st == "unauth" else 403)
                     return self._send(200, b'{"id":"u-1","email":"alex@example.com","name":"Alex"}')
+                if u.path.startswith("/api/assets/"):
+                    if not self._key() or self._bearer() or self.headers.get("Cookie") or fake.sessions:
+                        return self._send(401)
+                    if fake.pause_preview and qs.get("size") == ["preview"]:
+                        fake.preview_requested.set()
+                        if not fake.resume_preview.wait(8):
+                            return self._send(504)
                 if u.path == "/api/memories":
                     st = self._check_read_auth(["memory.read"])
                     if st != "ok":
@@ -249,6 +268,16 @@ def test_login_fails_closed_when_api_key_creation_disallowed(server, tmp_path):
     assert not (tmp_path / ".local/share/couchbox-immich/session.json").exists()
 
 
+def test_login_requires_confirmation_that_the_temporary_session_ended(server, tmp_path):
+    server.allow_logout = False
+    im = immich.Immich(server.url)
+    with pytest.raises(RuntimeError, match="confirm sign-out"):
+        im.login("alex@example.com", "pw")
+    assert not im.signed_in
+    assert not im.s.cookies
+    assert not (tmp_path / ".local/share/couchbox-immich/session.json").exists()
+
+
 def test_login_fails_closed_if_server_grants_overprivileged_key(server, tmp_path):
     server.created_key_perms_override = ["all"]
     im = immich.Immich(server.url)
@@ -314,6 +343,33 @@ def test_sign_out_and_401_wipe_session_and_show_revocation_hint(server, tmp_path
     assert not im.signed_in and not p.exists()
 
 
+def test_signout_cancels_pending_preview_and_retires_its_url(server):
+    im = immich.Immich(server.url)
+    im.login("alex@example.com", "pw")
+    preview = im.relay_url(f"preview/{ASSET_1}")
+    server.pause_preview = True
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(urllib.request.urlopen, preview, timeout=10)
+            try:
+                assert server.preview_requested.wait(3)
+                im.sign_out()
+                im.login("alex@example.com", "pw")
+            finally:
+                server.resume_preview.set()
+            with pytest.raises(urllib.error.HTTPError) as expired:
+                pending.result(timeout=5)
+            assert expired.value.code == 401
+        with pytest.raises(urllib.error.HTTPError) as retired:
+            urllib.request.urlopen(preview)
+        assert retired.value.code == 404
+        with urllib.request.urlopen(im.relay_url(f"preview/{ASSET_1}")) as current:
+            assert current.headers["Cache-Control"] == "no-store"
+            assert current.read() == f"IMG:{ASSET_1}:preview".encode()
+    finally:
+        im.relay.close()
+
+
 def test_recent_enforces_timeline_visibility_and_normalizes_columnar_data(server):
     im = immich.Immich(server.url)
     im.login("alex@example.com", "pw")
@@ -355,6 +411,7 @@ def test_memories_today_recent_fallback_and_visibility_filtering(server):
                     "isTrashed": False,
                 },
                 {"id": ASSET_LOCKED, "type": "IMAGE", "visibility": "locked", "isTrashed": False},
+                {"id": "77777777-7777-4777-8777-777777777777", "type": "IMAGE", "visibility": "hidden", "isTrashed": False},
                 {"id": ASSET_TRASHED, "type": "IMAGE", "visibility": "timeline", "isTrashed": True},
             ],
         }
@@ -466,10 +523,13 @@ def test_qml_back_restores_exact_card_and_scroll_position():
 
     class DemoBackend(QObject):
         reply = Signal(int, str)
+        expired = Signal(str)
 
         def __init__(self):
             super().__init__()
             self.im = immich.Immich("", demo=True)
+            self.delay_library = False
+            self.delayed_replies = []
 
         @Slot(int, str, str)
         def call(self, rid, op, args):
@@ -483,7 +543,11 @@ def test_qml_back_restores_exact_card_and_scroll_position():
                 "recent": lambda: self.im.recent(a.get("bucketIndex", 0), a.get("minItems", 48), a.get("refresh", False)),
                 "signout": self.im.sign_out,
             }
-            self.reply.emit(rid, json.dumps(ops[op]()))
+            payload = json.dumps(ops[op]())
+            if self.delay_library and op in ("memories", "recent"):
+                self.delayed_replies.append((rid, payload))
+            else:
+                self.reply.emit(rid, payload)
 
     class DummyControl(QObject):
         command = Signal(str)
@@ -593,6 +657,24 @@ def test_qml_back_restores_exact_card_and_scroll_position():
     assert win.property("viewerOpen") is False and win.property("section") == 1
     assert recent_page.property("ci") == 13
     assert recent_flick.property("contentY") == pytest.approx(scroll_before, abs=1.0)
+
+    # A slow previous-account response must not recreate either the gallery or
+    # the hidden preloaded photo after the sign-in screen has appeared.
+    press(Qt.Key_Return)
+    assert viewer.property("item").toVariant()
+    be.delay_library = True
+    win.loadMemoriesAndPreview()
+    assert len(be.delayed_replies) == 2
+    win.signOutNow()
+    for rid, payload in be.delayed_replies:
+        be.reply.emit(rid, payload)
+    pump(100)
+    assert win.property("mode") == "signin" and not win.property("viewerOpen")
+    assert not viewer.property("list").toVariant()
+    assert not win.findChild(QObject, "memoryDetail").property("items").toVariant()
+    assert not mem_page.property("memories").toVariant()
+    assert not mem_page.property("recentItems").toVariant()
+    assert not recent_page.property("items").toVariant()
 
     win.close()
     if be.im.relay:

@@ -50,11 +50,12 @@ class Backend(QObject):
     """QML's bridge to immich.py: call(id, op, args) answers asynchronously via reply(id, json)."""
 
     reply = Signal(int, str)
+    expired = Signal(str)
 
     def __init__(self, demo: bool, demo_mode: str = ""):
         super().__init__()
         self.demo = demo
-        self.im = immich.Immich(settings.get("media.immich.url"), demo=demo, demo_mode=demo_mode)
+        self.im = immich.Immich(settings.get("media.immich.url"), demo=demo, demo_mode=demo_mode, on_expired=self.expired.emit)
         self.pool = ThreadPoolExecutor(max_workers=4)
 
     def run(self, op: str, a: dict):
