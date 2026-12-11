@@ -35,4 +35,5 @@ CommentList 1.0 CommentList.qml
 MenuRows 1.0 MenuRows.qml
 NetworkPanel 1.0 NetworkPanel.qml
 CaptionOverlay 1.0 CaptionOverlay.qml
+CaptionSizePicker 1.0 CaptionSizePicker.qml
 LoadingFeed 1.0 LoadingFeed.qml

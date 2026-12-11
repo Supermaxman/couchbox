@@ -26,7 +26,8 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from couchbox import paths  # noqa: E402
 
@@ -804,6 +805,7 @@ class Control(QObject):
     screen: the last page asked for) and use the app's own sign-in (call)."""
 
     command = Signal(str)
+    queueRequest = Signal(object, object, float)
 
     def __init__(self, backend):
         super().__init__()
@@ -811,6 +813,47 @@ class Control(QObject):
         self.state = {"page": "starting"}
         self.focus = {}
         self.server = None
+        self.window = None
+        self.resetQueueSession()
+        self.queueRequest.connect(self.processQueue)
+
+    @Slot()
+    def resetQueueSession(self):
+        self.queue_session = uuid.uuid4().hex
+        self.added = {}
+
+    @Slot(object, object, float)
+    def processQueue(self, req, reply, deadline):
+        """On the UI thread, in order with the TV remote's card-menu actions."""
+        if not reply.set_running_or_notify_cancel():
+            return
+        try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            reply.set_result(self.apply_queue(req))
+        except Exception as err:
+            reply.set_exception(err)
+
+    def apply_queue(self, req):
+        if not self.window or self.window.property("queueViewerId") != self.backend.yt.profile.get("id", ""):
+            return {"ok": False, "result": "Choose a viewer on the TV, then play a video."}
+        if req["op"] == "queueAppend":
+            if req.get("session") != self.queue_session:
+                return {"ok": False, "result": "The viewing session changed. Check the TV before adding again."}
+            key = req["requestId"]
+            item = (req["id"], req["start"])
+            if key in self.added and self.added[key] != item:
+                return {"ok": False, "result": "This request was already used for another video."}
+            if key in self.added:
+                return {"ok": True, "result": "Added to the YouTube queue."}
+        problem = self.window.property("phoneQueueProblem")
+        if problem:
+            return {"ok": False, "result": problem}
+        if req["op"] == "queueSession":
+            return {"ok": True, "session": self.queue_session}
+        self.window.appendPhoneVideo(*item)
+        self.added[key] = item
+        return {"ok": True, "result": "Added to the YouTube queue."}
 
     def start(self):
         from couchbox import appctl
@@ -846,6 +889,14 @@ class Control(QObject):
             return dict(self.state, site="YouTube")
         if op == "focus":
             return dict(self.focus, page=self.state.get("page", ""), timing=yttiming.recent(40))
+        if op in ("queueSession", "queueAppend"):
+            reply = Future()
+            self.queueRequest.emit(req, reply, time.monotonic() + 2)
+            try:
+                return reply.result(timeout=2)
+            except TimeoutError:
+                reply.cancel()
+                return {"ok": False, "unavailable": True, "result": "The TV didn't confirm. Try Add to queue again."}
         if op == "timing":
             return {"timing": yttiming.recent()}
         if op == "memory":  # where the memory goes (the box check's perf mode)
@@ -1216,6 +1267,7 @@ def main():
         sys.exit("Main.qml didn't load")
     started("qml")
     shooter.window = Shooter.window = engine.rootObjects()[0]  # (the class's too: the memory report's census)
+    control.window = shooter.window
     from couchbox import frameclock
 
     frameclock.attach(shooter.window)  # animations in step with the screen's frames (the basic render loop)
