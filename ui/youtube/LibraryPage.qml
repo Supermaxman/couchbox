@@ -8,13 +8,20 @@ FocusScope {
     property string problem: ""
     readonly property string label: "Library"
     function focusDetail() { return {loaded: loaded, rows: feed.count, row: feed.index, problem: problem}; }
+    property int requestedRevision: -1
+    readonly property int visibleRevision: visible && Y.signedIn ? Y.historyRevision : -1
+    onVisibleRevisionChanged: if (requestedRevision >= 0 && visibleRevision >= 0 && requestedRevision !== visibleRevision) load()
     function load() {
+        const revision = Y.historyRevision;
+        requestedRevision = revision;
+        const viewer = Y.profile;
         problem = "";
         Y.call("library", {}, r => {
+            if (viewer !== Y.profile || revision !== requestedRevision) return;
             loaded = true;
             feed.setPage(r, [{at: 0, row: {kind: "tiles", tiles: r.tiles || []}}]);
             if (page.activeFocus) feed.forceActiveFocus();
-        }, e => { loaded = true; problem = e; });
+        }, e => { if (viewer === Y.profile && revision === requestedRevision) { loaded = true; problem = e; } });
     }
     onActiveFocusChanged: if (activeFocus && !feed.activeFocus) feed.forceActiveFocus()
     Feed {

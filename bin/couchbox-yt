@@ -110,6 +110,7 @@ class Backend(QObject):
         self.yt = youtube.Demo(profile if profile is not None else "demo1:") if demo else youtube.YouTube(client=youtube.TV_CLIENT)
         self.yt.on_event = lambda name, data: self.event.emit(name, json.dumps(data))
         self.pool = ThreadPoolExecutor(max_workers=6)
+        self.reports = ThreadPoolExecutor(max_workers=1)  # keep play, progress and stop in playback order
         if demo:  # a made-up TV's settings, fresh each time
             import tempfile
 
@@ -332,7 +333,7 @@ class Backend(QObject):
                 if name in self.LIVE_CLIENTS:  # asked as a guest (the TV's sign-in is the TV clients' only:
                     resp = self.yt._post("player", body, as_client=c)  # 400 with it), with the TV's visitor id
                 else:
-                    resp = self.yt.call("player", body, cache=False, as_client=c)
+                    resp = self.yt.call("player", body, cache=False, as_client=c, keep_tracking=True)
             except youtube.YouTubeError as err:
                 print(f"yt {vid}: {name}: {err.args[0] if err.args else err}", flush=True)
                 continue
@@ -651,7 +652,7 @@ class Backend(QObject):
             "commentsProbe": lambda: y.comments_probe(a["id"]),  # measuring: a comment with replies, its shape
             "shortProbe": lambda: y.short_probe(a["id"]),  # measuring: a Short's subscription state, its shape
             "share": lambda: self.share(a["id"]),
-            "report": lambda: y.report(a["id"], a["cpn"], a["event"], float(a.get("position", 0)), float(a.get("duration", 0))),
+            "report": lambda: y.report(a["id"], a["cpn"], a["event"], float(a.get("position", 0)), float(a.get("duration", 0)), a.get("profile")),
             "about": self.about,
             "home": lambda: self.home(a.get("token") or ""),
             "homeCached": self.home_cached,
@@ -733,7 +734,7 @@ class Backend(QObject):
                 watch.play["stream"] = yttiming.ms(watch.play["t0"])
             answer(out)
 
-        self.pool.submit(work)
+        (self.reports if op == "report" else self.pool).submit(work)
 
 
 def start_cast():

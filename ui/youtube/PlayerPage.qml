@@ -126,6 +126,7 @@ FocusScope {
     property string panel: ""                  // "" | channel | notify | save | description | comments | settings | quality | speed | captions | captions_translate | caption_style | cs_* | audio
     property var panelMemory: ({})             // remembers focus index per parent panel for smooth Back navigation
     property var saveOptions: []
+    property string watchProfile: ""
     property string cpn: ""
     property bool reported: false
     property real lastReport: 0
@@ -163,6 +164,7 @@ FocusScope {
         quickAccum = 0; quickPillTimer.stop();
         repeatVideo = false; savedHere = false;
         if (video.setLoop) video.setLoop(false);
+        watchProfile = Y.profile ? Y.profile.id : "";
         cpn = "";
         const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         for (let i = 0; i < 16; i++) cpn += abc[Math.floor(Math.random() * 64)];
@@ -220,7 +222,7 @@ FocusScope {
     StackView.onActivated: { if (resumeOnReturn) { resumeOnReturn = false; video.setPaused(false); } showControls(); }
     Component.onCompleted: { video.setRateHold(true); start(videoId, startAt); }
     function noteSeen() {
-        if (videoId && s && !s.live && duration > 0 && pos > 0) Y.noteSeen(videoId, video.ended ? 1 : pos / duration);
+        if (watchProfile === (Y.profile ? Y.profile.id : "") && videoId && s && !s.live && duration > 0 && pos > 0) Y.noteSeen(videoId, video.ended ? 1 : pos / duration);
     }
     Component.onDestruction: {
         video.setRateHold(false);
@@ -300,14 +302,15 @@ FocusScope {
 
     // ------------------------------------------------------------------ history (signed in)
     function report(event) {
-        if (!Y.signedIn || !s || s.live) return;
-        Y.call("report", {id: videoId, cpn: cpn, event: event, position: video.position, duration: player.duration}, () => {}, () => {});
+        if (!watchProfile || !s || s.live) return;
+        Y.reportWatch({id: videoId, profile: watchProfile, cpn: cpn, event: event,
+                       position: video.ended ? player.duration : video.position, duration: player.duration});
     }
     Connections {
         target: video
         function onPositionChanged() {
             if (!player.s) return;
-            if (!player.reported && video.position > Math.max(1, player.startAt)) { player.reported = true; player.lastReport = video.position; player.report("start"); }
+            if (!player.reported && !video.paused && video.position > Math.max(1, player.startAt)) { player.reported = true; player.lastReport = video.position; player.report("start"); }
             else if (player.reported && !video.paused && Math.abs(video.position - player.lastReport) >= 10) { player.lastReport = video.position; player.report("progress"); }
         }
         function onPausedChanged() { if (player.reported) player.report(video.paused ? "pause" : "progress"); }
