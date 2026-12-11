@@ -3,10 +3,11 @@
 asks here for matches; both open what's picked in its own app.
 
 Sources, each only while its app is on the home row (as couchboxd last wrote it, home.json):
-  jellyfin        what's part-watched (Jellyfin's Resume list) and its library search, with the
-                  TV's own Jellyfin sign-in: read from Jellyfin Desktop (or the Jellyfin web app)
-                  over DevTools whenever it runs, and kept (~/.local/share/couchbox-ontv, mode 600)
-                  for when it doesn't
+  jellyfin        what's part-watched (Jellyfin's Resume list) and the next unwatched episode of
+                  shows in progress (Shows/NextUp), plus library search, with the TV's own Jellyfin
+                  sign-in: read from Jellyfin Desktop (or the Jellyfin web app) over DevTools
+                  whenever it runs, and kept (~/.local/share/couchbox-ontv, mode 600) for when it
+                  doesn't
   dropout, 2ndtry their Continue Watching (VHX, vhx.py) and search
   nebula          its Continue Watching and search (nebula.py)
   twitch          followed channels live now that were watched on this TV in the last two weeks
@@ -229,11 +230,11 @@ def jellyfin_art(it: dict[str, Any], server: str, width: int = 560) -> tuple[str
     return "", False
 
 
-def jellyfin_item(it: dict[str, Any], server: str) -> dict[str, Any]:
+def jellyfin_item(it: dict[str, Any], server: str, *, next_up: bool = False) -> dict[str, Any]:
     ud = it.get("UserData") or {}
     run = (it.get("RunTimeTicks") or 0) / 1e7
-    pos = (ud.get("PlaybackPositionTicks") or 0) / 1e7
-    progress = (ud.get("PlayedPercentage") or 0) / 100 or (pos / run if run else 0.0)
+    pos = 0.0 if next_up else (ud.get("PlaybackPositionTicks") or 0) / 1e7
+    progress = 0.0 if next_up else ((ud.get("PlayedPercentage") or 0) / 100 or (pos / run if run else 0.0))
     t = it.get("Type")
     if t == "Episode":
         title = it.get("SeriesName") or it.get("Name") or ""
@@ -242,11 +243,14 @@ def jellyfin_item(it: dict[str, Any], server: str) -> dict[str, Any]:
             if it.get("ParentIndexNumber") is not None and it.get("IndexNumber")
             else ""
         )
-        sub = " · ".join(x for x in (num, it.get("Name") if it.get("SeriesName") else "") if x)
+        ep_name = it.get("Name") if it.get("SeriesName") else ""
+        sub = " · ".join(x for x in ("Next up" if next_up else "", num, ep_name) if x)
     elif t == "Series":
         title, sub = it.get("Name") or "", "Show"
     else:
         title, sub = it.get("Name") or "", str(it.get("ProductionYear") or "")
+        if next_up:
+            sub = " · ".join(x for x in ("Next up", sub) if x)
     art, fit = jellyfin_art(it, server)
     return item(
         "jellyfin",
@@ -548,7 +552,37 @@ class Jellyfin:
             r = self.get("/UserItems/Resume", dict(q, userId=self.user))
         except requests.HTTPError:  # before 10.9
             r = self.get(f"/Users/{self.user}/Items/Resume", q)
-        return [jellyfin_item(i, self.server) for i in r.get("Items", [])]
+        raw_resume = [i for i in (r.get("Items") or []) if isinstance(i, dict)] if isinstance(r, dict) else []
+        items = [jellyfin_item(i, self.server) for i in raw_resume]
+        seen_ids = {i.get("Id") for i in raw_resume if i.get("Id")}
+        seen_series = {i.get("SeriesId") for i in raw_resume if i.get("SeriesId")}
+
+        try:
+            nu = self.get(
+                "/Shows/NextUp",
+                {
+                    "userId": self.user,
+                    "limit": limit,
+                    "fields": self.FIELDS,
+                    "enableResumable": "false",
+                    "enableImageTypes": "Primary,Backdrop,Thumb",
+                    "imageTypeLimit": 1,
+                },
+            )
+            raw_next = [i for i in (nu.get("Items") or []) if isinstance(i, dict)] if isinstance(nu, dict) else []
+        except (requests.RequestException, ValueError, TypeError):
+            raw_next = []
+
+        for i in raw_next:
+            iid = i.get("Id")
+            sid = i.get("SeriesId")
+            if not iid or iid in seen_ids or (sid and sid in seen_series):
+                continue
+            seen_ids.add(iid)
+            if sid:
+                seen_series.add(sid)
+            items.append(jellyfin_item(i, self.server, next_up=True))
+        return items[:limit]
 
     def search(self, query: str, limit: int = PER_SOURCE) -> list[dict[str, Any]]:
         r = self.get(
@@ -815,6 +849,16 @@ def demo_continue(now: float | None = None) -> list[dict[str, Any]]:
             progress=0.7,
             left="12 min left",
             when=now - 5000,
+        ),
+        item(
+            "jellyfin",
+            "a3",
+            "Northwind Station",
+            "jellyfin:0f3a9c2e8b7d4e12",
+            subtitle="Next up · S1 · E3 · Signal Loss",
+            progress=0.0,
+            left="",
+            when=now - 6000,
         ),
         item(
             "twitch",
