@@ -372,6 +372,37 @@ class Service:
             if slow_timer is not None:
                 slow_timer.cancel()
 
+    @staticmethod
+    def _format_duration(seconds):
+        secs = int(seconds)
+        if secs % 60 == 0:
+            mins = secs // 60
+            return f"{mins} minute" if mins == 1 else f"{mins} minutes"
+        if secs > 60:
+            mins, rem = divmod(secs, 60)
+            m_lbl = f"{mins} minute" if mins == 1 else f"{mins} minutes"
+            s_lbl = f"{rem} second" if rem == 1 else f"{rem} seconds"
+            return f"{m_lbl} {s_lbl}"
+        return f"{secs} second" if secs == 1 else f"{secs} seconds"
+
+    @classmethod
+    def _media_reply(cls, action, seconds, raw):
+        """Concise, truthful confirmation for local media commands (never reports stale pre-seek/pre-pause state)."""
+        low = (raw or "").strip().lower()
+        if not low or low.startswith(("nothing ", "error", "unknown ")):
+            return raw or "Nothing is playing."
+        if action == "pause":
+            return "Paused."
+        if action == "play":
+            return "Resumed."
+        if action == "restart":
+            return "Restarted."
+        if action == "forward":
+            return f"Skipped ahead {cls._format_duration(seconds or 30)}."
+        if action == "back":
+            return f"Rewound {cls._format_duration(seconds or 10)}."
+        return raw
+
     def execute_command(self, text, cmd, *, strict=False):
         """Run one parsed local command. With strict=True, returns None if unresolved."""
         from couchbox.voice import tools
@@ -412,12 +443,12 @@ class Service:
             if commands.normalize(text).startswith("stop") and data.active_id():
                 from couchbox.voice import moments
                 return moments.stop()       # "stop" while a Moment plays: the sound and picture back too
-            return tools.media("pause")
+            return self._media_reply("pause", None, tools.media("pause"))
         if action == "play":
-            return tools.media("play")
+            return self._media_reply("play", None, tools.media("play"))
         if action == "media":
             op, secs = arg
-            return tools.media(op, secs or None)
+            return self._media_reply(op, secs, tools.media(op, secs or None))
         if action == "key":
             return tools.press([arg])
         if action == "tv":

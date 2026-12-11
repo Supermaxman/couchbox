@@ -220,19 +220,20 @@ def test_assistant_warm_fastpath_uses_zero_llm_calls_and_reports_timings(stubs):
         svc = voice.Service()
 
         cases = [
-            ("pause", ("media", "pause", None)),
-            ("resume", ("media", "play", None)),
-            ("skip ahead 30 seconds", ("media", "forward", 30)),
-            ("rewind 2 minutes", ("media", "back", 120)),
-            ("start over", ("media", "restart", None)),
-            ("volume up 3", ("tv", "volume_up", 3)),
-            ("turn it down 4", ("tv", "volume_down", 4)),
-            ("mute", ("tv", "mute", 1)),
+            ("pause", ("media", "pause", None), "Paused."),
+            ("resume", ("media", "play", None), "Resumed."),
+            ("skip ahead 30 seconds", ("media", "forward", 30), "Skipped ahead 30 seconds."),
+            ("rewind 2 minutes", ("media", "back", 120), "Rewound 2 minutes."),
+            ("start over", ("media", "restart", None), "Restarted."),
+            ("volume up 3", ("tv", "volume_up", 3), "TV volume up x3."),
+            ("turn it down 4", ("tv", "volume_down", 4), "TV volume down x4."),
+            ("mute", ("tv", "mute", 1), "TV mute."),
         ]
-        for spoken, expected in cases:
+        for spoken, expected, want_reply in cases:
             svc.handle(None, spoken)
             assert svc.state["phase"] == "done"
             assert svc.state["source"] == "local"
+            assert svc.state["reply"] == want_reply
             assert svc.state["dispatch_ms"] < 50.0
             assert svc.state["response_ms"] >= svc.state["dispatch_ms"]
             assert stubs[-1] == expected
@@ -240,6 +241,17 @@ def test_assistant_warm_fastpath_uses_zero_llm_calls_and_reports_timings(stubs):
         assert len(llm.requests) == 0, "exact playback controls must make 0 LLM calls"
     finally:
         llm.close()
+
+
+def test_local_media_reply_reports_nothing_playing_truthfully(stubs, monkeypatch):
+    voice = load_voice()
+    configure("assistant", llm_url="http://127.0.0.1:1/v1")
+    monkeypatch.setattr(tools, "media", lambda action, seconds=None: "Nothing is playing.")
+    svc = voice.Service()
+    svc.handle(None, "pause")
+    assert svc.state["phase"] == "done"
+    assert svc.state["source"] == "local"
+    assert svc.state["reply"] == "Nothing is playing."
 
 
 def test_stop_stops_active_moment_locally_in_assistant_mode(stubs, monkeypatch):
