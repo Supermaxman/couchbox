@@ -280,7 +280,7 @@ BACKUP_PAGE = r"""<!doctype html>
   }
   header {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; flex-wrap: nowrap; min-width: 0;
+    gap: 12px; flex-wrap: wrap; min-width: 0;
   }
   h1 {
     margin: 0; font-size: clamp(22px, 4vw, 30px); font-weight: 750;
@@ -288,6 +288,7 @@ BACKUP_PAGE = r"""<!doctype html>
   }
   .conn {
     display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto;
+    min-inline-size: 9.5em;
     font-size: 14px; font-weight: 600; color: var(--dim); white-space: nowrap;
   }
   .conn .dot {
