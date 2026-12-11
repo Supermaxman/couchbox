@@ -196,8 +196,12 @@ def reset(key: str) -> None:
     write_env()
 
 
+def current_version() -> int:
+    return max(MIGRATIONS, default=0) + 1 if MIGRATIONS else 1
+
+
 def write_overrides(values: dict[str, Any]) -> None:
-    data = {"version": max(MIGRATIONS, default=0) + 1 if MIGRATIONS else 1, "values": dict(sorted(values.items()))}
+    data = {"version": current_version(), "values": dict(sorted(values.items()))}
     _atomic_write(paths.settings_file(), json.dumps(data, indent=2) + "\n", 0o644)
 
 

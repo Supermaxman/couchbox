@@ -243,6 +243,49 @@ def start(share: str | None = None) -> Path:
             )
     settings._schema_cache.clear()
     demo_moments()
+    if want & {"backup:waiting", "backup:connected", "backup:confirm"}:
+        from couchbox.daemon import api_backup, events
+
+        _real_start = api_backup.settings_backup_start
+
+        def demo_backup_start():
+            res = _real_start()
+            # Synthetic demo-only values so screenshots never contain a live token.
+            res["url"] = "http://couchbox.local:8791/backup"
+            res["qr_url"] = "http://192.168.1.42:8791/backup#s=demo-session-not-live"
+            res["fallback_url"] = "http://192.168.1.42:8791/backup"
+            res["code"] = "DEMO-2468"
+            sid = res["session"]
+            if "backup:connected" in want:
+                threading.Timer(0.4, lambda: events.publish("settings.backup_claimed", {"session": sid, "device": "iPhone"})).start()
+            elif "backup:confirm" in want:
+                offer = {
+                    "session": sid,
+                    "offer_id": "demo-offer",
+                    "device": "iPhone",
+                    "change_count": 5,
+                    "unchanged_count": 2,
+                    "migrated_count": 1,
+                    "unknown_count": 1,
+                    "excluded_count": 2,
+                    "source_version": 1,
+                    "summary": "5 changes · 2 unchanged · 1 migrated from v1 · 1 unknown skipped · 2 excluded",
+                    "lines": [
+                        "Theme: Graphite → Amber",
+                        "Clock: Automatic → 12-hour",
+                        "Order: Default → youtube, jellyfin, twitch, frigate",
+                        "Jellyfin server: Not set → http://192.168.1.20:8096",
+                        "Twitch chat: Over the video → Beside the video",
+                    ],
+                    "warnings": ["Restarts the home screen to apply theme or interface size."],
+                }
+                threading.Timer(0.4, lambda: events.publish("settings.backup_offer", offer)).start()
+            return res
+
+        api_backup.settings_backup_start = demo_backup_start
+        from couchbox.daemon import api as daemon_api
+
+        daemon_api.METHODS["settings.backup_start"].fn = demo_backup_start
     from couchbox.daemon import server
 
     loop = asyncio.new_event_loop()
