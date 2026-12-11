@@ -17,6 +17,7 @@ import struct
 from typing import Any
 
 from couchbox import paths
+from couchbox.settings.backup import BACKUP_MAX_BYTES
 
 from . import api, events
 
@@ -115,7 +116,9 @@ async def serve(path=None) -> None:
     except FileNotFoundError:
         pass
     events.bind_loop(asyncio.get_running_loop())
-    server = await asyncio.start_unix_server(handle, path=str(path))
+    # Browser backups arrive as a JSON string inside the RPC envelope.
+    # Allow for escaping of the bounded upload and the envelope itself.
+    server = await asyncio.start_unix_server(handle, path=str(path), limit=6 * BACKUP_MAX_BYTES + 4096)
     os.chmod(path, 0o660)
     try:
         os.chown(path, 0, grp.getgrnam(GROUP).gr_gid)

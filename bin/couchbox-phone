@@ -44,7 +44,7 @@ from urllib.parse import parse_qs, urlparse
 
 from evdev import UInput, ecodes as e
 
-from couchbox import ipc, links, secrets, settings  # noqa: E402
+from couchbox import ipc, links, phone_backup, secrets, settings  # noqa: E402
 from couchbox.voice import cdp, tools  # noqa: E402
 
 PORT = 8791
@@ -726,6 +726,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.key_page()
         if path == "/key/status":
             return self.key_status()
+        if phone_backup.handle_get(self, path, call_daemon):
+            return
         self.reply(200, PAGE, "text/html; charset=utf-8")
 
     def _same_origin(self):
@@ -943,6 +945,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.pair()
         if path in ("/key", "/key/") and not self._is_remote_key_call():
             return self.receive_ssh_key()
+        if phone_backup.handle_post(self, path, call_daemon):
+            return
         if not self.paired():
             return
         if self.path == "/send":
