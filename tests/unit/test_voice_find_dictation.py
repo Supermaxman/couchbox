@@ -157,9 +157,9 @@ def rig(monkeypatch, capfd):
         r.deliver.set()
         assert not r.other_routes
         out, err = capfd.readouterr()
-        assert "pause" not in out + err
+        assert "pause" not in (out + err).casefold()
         for path in ("/state", "/log"):
-            assert "pause" not in requests.get(r.http + path, timeout=1).text
+            assert "pause" not in requests.get(r.http + path, timeout=1).text.casefold()
 
 
 def press_and_record(r):
@@ -174,8 +174,10 @@ def finish(r):
     assert r.finished.get(timeout=2)
 
 
-def test_capture_before_typing_notification_and_deliver_only_once(rig):
+@pytest.mark.parametrize(("spoken", "words"), [("pause", "pause"), (" Pause. ", "Pause"), ("pa.use!?", "pa.use")])
+def test_capture_before_typing_notification_and_deliver_only_once(rig, spoken, words):
     rig.open()
+    rig.text = spoken
     session = rig.session
     press_and_record(rig)
     rig.voice.on_release(PCM)  # duplicate release, same physical press
@@ -183,8 +185,16 @@ def test_capture_before_typing_notification_and_deliver_only_once(rig):
     finish(rig)
     assert rig.stt_calls == 1
     (req,) = rig.called
-    assert req == {"op": "submitDictation", "session": session, "text": "pause", "expires": req["expires"]}
-    assert rig.applied == ["pause"]
+    assert req == {"op": "submitDictation", "session": session, "text": words, "expires": req["expires"]}
+    assert rig.applied == [words]
+
+
+def test_stt_punctuation_alone_is_consumed_without_a_submission(rig):
+    rig.open()
+    rig.text = " .!? "
+    press_and_record(rig)
+    finish(rig)
+    assert rig.stt_calls == 1 and not rig.called and not rig.applied
 
 
 @pytest.mark.parametrize("change", ["close", "reopen", "restart", "unavailable", "cancel", "new press", "expired", "STT error"])

@@ -69,7 +69,7 @@ class FindCapture(threading.Event):
     def submit(self, text):
         with self._peer_lock:
             session, self.session = self.session, ""  # consumed even on disconnect or an uncertain acknowledgement
-        words = text.strip()[:160]
+        words = text.strip().rstrip(".!?")[:160]  # Match ordinary voice searches when STT adds sentence punctuation.
         deadline = min(self.expires, time.monotonic() + DELIVERY_TIMEOUT)
         if not session or not words or self.is_set() or time.monotonic() >= deadline:
             return False
