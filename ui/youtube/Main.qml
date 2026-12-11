@@ -27,7 +27,7 @@ ApplicationWindow {
     onUChanged: Y.u = u
 
     property string section: "home"
-    readonly property SearchPage headerSearch: stack.currentItem instanceof SearchPage ? stack.currentItem : null
+    readonly property SearchPage headerSearch: stack.currentItem as SearchPage
     property bool ready: false
     readonly property bool playing: stack.depth > 0 && stack.currentItem && stack.currentItem.videoId !== undefined
     // An open player below browsing or Search keeps its place until Back reaches it.
