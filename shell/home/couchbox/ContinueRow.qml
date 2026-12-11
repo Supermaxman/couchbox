@@ -93,7 +93,7 @@ FocusScope {
             preferredHighlightBegin: 0
             preferredHighlightEnd: width
             boundsBehavior: Flickable.StopAtBounds
-            onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < root.items.length) root.focusedKey = root.items[currentIndex].key
+            onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < root.items.length) root.focusedKey = root.items[currentIndex].key || ""
 
             delegate: ContinueCard {
                 required property var modelData

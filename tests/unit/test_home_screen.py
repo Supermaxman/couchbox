@@ -31,6 +31,7 @@ from PySide6.QtCore import (  # noqa: E402
     Qt,
     QTimer,
     QUrl,
+    Signal,
     qInstallMessageHandler,
 )
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent  # noqa: E402
@@ -87,6 +88,51 @@ class _KirigamiTheme(QObject):
         return _KirigamiThemeAttached(a[-1] if a else None)
 
 
+_BACK_HANDLERS: list[_BackHandlerAttached] = []
+
+
+class _BackHandlerAttached(QObject):
+    enabledChanged = Signal()
+    acceptedChanged = Signal()
+    activated = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._enabled = False
+        self._accepted = True
+        _BACK_HANDLERS.append(self)
+        self.destroyed.connect(lambda: _BACK_HANDLERS.remove(self) if self in _BACK_HANDLERS else None)
+
+    @Property(bool, notify=enabledChanged)
+    def enabled(self):
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, v):
+        v = bool(v)
+        if self._enabled != v:
+            self._enabled = v
+            self.enabledChanged.emit()
+
+    @Property(bool, notify=acceptedChanged)
+    def accepted(self):
+        return self._accepted
+
+    @accepted.setter
+    def accepted(self, v):
+        v = bool(v)
+        if self._accepted != v:
+            self._accepted = v
+            self.acceptedChanged.emit()
+
+
+@QmlAttached(_BackHandlerAttached)
+class _BackHandler(QObject):
+    @staticmethod
+    def qmlAttachedProperties(*a):
+        return _BackHandlerAttached(a[-1] if a else None)
+
+
 _THEME_REGISTERED = False
 
 
@@ -94,6 +140,7 @@ def _ensure_theme_registered():
     global _THEME_REGISTERED
     if not _THEME_REGISTERED:
         qmlRegisterType(_KirigamiTheme, "org.kde.kirigami", 1, 0, "Theme")
+        qmlRegisterType(_BackHandler, "org.kde.bigscreen", 1, 0, "BackHandler")
         _THEME_REGISTERED = True
 
 
@@ -336,6 +383,7 @@ class _HomeHarness:
     def __init__(self, width: int = 1280, height: int = 720):
         self.app = QGuiApplication.instance() or QGuiApplication([])
         _ensure_theme_registered()
+        _BACK_HANDLERS.clear()
         self.tmp = Path(tempfile.mkdtemp(prefix="couchbox-home-test-"))
         self.home_dir, self.stubs = _stage_home(self.tmp)
         self.warnings: list[str] = []
@@ -384,6 +432,16 @@ class _HomeHarness:
         self.app.processEvents()
         QGuiApplication.sendEvent(self.win, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier))
         self.app.processEvents()
+
+    def trigger_back_handler(self) -> bool:
+        """Simulate Plasma Bigscreen's window-level BackHandler firing the topmost enabled handler."""
+        self.app.processEvents()
+        for h in reversed(list(_BACK_HANDLERS)):
+            if h.enabled:
+                h.activated.emit()
+                self.app.processEvents()
+                return True
+        return False
 
     def find(self, name: str):
         return next((it for it in _walk(self.win.contentItem()) if it.objectName() == name), None)
@@ -696,3 +754,50 @@ QtObject {
         app.processEvents()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_bigscreen_back_handler_intercepts_inner_layers():
+    """Verify Plasma Bigscreen's window-level BackHandler steps back one level from Header,
+    Continue watching, TileMenu, and Move mode without falling through to Bigscreen's sidebar,
+    while remaining disabled at rest on the top-level app row."""
+    h = _HomeHarness(1280, 720)
+    try:
+        # At rest on top-level app row: no inner BackHandler active
+        assert h.row.property("activeFocus")
+        assert not h.trigger_back_handler()
+
+        # Header active: BackHandler intercepts and returns to app row
+        h.tap(Qt.Key_Up)
+        assert h.header.property("activeFocus")
+        assert h.trigger_back_handler()
+        assert h.row.property("activeFocus")
+        assert not h.trigger_back_handler()
+
+        # Continue watching active: BackHandler intercepts and returns to app row
+        h.tap(Qt.Key_Down)
+        assert h.clist.property("activeFocus")
+        assert h.trigger_back_handler()
+        assert h.row.property("activeFocus")
+        assert not h.trigger_back_handler()
+
+        # TileMenu open: BackHandler intercepts and closes TileMenu
+        h.row.setProperty("currentIndex", 3)
+        h.app.processEvents()
+        h.tap(Qt.Key_Menu)
+        assert h.tile_menu.property("visible")
+        assert h.trigger_back_handler()
+        assert not h.tile_menu.property("visible")
+        assert h.row.property("activeFocus")
+
+        # Move mode active: BackHandler intercepts and cancels Move mode
+        h.tap(Qt.Key_Menu)
+        h.tap(Qt.Key_Select)
+        assert h.home.property("moving")
+        h.tap(Qt.Key_Right)
+        assert int(h.row.property("currentIndex")) == 4
+        assert h.trigger_back_handler()
+        assert not h.home.property("moving")
+        assert int(h.row.property("currentIndex")) == 3
+        assert h.warnings == []
+    finally:
+        h.close()

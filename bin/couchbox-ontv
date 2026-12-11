@@ -400,7 +400,7 @@ def shot():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     os.environ["QML_XHR_ALLOW_FILE_READ"] = "1"
-    from PySide6.QtCore import Property, QCoreApplication, QEnum, QEvent, QMetaObject, QObject, Qt, QUrl, Slot
+    from PySide6.QtCore import Property, QCoreApplication, QEnum, QEvent, QMetaObject, QObject, Qt, QUrl, Signal, Slot
     from PySide6.QtGui import QGuiApplication, QKeyEvent
     from PySide6.QtQml import QmlAttached, QQmlApplicationEngine, qmlRegisterType
     from PySide6.QtQuick import QQuickWindow  # noqa: F401  (the root object typed as QQuickWindow: grabWindow)
@@ -443,6 +443,44 @@ def shot():
         @staticmethod
         def qmlAttachedProperties(*a):
             return _KirigamiThemeAttached(a[-1] if a else None)
+
+    class _BackHandlerAttached(QObject):
+        enabledChanged = Signal()
+        acceptedChanged = Signal()
+        activated = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._enabled = False
+            self._accepted = True
+
+        @Property(bool, notify=enabledChanged)
+        def enabled(self):
+            return self._enabled
+
+        @enabled.setter
+        def enabled(self, v):
+            v = bool(v)
+            if self._enabled != v:
+                self._enabled = v
+                self.enabledChanged.emit()
+
+        @Property(bool, notify=acceptedChanged)
+        def accepted(self):
+            return self._accepted
+
+        @accepted.setter
+        def accepted(self, v):
+            v = bool(v)
+            if self._accepted != v:
+                self._accepted = v
+                self.acceptedChanged.emit()
+
+    @QmlAttached(_BackHandlerAttached)
+    class _BackHandler(QObject):
+        @staticmethod
+        def qmlAttachedProperties(*a):
+            return _BackHandlerAttached(a[-1] if a else None)
 
     def _walk(item, out=None):
         out = [] if out is None else out
@@ -495,6 +533,7 @@ def shot():
 
     app = QGuiApplication(sys.argv)
     qmlRegisterType(_KirigamiTheme, "org.kde.kirigami", 1, 0, "Theme")
+    qmlRegisterType(_BackHandler, "org.kde.bigscreen", 1, 0, "BackHandler")
     tmp = Path(tempfile.mkdtemp(prefix="couchbox-ontv-shot."))
     tiles = paths.share() / "tiles"
     app_ids = (

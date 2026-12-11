@@ -22,6 +22,14 @@ FocusScope {
 
     property Item navigationUp
 
+    readonly property bool handlesBack: tileMenu.visible || root.moving || continueRow.activeFocus
+    function handleBack() {
+        if (tileMenu.visible) { tileMenu.close(); return true; }
+        if (root.moving) { root.drop(false); return true; }
+        if (continueRow.activeFocus) { continueRow.leave(); return true; }
+        return false;
+    }
+
     // Moving a tile: a local copy of the row while it's carried
     property bool moving: false
     property var order: []
