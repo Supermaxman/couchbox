@@ -23,10 +23,17 @@ Window {
 
     readonly property string font: "Inter"
     readonly property color accent: "#7aa2ff"
+    readonly property color warn: "#f5b961"
+    readonly property color warnText: "#f5c97a"
     readonly property real textMax: win.width * 0.62 - 140
-    property var st: ({ phase: "idle", heard: "", status: "", reply: "" })
+    property var st: ({ phase: "idle", heard: "", status: "", note: "", reply: "", question: false, source: "", slow: false, hint: "" })
     property bool shown: false
     property bool busy: st.phase === "transcribing" || st.phase === "thinking" || st.phase === "working" || (st.phase === "notice" && !!st.busy)
+    readonly property bool isSlow: win.busy && !!win.st.slow
+    readonly property bool isFallback: win.st.phase === "done" && win.st.source === "fallback"
+    readonly property color tone: win.st.phase === "error" ? "#ff8a8a" : (win.isSlow || win.isFallback) ? win.warn : win.accent
+    readonly property string helperText: win.st.phase === "done" && win.st.question ? "Hold the mic button to answer"
+                                       : (win.st.hint || (win.isSlow ? "Press Back to cancel" : ""))
 
     function poll() {
         const x = new XMLHttpRequest();
@@ -110,12 +117,13 @@ Window {
 
         // soft accent glow along the top edge while working
         Rectangle {
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 36; rightMargin: 36; topMargin: 1 }
             height: 2
             radius: 1
-            color: win.st.phase === "error" ? "#ff6b6b" : win.accent
+            color: win.st.phase === "error" ? "#ff6b6b" : win.isSlow ? win.warn : win.accent
             opacity: win.busy || win.st.phase === "listening" ? 0.9 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
+            Behavior on color { ColorAnimation { duration: 240 } }
         }
 
         Row {
@@ -134,7 +142,10 @@ Window {
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
-                    color: win.st.phase === "error" ? "#3a1c20" : Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.16)
+                    color: win.st.phase === "error" ? "#3a1c20"
+                         : (win.isSlow || win.isFallback) ? Qt.rgba(win.warn.r, win.warn.g, win.warn.b, 0.16)
+                         : Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.16)
+                    Behavior on color { ColorAnimation { duration: 240 } }
                 }
                 Row {
                     anchors.centerIn: parent
@@ -165,7 +176,7 @@ Window {
                     preferredRendererType: Shape.CurveRenderer
                     RotationAnimation on rotation { running: win.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
                     ShapePath {
-                        strokeColor: win.accent
+                        strokeColor: win.isSlow ? win.warn : win.accent
                         strokeWidth: 3
                         fillColor: "transparent"
                         capStyle: ShapePath.RoundCap
@@ -176,7 +187,7 @@ Window {
                     anchors.centerIn: parent
                     visible: win.st.phase === "done" || win.st.phase === "error" || (win.st.phase === "notice" && !win.st.busy)
                     text: win.st.phase === "error" ? "!" : win.st.question ? "?" : "✓"
-                    color: win.st.phase === "error" ? "#ff8a8a" : win.accent
+                    color: win.tone
                     font.family: win.font
                     font.pixelSize: 22
                     font.weight: Font.DemiBold
@@ -221,12 +232,16 @@ Window {
                     elide: Text.ElideRight
                 }
                 Text {
-                    visible: win.st.phase === "done" && win.st.question
-                    text: "Hold the mic button to answer"
-                    color: win.accent
+                    width: Math.min(implicitWidth, win.textMax)
+                    visible: win.helperText !== ""
+                    text: win.helperText
+                    color: win.st.phase === "done" && win.st.question ? win.accent
+                         : (win.isSlow || win.isFallback) ? win.warnText
+                         : Qt.rgba(1, 1, 1, 0.68)
                     font.family: win.font
                     font.pixelSize: 15
                     font.weight: Font.Medium
+                    elide: Text.ElideRight
                 }
             }
         }
