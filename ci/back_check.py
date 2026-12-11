@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROUTE = 'to:{"place":{"name":"Ferry Building","lat":37.7955,"lon":-122.3937}}'
 
+YT_SETTINGS = "right,right,right,right,right,right,right,right,ok"
+
 # name, app, arguments, keys before Back, what Back must do
 CASES = [
     ("movies-title", "couchbox-movies", ["--open", "movie:101"], "", "moves"),
@@ -93,12 +95,12 @@ CASES = [
     ("yt-player-chapters", "couchbox-yt", ["--open", "video:demo0000003"], "up,up", "moves"),
     ("yt-player-description", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok", "moves"),
     ("yt-player-comments", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok,down,down,down,ok", "moves"),
-    ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], "right,right,right,right,right,right,right,ok,ok", "moves"),
+    ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], YT_SETTINGS + ",ok", "moves"),
     (
         "yt-player-caption-style",
         "couchbox-yt",
         ["--open", "video:demo0000003"],
-        "right,right,right,right,right,right,right,ok,down,down,ok,up,up,ok",
+        YT_SETTINGS + ",down,down,ok,up,up,ok",
         "moves",
     ),
     ("yt-player-end", "couchbox-yt", ["--open", "video:demo0000003@3598"], "wait:3", "moves"),  # (Back on Up next: after the end)
