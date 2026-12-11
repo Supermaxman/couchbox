@@ -3,6 +3,7 @@
 // options: [{label, sub?, icon?, value?, checked?, toggle?, on?, chevron?, swatch?, trailing?, section?}]:
 // a section's heading (Audio track's "Auto-dubbed") sits above its first row in small grey words.
 import QtQuick
+import CouchKit 1.0
 
 Item {
     id: rows
@@ -23,7 +24,7 @@ Item {
 
     function rowHeight(i) {
         const o = options[i];
-        return o && o.sub ? Math.max(rowH, subRowH) : rowH;
+        return o && (o.sub || o.reserveSub) ? Math.max(rowH, subRowH) : rowH;
     }
     // a row's top: the rows above it, and the headings at or above it
     function rowY(i) {
@@ -87,9 +88,15 @@ Item {
             y: rows.rowY(index)
             width: rows.width; height: rows.rowHeight(index)
             Icon {
-                visible: !!r.modelData.icon
+                visible: !!r.modelData.icon && !r.modelData.busy
                 x: rows.iconX; anchors.verticalCenter: parent.verticalCenter
                 name: r.modelData.icon || ""; size: rows.iconSize; color: r.ink
+            }
+            Loader {
+                active: !!r.modelData.busy
+                x: rows.iconX; anchors.verticalCenter: parent.verticalCenter
+                width: rows.iconSize; height: width
+                sourceComponent: Spinner { color: r.ink }
             }
             Rectangle {                        // colour swatch (Caption style colour pickers)
                 visible: !!r.modelData.swatch && !r.modelData.icon && !r.modelData.chevron
@@ -116,7 +123,9 @@ Item {
                 Text {
                     visible: !!r.modelData.sub
                     width: parent.width
-                    text: r.modelData.sub || ""; elide: Text.ElideRight
+                    text: r.modelData.sub || ""
+                    textFormat: r.modelData.reserveSub ? Text.PlainText : Text.AutoText
+                    elide: r.modelData.reserveSub ? Text.ElideMiddle : Text.ElideRight
                     color: r.subInk; font.family: Y.font; font.pixelSize: 22 * Y.u
                 }
             }
