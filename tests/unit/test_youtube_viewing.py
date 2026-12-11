@@ -315,7 +315,6 @@ def test_remote_settings_and_unqueued_player_end_for_two_channels(demo_window):
 @pytest.mark.parametrize("guest", [False, True], ids=["brand-channel", "guest"])
 def test_retry_keeps_focus_on_the_viewer_whose_selection_failed(demo_window, monkeypatch, guest):
     from PySide6.QtCore import QObject, Qt
-    from PySide6.QtTest import QSignalSpy
 
     win, backend, control, wait_for, press = demo_window
     picker = win.findChild(QObject, "profiles")
@@ -336,9 +335,10 @@ def test_retry_keeps_focus_on_the_viewer_whose_selection_failed(demo_window, mon
         press(Qt.Key_Right)
     with monkeypatch.context() as patch:
         patch.setattr(backend.viewing, "get", unavailable)
-        refreshed = QSignalSpy(picker.profilesChanged)
+        refreshed = threading.Event()
+        picker.profilesChanged.connect(refreshed.set)
         press(Qt.Key_Return)
-        wait_for(lambda: refreshed.count() > 0 and "Couldn’t read" in win.focusState().toVariant()["toast"])
+        wait_for(lambda: refreshed.is_set() and "Couldn’t read" in win.focusState().toVariant()["toast"])
         state = win.focusState().toVariant()
         assert state["profile"] == "demo1:" and control.state["page"] == "profiles"
         assert state["detail"]["area"] == area
