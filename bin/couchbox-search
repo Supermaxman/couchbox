@@ -57,7 +57,8 @@ class Backend(QObject):
         super().__init__()
         self.demo = demo
         self.history = search.History()
-        self.pool = ThreadPoolExecutor(max_workers=8)       # the page's calls, and one per app for On this TV
+        self.pool = ThreadPoolExecutor(max_workers=4)       # address, history, open, reader, AI calls
+        self.tv_pool = ThreadPoolExecutor(max_workers=max(len(ontv.SEARCH_APPS), 8))  # isolated per-app On this TV calls
         self.clients = ontv.Clients()
 
     def status(self):
@@ -97,6 +98,9 @@ class Backend(QObject):
                 return {"items": ontv.search(a["source"], a["query"], self.clients)}
             except ontv.NotSignedIn:
                 return {"items": []}
+            except Exception as err:  # noqa: BLE001 - isolate one failing provider from the rest
+                print(f"tv {a.get('source', '?')}: {err.__class__.__name__}: {str(err)[:160]}", flush=True)
+                return {"items": [], "failed": True}
         if op == "open":
             if not self.demo:
                 ontv.split_target(a["target"])                 # only what couchbox-ontv opens
@@ -131,7 +135,8 @@ class Backend(QObject):
                 msg = str(err) or err.__class__.__name__
                 out = {"error": msg.removeprefix("assistant.complete failed: ")}
             self.reply.emit(rid, json.dumps(out))
-        self.pool.submit(work)
+        pool = self.tv_pool if op == "tv" else self.pool
+        pool.submit(work)
 
     @Slot(str, result=str)
     def script(self, name):
@@ -297,6 +302,7 @@ def main():
     if control.server:
         control.server.close()
     backend.pool.shutdown(wait=False, cancel_futures=True)
+    backend.tv_pool.shutdown(wait=False, cancel_futures=True)
     os._exit(code)
 
 

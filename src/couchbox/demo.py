@@ -148,6 +148,7 @@ def start(share: str | None = None) -> Path:
     (root / "etc/os-release").write_text('PRETTY_NAME="Ubuntu 26.10"\nVERSION_ID="26.10"\n')
     for n, v in (
         ("proc/device-tree/model", "Raspberry Pi 5 Model B Rev 1.0"),
+        ("proc/stat", "cpu  1200 0 300 18500 0 0 0 0 0 0\n"),
         ("sys/class/thermal/thermal_zone0/temp", "52300"),
         ("proc/meminfo", "MemTotal:        8130000 kB\nMemAvailable:    5210000 kB\n"),
         ("sys/class/drm/card1-HDMI-A-1/status", "connected"),
@@ -243,6 +244,51 @@ def start(share: str | None = None) -> Path:
             )
     settings._schema_cache.clear()
     demo_moments()
+    if want & {"backup:waiting", "backup:connected", "backup:confirm", "backup:restored"}:
+        from couchbox.daemon import api_backup
+
+        _real_start = api_backup.settings_backup_start
+
+        def demo_backup_start():
+            res = _real_start()
+            # The QR and code on screen are display samples and cannot claim the session.
+            claim_code = res["code"]
+            res["url"] = "http://couchbox.local:8791/backup"
+            res["qr_url"] = "http://192.0.2.42:8791/backup#s=demo-session-not-live"
+            res["fallback_url"] = "http://192.0.2.42:8791/backup"
+            res["code"] = "DEMO-2468"
+
+            def connect():
+                claim = api_backup.settings_backup_claim(code=claim_code, device="iPhone")
+                if claim["ok"] and want & {"backup:confirm", "backup:restored"}:
+                    payload = {
+                        "version": 1,
+                        "values": {
+                            "appearance.theme": "amber",
+                            "home.clock": "12h",
+                            "home.layout": ["youtube-beta", "youtube", "jellyfin", "twitch"],
+                            "home.names": {"youtube-beta": "Tube", "youtube": "YouTube (old)"},
+                            "home.hidden": ["youtube-beta"],
+                            "apps.disabled": ["youtube"],
+                            "apps.twitch.chat": "side",
+                            "network.hostname": "example",
+                            "updates.channel": "beta",
+                            "ssh.enabled": False,
+                            "voice.llm.api_key": "demo",
+                            "media.jellyfin.url": "https://media.example/?token=demo",
+                            "legacy.removed_key": 42,
+                        },
+                    }
+                    api_backup.settings_backup_offer(token=claim["token"], payload=json.dumps(payload))
+
+            if "backup:waiting" not in want:
+                threading.Timer(0.4, connect).start()
+            return res
+
+        api_backup.settings_backup_start = demo_backup_start
+        from couchbox.daemon import api as daemon_api
+
+        daemon_api.METHODS["settings.backup_start"].fn = demo_backup_start
     from couchbox.daemon import server
 
     loop = asyncio.new_event_loop()

@@ -175,7 +175,7 @@ On-device speech-to-text (whisper.cpp on the Pi) is a post-1.0 option (`voice.st
 | `system.logs_mb` | `200` | journald cap | journald.conf |
 | — | — | About (version, base OS, hardware, temperature, throttling), storage, memory | `mtv-check` |
 | — | — | Run checks (the `couchbox doctor` results on screen), Restart home screen, Reboot | `mtv-check` |
-| — | — | Export/import settings (to/from the phone page; secrets excluded unless chosen) | — |
+| — | — | Back up or restore settings: opens a temporary single-phone-authorized `/backup` page on port 8791 (QR code or 8-character code) to download or safe-merge portable viewer preferences with a diff preview and explicit OK confirmation on the TV. Secrets, credential-bearing URLs, device identity, access/parental controls, and security/update trust settings always stay on the box | — |
 | — | — | Factory reset: keep Wi-Fi? (yes/no). Wipes settings, secrets, app logins; keeps encryption keys only if you choose | — |
 | — | — | Open-source licenses | — |
 

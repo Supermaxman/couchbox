@@ -77,6 +77,22 @@ class FakeKeyboard:
         self.log.append("syn")
 
 
+def test_first_phone_entry_waits_for_new_keyboard_once(phone, monkeypatch):
+    kb = FakeKeyboard()
+    monkeypatch.setattr(phone, "UInput", lambda *args, **kwargs: kb)
+    monkeypatch.setattr(phone.time, "sleep", kb.log.append)
+    monkeypatch.setattr(phone.tools, "typing_target", lambda: ("", None))
+    monkeypatch.setattr(phone.tools, "foreground", lambda **kwargs: ("", None))
+    monkeypatch.setattr(phone, "used", lambda: None)
+    assert phone._ui is None
+    phone.type_text("j")
+    assert kb.log[0] == 1.0 and kb.log[1] == (phone.e.KEY_J, 1)
+    kb.log.clear()
+    phone.type_text("c")
+    assert kb.log[0] == (phone.e.KEY_C, 1)
+    assert 1.0 not in kb.log
+
+
 def test_taps_hold_each_key_and_shift_separately(phone, monkeypatch):
     kb = FakeKeyboard()
     sleeps = []

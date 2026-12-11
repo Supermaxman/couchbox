@@ -1,7 +1,9 @@
 // couchbox: one tile of the home row: the app's artwork (rendered by couchbox-home from
-// image/theme/tiles), or its icon and name on a plain card when it has none. A Moment's tile
+// shell/theme/tiles), or its icon and name on a plain card when it has none. A Moment's tile
 // (app.moment: Settings → Moments) shows what it plays, its name and its app; OK starts it.
 // The morning show's (app.show: couchbox.show) shows its picture and day (ShowFace); OK opens it.
+// Static 1.0x size on focus (zero expansion or layout shift), high-contrast dual focus ring,
+// and unmistakable Move-mode state ("Moving" badge + directional swap chevrons).
 import QtQuick
 import QtQuick.Effects
 
@@ -18,6 +20,8 @@ Item {
     property bool current: false
     property bool dimmed: false
     property bool lifted: false         // being moved along the row
+    property bool canMoveLeft: false
+    property bool canMoveRight: false
     signal options(bool held)           // held: OK is still down (it opened them)
     signal dropped()
     signal startMoment()
@@ -27,16 +31,11 @@ Item {
 
     readonly property real radius: Math.round(width * 0.045)
 
-    // OK is down on it: it dips a little at once (the press is felt before the app shows), and
-    // comes back as OK is let go, or as its options open
+    // Press confirmation without changing tile size
     property bool pressed: false
     onCurrentChanged: if (!current) pressed = false
 
-    z: current ? 1 : 0
-    scale: lifted ? 1.18 : current ? (pressed ? 1.05 : 1.1) : 1
-    y: lifted ? -24 : 0
-    Behavior on y { NumberAnimation { duration: Style.duration } }
-    Behavior on scale { NumberAnimation { duration: tile.pressed ? Style.pressDuration : Style.duration * 1.25; easing.type: Easing.OutCubic } }
+    z: lifted ? 2 : current ? 1 : 0
 
     function launch() {
         if (isShow) { startShow(); return; }       // (Home.qml opens it, with the sound)
@@ -75,15 +74,15 @@ Item {
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Select) { release(event); event.accepted = true; }
     }
 
-    // Soft shadow under the focused tile
+    // Soft elevation shadow under the focused or carried tile
     MultiEffect {
         anchors.fill: card
         source: card
         shadowEnabled: true
         shadowColor: "black"
-        shadowBlur: 1.0
-        shadowVerticalOffset: 10
-        shadowOpacity: tile.current ? 0.7 : 0
+        shadowBlur: 0.95
+        shadowVerticalOffset: Math.round(10 * Style.u)
+        shadowOpacity: tile.lifted ? 0.8 : tile.current ? 0.65 : 0
         Behavior on shadowOpacity { NumberAnimation { duration: Style.duration } }
         visible: shadowOpacity > 0
     }
@@ -97,9 +96,8 @@ Item {
         Image {
             id: art
             anchors.fill: parent
-            source: tile.app.tile ? "file://" + tile.app.tile : ""
-            sourceSize.width: 800
-            sourceSize.height: 450
+            source: tile.app && tile.app.tile ? "file://" + tile.app.tile : ""
+            sourceSize: Style.sz(tile.width, tile.height)
             fillMode: Image.PreserveAspectCrop
             smooth: true
             mipmap: true
@@ -108,20 +106,23 @@ Item {
 
         Column {
             anchors.centerIn: parent
-            spacing: 8
+            width: parent.width - Math.round(24 * Style.u)
+            spacing: Math.round(8 * Style.u)
             visible: !art.visible && !tile.isMoment && !tile.isShow
             Kirigami.Icon {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: tile.height * 0.42
                 height: width
-                source: tile.app.icon
+                source: tile.app ? tile.app.icon : ""
             }
             Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: tile.app.name
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                text: tile.app ? tile.app.name : ""
                 color: Style.text
                 font.family: Style.font
-                font.pixelSize: 16
+                font.pixelSize: Style.tBody
                 font.weight: Font.DemiBold
             }
         }
@@ -138,38 +139,128 @@ Item {
             radius: tile.radius
         }
 
-        // Unfocused tiles sit back a little while the row has focus
+        // Unfocused tiles sit back gently while the row has focus
         Rectangle {
             anchors.fill: parent
             radius: tile.radius
             color: "black"
-            opacity: tile.dimmed ? 0.35 : 0
+            opacity: tile.dimmed ? 0.28 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration } }
+        }
+
+        // Crisp subtle press confirmation (no size shift)
+        Rectangle {
+            anchors.fill: parent
+            radius: tile.radius
+            color: "white"
+            opacity: tile.pressed ? 0.14 : 0
+            Behavior on opacity { NumberAnimation { duration: Style.pressDuration } }
         }
     }
 
-    // Focus ring
+    // Dual-contrast focus ring: dark isolation halo + bright outer ring (>=15:1 on both #000 and #fff)
     Rectangle {
         anchors.fill: parent
-        anchors.margins: -4
-        radius: tile.radius + 4
+        anchors.margins: -(Style.haloWidth + Style.ringWidth)
+        radius: tile.radius + Style.haloWidth + Style.ringWidth
         color: "transparent"
-        border.color: Style.ring
-        border.width: 2.5
-        opacity: tile.current ? 0.95 : 0
+        border.color: tile.lifted ? Style.moveAccent : Style.ring
+        border.width: Style.ringWidth
+        opacity: (tile.current || tile.lifted) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Style.duration } }
+        Behavior on border.color { ColorAnimation { duration: Style.duration } }
+    }
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -Style.haloWidth
+        radius: tile.radius + Style.haloWidth
+        color: "transparent"
+        border.color: Style.ringHalo
+        border.width: Style.haloWidth
+        opacity: (tile.current || tile.lifted) ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Style.duration } }
     }
 
+    // Move-mode state: compact "Moving" badge above ring + directional ‹ / › swap cues inside tile edges
+    Rectangle {
+        id: moveBadge
+        objectName: "moveBadge"
+        anchors {
+            bottom: parent.top
+            bottomMargin: Style.haloWidth + Style.ringWidth + Math.round(6 * Style.u)
+            horizontalCenter: parent.horizontalCenter
+        }
+        width: moveLabel.implicitWidth + Math.round(20 * Style.u)
+        height: moveLabel.implicitHeight + Math.round(8 * Style.u)
+        radius: height / 2
+        color: Style.moveAccent
+        visible: tile.lifted
+        Text {
+            id: moveLabel
+            anchors.centerIn: parent
+            text: "Moving"
+            color: Style.moveInk
+            font.family: Style.font
+            font.pixelSize: Style.tBadge
+            font.weight: Font.Bold
+        }
+    }
+
+    Rectangle {
+        objectName: "moveLeftCue"
+        visible: tile.lifted && tile.canMoveLeft
+        anchors { left: parent.left; leftMargin: Math.round(6 * Style.u); verticalCenter: parent.verticalCenter }
+        width: Math.max(18, Math.round(28 * Style.u))
+        height: Math.max(26, Math.round(40 * Style.u))
+        radius: width / 2
+        color: Style.moveAccent
+        border.color: Style.ringHalo
+        border.width: Math.max(1, Math.round(2 * Style.u))
+        Text {
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: -1
+            text: "‹"
+            color: Style.moveInk
+            font.family: Style.font
+            font.pixelSize: Math.max(16, Math.round(26 * Style.u))
+            font.weight: Font.Bold
+        }
+    }
+    Rectangle {
+        objectName: "moveRightCue"
+        visible: tile.lifted && tile.canMoveRight
+        anchors { right: parent.right; rightMargin: Math.round(6 * Style.u); verticalCenter: parent.verticalCenter }
+        width: Math.max(18, Math.round(28 * Style.u))
+        height: Math.max(26, Math.round(40 * Style.u))
+        radius: width / 2
+        color: Style.moveAccent
+        border.color: Style.ringHalo
+        border.width: Math.max(1, Math.round(2 * Style.u))
+        Text {
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: 1
+            text: "›"
+            color: Style.moveInk
+            font.family: Style.font
+            font.pixelSize: Math.max(16, Math.round(26 * Style.u))
+            font.weight: Font.Bold
+        }
+    }
+
     Text {
-        anchors { top: parent.bottom; topMargin: 14; horizontalCenter: parent.horizontalCenter }
+        anchors {
+            top: parent.bottom
+            topMargin: Style.haloWidth + Style.ringWidth + Math.round(8 * Style.u)
+            horizontalCenter: parent.horizontalCenter
+        }
         width: Math.min(implicitWidth, tile.width)
         elide: Text.ElideRight
-        text: tile.isMoment ? (tile.app.title || "") : tile.app.name
+        text: tile.app ? (tile.isMoment ? (tile.app.title || "") : tile.app.name) : ""
         color: Style.text
         font.family: Style.font
-        font.pixelSize: 14
+        font.pixelSize: Style.tBody
         font.weight: Font.DemiBold
-        opacity: tile.current && !tile.isShow ? 1 : 0        // (the show's face says it)
+        opacity: (tile.current || tile.lifted) && !tile.isShow ? 1 : 0        // (the show's face says it)
         Behavior on opacity { NumberAnimation { duration: Style.duration } }
     }
 
@@ -186,7 +277,8 @@ Item {
     Component {
         id: momentFace
         Item {
-            readonly property color tint: tile.app.glow || "#7aa2ff"
+            readonly property color tint: tile.app && tile.app.glow ? tile.app.glow : Style.moveAccent
+            readonly property color pillBg: Style.pillColor(tint)
             Rectangle {
                 anchors.fill: parent
                 radius: tile.radius
@@ -200,8 +292,8 @@ Item {
             Image {
                 id: pic
                 anchors.fill: parent
-                source: tile.app.art || ""
-                sourceSize.width: 640
+                source: tile.app && tile.app.art ? tile.app.art : ""
+                sourceSize: Style.sz(tile.width, tile.height)
                 asynchronous: true
                 fillMode: Image.PreserveAspectCrop
                 smooth: true
@@ -219,30 +311,31 @@ Item {
             }
             Rectangle {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                height: parent.height * 0.62
+                height: parent.height * 0.68
                 radius: tile.radius
                 gradient: Gradient {
                     GradientStop { position: 0; color: "transparent" }
-                    GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.82) }
+                    GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.88) }
                 }
             }
             Text {
-                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Math.round(parent.height * 0.1) }
-                text: tile.app.name
-                color: "white"
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Math.round(parent.height * 0.09) }
+                text: tile.app ? tile.app.name : ""
+                color: "#ffffff"
                 elide: Text.ElideRight
                 maximumLineCount: 2
                 wrapMode: Text.WordWrap
                 font.family: Style.font
-                font.pixelSize: Math.round(parent.height * 0.19)
+                font.pixelSize: Math.min(Math.round(parent.height * 0.24), Style.tBody)
                 font.weight: Font.Bold
             }
-            Rectangle {                     // the app it plays in: its tile, small
-                anchors { left: parent.left; top: parent.top; margins: 8 }
-                width: 56; height: 32
-                radius: 5
-                color: Qt.rgba(0, 0, 0, 0.7)
-                border.color: Qt.rgba(1, 1, 1, 0.3)
+            Rectangle {                     // the app it plays in: its tile, scaled proportionally
+                anchors { left: parent.left; top: parent.top; margins: Math.round(8 * Style.u) }
+                width: Math.max(24, Math.round(52 * Style.u))
+                height: Math.max(14, Math.round(30 * Style.u))
+                radius: Math.max(3, Math.round(5 * Style.u))
+                color: Qt.rgba(0, 0, 0, 0.78)
+                border.color: Qt.rgba(1, 1, 1, 0.32)
                 border.width: 1
                 clip: true
                 visible: badgeArt.status === Image.Ready
@@ -250,27 +343,27 @@ Item {
                     id: badgeArt
                     anchors.fill: parent
                     anchors.margins: 1
-                    source: tile.app.badge ? "file://" + tile.app.badge : ""
-                    sourceSize.width: 160
+                    source: tile.app && tile.app.badge ? "file://" + tile.app.badge : ""
+                    sourceSize: Style.sz(width, height)
                     fillMode: Image.PreserveAspectCrop
                     smooth: true
                     mipmap: true
                 }
             }
-            Rectangle {                     // the one playing now
-                anchors { right: parent.right; top: parent.top; margins: 8 }
+            Rectangle {                     // the one playing now (WCAG AA >= 4.5:1 guaranteed)
+                anchors { right: parent.right; top: parent.top; margins: Math.round(8 * Style.u) }
                 visible: tile.playing
-                width: playingText.implicitWidth + 16
-                height: playingText.implicitHeight + 6
+                width: playingText.implicitWidth + Math.round(16 * Style.u)
+                height: playingText.implicitHeight + Math.round(6 * Style.u)
                 radius: height / 2
-                color: tint
+                color: pillBg
                 Text {
                     id: playingText
                     anchors.centerIn: parent
                     text: "Playing"
-                    color: "#0b0d12"
+                    color: Style.inkFor(pillBg)
                     font.family: Style.font
-                    font.pixelSize: 12
+                    font.pixelSize: Style.tBadge
                     font.weight: Font.Bold
                 }
             }

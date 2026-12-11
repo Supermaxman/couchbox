@@ -23,10 +23,17 @@ Window {
 
     readonly property string font: "Inter"
     readonly property color accent: "#7aa2ff"
+    readonly property color warn: "#f5b961"
+    readonly property color warnText: "#f5c97a"
     readonly property real textMax: win.width * 0.62 - 140
-    property var st: ({ phase: "idle", heard: "", status: "", reply: "" })
+    property var st: ({ phase: "idle", heard: "", status: "", note: "", reply: "", question: false, source: "", slow: false, hint: "" })
     property bool shown: false
     property bool busy: st.phase === "transcribing" || st.phase === "thinking" || st.phase === "working" || (st.phase === "notice" && !!st.busy)
+    readonly property bool isSlow: win.busy && !!win.st.slow
+    readonly property bool isFallback: win.st.phase === "done" && win.st.source === "fallback"
+    readonly property color tone: win.st.phase === "error" ? "#ff8a8a" : (win.isSlow || win.isFallback) ? win.warn : win.accent
+    readonly property string helperText: win.st.phase === "done" && win.st.question ? "Hold the mic button to answer"
+                                       : (win.st.hint || (win.isSlow ? "Press Back to cancel" : ""))
 
     function poll() {
         const x = new XMLHttpRequest();
@@ -37,14 +44,18 @@ Window {
             try { s = JSON.parse(x.responseText); } catch (e) { }
             darkOn = !!(s && s.dark);           // (no answer: never left black with no way back)
             if (!s) { shown = false; return; }
-            st = s;
             const age = s.now - s.t;
             // long enough to read (a recap of three lines: 15 s or so); a question waits for the
             // answer (hold the mic button)
             const linger = s.question ? 120 : Math.min(20, 3 + (s.reply || "").length / 16);
             // a notice (the TV switching its refresh rate): for as long as it asked
-            shown = s.phase === "notice" ? age < (s.linger || 0)
-                  : s.phase !== "idle" && !((s.phase === "done" || s.phase === "error") && age > linger);
+            const nextShown = s.phase === "notice" ? age < (s.linger || 0)
+                            : s.phase !== "idle" && !((s.phase === "done" || s.phase === "error") && age > linger);
+            // Keep the last visible state frozen during fade-out so cancelling to "idle"
+            // never flashes a blank icon or "Thinking…" while collapsing.
+            if (nextShown)
+                st = s;
+            shown = nextShown;
         };
         x.open("GET", "http://127.0.0.1:8790/state");
         x.send();
@@ -83,7 +94,7 @@ Window {
 
     onShownChanged: {
         win.updateDark();
-        if (shown) { win.visible = true; pill.opacity = 1; pill.lift = 0; }
+        if (shown) { hideTimer.stop(); win.visible = true; pill.opacity = 1; pill.lift = 0; }
         else { pill.opacity = 0; pill.lift = 24; hideTimer.restart(); }
     }
 
@@ -98,24 +109,25 @@ Window {
         anchors.bottomMargin: 48 - lift
         width: Math.min(win.width * 0.62, Math.max(420, row.implicitWidth + 56))
         height: row.implicitHeight + 36
-        radius: height / 2 > 44 ? 28 : height / 2
+        radius: 28
         color: Qt.rgba(0.07, 0.08, 0.10, 0.90)
         border.color: Qt.rgba(1, 1, 1, 0.10)
         border.width: 1
         opacity: 0
         Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
         Behavior on lift { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on width { enabled: win.visible && pill.opacity > 0.5; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on height { enabled: win.visible && pill.opacity > 0.5; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
         // soft accent glow along the top edge while working
         Rectangle {
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 36; rightMargin: 36; topMargin: 1 }
             height: 2
             radius: 1
-            color: win.st.phase === "error" ? "#ff6b6b" : win.accent
+            color: win.st.phase === "error" ? "#ff6b6b" : win.isSlow ? win.warn : win.accent
             opacity: win.busy || win.st.phase === "listening" ? 0.9 : 0
-            Behavior on opacity { NumberAnimation { duration: 300 } }
+            Behavior on opacity { enabled: win.visible && pill.opacity > 0.5; NumberAnimation { duration: 300 } }
+            Behavior on color { enabled: win.visible && pill.opacity > 0.5; ColorAnimation { duration: 240 } }
         }
 
         Row {
@@ -134,7 +146,10 @@ Window {
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
-                    color: win.st.phase === "error" ? "#3a1c20" : Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.16)
+                    color: win.st.phase === "error" ? "#3a1c20"
+                         : (win.isSlow || win.isFallback) ? Qt.rgba(win.warn.r, win.warn.g, win.warn.b, 0.16)
+                         : Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.16)
+                    Behavior on color { enabled: win.visible && pill.opacity > 0.5; ColorAnimation { duration: 240 } }
                 }
                 Row {
                     anchors.centerIn: parent
@@ -149,7 +164,7 @@ Window {
                             color: win.accent
                             height: 6
                             SequentialAnimation on height {
-                                running: win.st.phase === "listening"
+                                running: win.visible && win.st.phase === "listening"
                                 loops: Animation.Infinite
                                 PauseAnimation { duration: index * 90 }
                                 NumberAnimation { to: 22 - Math.abs(2 - index) * 4; duration: 260; easing.type: Easing.InOutSine }
@@ -163,9 +178,9 @@ Window {
                     width: 26; height: 26
                     visible: win.busy
                     preferredRendererType: Shape.CurveRenderer
-                    RotationAnimation on rotation { running: win.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
+                    RotationAnimation on rotation { running: win.visible && win.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
                     ShapePath {
-                        strokeColor: win.accent
+                        strokeColor: win.isSlow ? win.warn : win.accent
                         strokeWidth: 3
                         fillColor: "transparent"
                         capStyle: ShapePath.RoundCap
@@ -176,7 +191,7 @@ Window {
                     anchors.centerIn: parent
                     visible: win.st.phase === "done" || win.st.phase === "error" || (win.st.phase === "notice" && !win.st.busy)
                     text: win.st.phase === "error" ? "!" : win.st.question ? "?" : "✓"
-                    color: win.st.phase === "error" ? "#ff8a8a" : win.accent
+                    color: win.tone
                     font.family: win.font
                     font.pixelSize: 22
                     font.weight: Font.DemiBold
@@ -209,9 +224,10 @@ Window {
                 }
                 Text {
                     width: Math.min(implicitWidth, win.textMax)
-                    text: win.st.phase === "done" || win.st.phase === "error" || win.st.phase === "notice" ? win.st.reply
+                    text: win.st.phase === "done" || win.st.phase === "error" || win.st.phase === "notice" ? (win.st.reply || "")
                           : win.st.phase === "listening" ? "Listening…"
-                          : (win.st.status || "Thinking") + "…"
+                          : win.busy ? (win.st.status || "Thinking") + "…"
+                          : ""
                     color: win.st.phase === "error" ? "#ffb4b4" : "#f5f6f8"
                     font.family: win.font
                     font.pixelSize: 22
@@ -221,12 +237,16 @@ Window {
                     elide: Text.ElideRight
                 }
                 Text {
-                    visible: win.st.phase === "done" && win.st.question
-                    text: "Hold the mic button to answer"
-                    color: win.accent
+                    width: Math.min(implicitWidth, win.textMax)
+                    visible: win.helperText !== ""
+                    text: win.helperText
+                    color: win.st.phase === "done" && win.st.question ? win.accent
+                         : (win.isSlow || win.isFallback) ? win.warnText
+                         : Qt.rgba(1, 1, 1, 0.68)
                     font.family: win.font
                     font.pixelSize: 15
                     font.weight: Font.Medium
+                    elide: Text.ElideRight
                 }
             }
         }

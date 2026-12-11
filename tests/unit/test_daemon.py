@@ -1,4 +1,3 @@
-import asyncio
 import os
 import threading
 import time
@@ -7,36 +6,6 @@ import pytest
 
 from couchbox import ipc, settings
 from couchbox.daemon import api, server
-
-
-@pytest.fixture
-def daemon(box, runner):
-    loop = asyncio.new_event_loop()
-    task = loop.create_task(server.serve())
-
-    def run():
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(task)
-        except asyncio.CancelledError:
-            pass
-        rest = asyncio.all_tasks(loop)  # connections still being served (event streams)
-        for x in rest:
-            x.cancel()
-        loop.run_until_complete(asyncio.gather(*rest, return_exceptions=True))
-        loop.close()
-
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    from couchbox import paths
-
-    for _ in range(100):
-        if paths.socket_path().exists():
-            break
-        time.sleep(0.02)
-    yield runner
-    loop.call_soon_threadsafe(task.cancel)
-    t.join(5)
 
 
 def test_ping_and_settings_roundtrip(daemon):
@@ -62,6 +31,19 @@ def test_secrets_are_write_only(daemon):
     assert ipc.call("secrets.status")["voice.llm.api_key"] is True
     assert "test-fake" not in str(ipc.call("settings.export"))
     assert not any(n.startswith("secrets.get") for n in api.METHODS)
+
+
+def test_full_size_portable_backup_over_daemon_socket(daemon):
+    from couchbox.settings.backup import BACKUP_MAX_BYTES
+
+    session = ipc.call("settings.backup_start")
+    try:
+        token = ipc.call("settings.backup_claim", code=session["code"])["token"]
+        payload = '{"home.clock":"12h"}'.ljust(BACKUP_MAX_BYTES)
+        plan = ipc.call("settings.backup_preview", token=token, payload=payload)
+        assert plan["can_apply"] and [row["key"] for row in plan["changes"]] == ["home.clock"]
+    finally:
+        ipc.call("settings.backup_stop", session=session["session"])
 
 
 def test_home_methods(daemon):

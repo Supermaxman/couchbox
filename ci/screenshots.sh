@@ -59,11 +59,25 @@ shot frigate-popups-camera couchbox-frigate --open popups --keys down,down,down,
 shot frigate-popups-last couchbox-frigate --open popups --keys $d30
 shot frigate-popup couchbox-frigate-popup
 shot frigate-popup-test couchbox-frigate-popup --test --size small --position bottom-left
-# weather in the same corner: rain due soon, an official warning, snow in a small one
+# weather in the same corner: rain due soon, an official warning, snow in a small one, compact rain banner
 shot weather-popup-rain couchbox-frigate-popup --weather rain
+shot weather-popup-rain-compact couchbox-frigate-popup --weather rain --compact
 shot weather-popup-warning couchbox-frigate-popup --weather warning
 shot weather-popup-snow couchbox-frigate-popup --weather snow --size small --position bottom-left
 shot frigate-popup-snapshots couchbox-frigate-popup --picture snapshots --size large --position top-left
+# Immich with fictional scenic photos: Memories (left rail), Memory detail, Recent grid,
+# fullscreen slideshow with HUD and hidden HUD, sign-in (email + API key), empty & offline states
+shot immich-memories couchbox-immich
+shot immich-memory-detail couchbox-immich --open memory:demo-mem-1
+shot immich-recent couchbox-immich --open recent
+shot immich-viewer-hud couchbox-immich --open viewer
+shot immich-viewer-clean couchbox-immich --open viewer --keys back
+shot immich-viewer-interval couchbox-immich --open viewer --keys right,right,ok
+shot immich-signin couchbox-immich --signin
+shot immich-signin-apikey couchbox-immich --signin-apikey
+shot immich-empty-memories couchbox-immich --open empty-memories
+shot immich-empty-recent couchbox-immich --open empty-recent
+shot immich-offline couchbox-immich --open offline
 # the Weather app with a made-up fortnight: Today, the 14 days, a day in detail (from an hour
 # picked on Today, and from the list), the alert, the radar (playing; paused a frame back, zoomed in)
 shot weather-today couchbox-weather
@@ -106,11 +120,19 @@ shot maps-google-places couchbox-maps
 shot maps-google-transit couchbox-maps --open 'to:{"place":{"name":"Airport","lat":37.6213,"lon":-122.379},"mode":"transit"}'
 shot maps-leave-by couchbox-maps --open 'leave:{"place":{"name":"Airport","address":"San Francisco International Airport","lat":37.6213,"lon":-122.379}}'
 unset COUCHBOX_MAPS_DEMO_GOOGLE
-# the home screen's Continue watching row under the apps (made-up items): the apps in focus, a
-# card in focus, and without anything to continue
+# the home screen (real HomeScreen.qml): apps, header focus, scrolled row, TileMenu, Move mode,
+# Continue watching, and 150%/200% interface scales
 shot home-continue couchbox-ontv
 shot home-continue-card couchbox-ontv --keys down,right
 shot home-continue-empty couchbox-ontv --empty
+shot home-header couchbox-ontv --keys up,right,right
+shot home-scrolled couchbox-ontv --keys right,right,right,right,right,right,right
+shot home-tilemenu couchbox-ontv --keys right,right,menu
+shot home-move couchbox-ontv --keys right,right,menu,ok,right
+shot home-150 couchbox-ontv --size 1280x720
+shot home-200 couchbox-ontv --size 960x540
+shot home-200-move couchbox-ontv --size 960x540 --keys right,right,menu,ok,right
+shot home-200-tilemenu couchbox-ontv --size 960x540 --keys right,right,menu
 shot home-away couchbox-ontv --away --keys down
 shot home-away-only couchbox-ontv --away --empty --keys down
 # Today at home: its card first in that row (in focus; with While you were out's before it)
@@ -279,6 +301,8 @@ shot edge-weather-hours-first couchbox-weather --keys down
 shot edge-weather-hours-far couchbox-weather --keys down,$r6,$r6,$r6
 shot edge-frigate-live-last couchbox-frigate --keys down,down,down,$r6
 shot edge-frigate-review-last couchbox-frigate --open review --keys $r6,down,down,down
+shot edge-immich-memories-last couchbox-immich --keys $r6
+shot edge-immich-recent-last couchbox-immich --open recent --keys $r6,down,down,down
 shot edge-spotify-home-far couchbox-spotify --keys down,$r6,$r6
 shot edge-spotify-artist-shelves couchbox-spotify --open artist:ar1 --keys down,down,down,right
 shot edge-maps-places-last couchbox-maps --keys $r6,down,down,down
@@ -301,6 +325,12 @@ dshot pair:failed,hotspot setup-hello-failed couchbox-setup --step 0
 dshot hotspot setup-hello-paired couchbox-setup --step 0
 dshot pair:searching setup-remote-looking couchbox-setup --step 1
 for st in prepare format copy finish; do dshot "install:$st" "setup-install-$st" couchbox-setup --step 2; done
+# Settings -> System -> Back up or restore settings: focused row, waiting QR, connected phone, confirm restore, restored toast
+shot settings-system-backup-row couchbox-settings --page system --in --wait 5000 --keys down,down,down,down,down
+dshot backup:waiting settings-system-backup-waiting couchbox-settings --page system --in --wait 5500 --keys down,down,down,down,down,ok
+dshot backup:connected settings-system-backup-connected couchbox-settings --page system --in --wait 6000 --keys down,down,down,down,down,ok
+dshot backup:confirm settings-system-backup-confirm couchbox-settings --page system --in --wait 6000 --keys down,down,down,down,down,ok
+dshot backup:restored settings-system-backup-restored couchbox-settings --page system --in --wait 7500 --keys down,down,down,down,down,ok,wait,ok
 # the keyboard (Name): its phone code is the card's, on the home network
 shot setup-keyboard couchbox-setup --step 5 --wait 15000 --keys ok,down,down,right,right,right,right,right,right,right,right,right,right,right,right,down
 # the remote's Back key on every app's pages: it goes back a level or closes the app

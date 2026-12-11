@@ -238,10 +238,44 @@ Item {
         visible: !card.box && card.captioned && !card.topic
         anchors { left: art.left; top: art.bottom; topMargin: 23 * Y.u }
         width: card.artW
-        // YouTube's lines, and the views and age from the video's page when its card left them out
-        readonly property var lines: (card.item.lines || []).length === 1 && Y.stats[card.item.id] ? card.item.lines.concat([Y.stats[card.item.id]]) : card.item.lines || []
+        // Read the caption here so saved Home cards and freshly loaded cards follow the same rules.
+        readonly property var supplied: card.item.lines || []
+        readonly property var fetched: Y.stats[card.item.id] || {}
+        readonly property var details: card.kind === "video" && visible ? videoDetails(supplied, fetched) : null
+        readonly property bool missingStats: !!details && (!details.views || !details.date)
+        readonly property var lines: {
+            if (!details) return supplied;
+            const stats = [details.views || fetched.views, details.date || fetched.date].filter(Boolean).join(" • ");
+            // Reserve the stats row while a channel-only card waits for the watch page.
+            return details.channel ? [details.channel, stats] : [stats];
+        }
+        function videoDetails(lines, watch) {
+            if (lines.length < 1 || lines.length > 2) return null;
+            let rest = lines[lines.length - 1].trim();
+            // TV shelves can put "NASA 1.3M 7d ago" in one line, omitting the usual separators.
+            const age = rest.match(/(?:^|[\s•]+)((?:(?:Streamed|Premiered)\s+)?\d+\s*(?:s|m|h|d|w|mo|y|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)$/i);
+            if (age) rest = rest.slice(0, age.index);
+            const count = rest.match(/(?:^|[\s•]+)(\d[\d,.]*[KMB]?(?:\s+views?)?|No views)$/i);
+            // Without a label or another stat, an ending like "Studio 54" can be a channel name.
+            // Treat an ambiguous compact count as views only if the watch page confirms it.
+            let views = "";
+            if (count) {
+                const token = count[1];
+                const labelled = /views?$/i.test(token);
+                const separate = count[0].includes("•") || (lines.length === 2 && count.index === 0);
+                const compactPair = age && /[KMB]$/i.test(token);
+                const prefix = rest.slice(0, count.index);
+                if (labelled || separate || compactPair || (watch.channel && prefix === watch.channel)) {
+                    views = labelled ? token : token + (token === "1" ? " view" : " views");
+                    rest = prefix;
+                }
+            }
+            // Preserve other second lines, such as a carousel's synopsis, verbatim.
+            if (lines.length === 2 && rest) return null;
+            return {channel: lines.length === 2 ? lines[0] : rest, views: views, date: age ? age[1] : ""};
+        }
         Timer {
-            running: card.on && card.item.type === "video" && (card.item.lines || []).length === 1 && !Y.shot
+            running: card.on && caption.missingStats && !Y.shot
             interval: 700
             onTriggered: Y.wantStats(card.item.id)
         }

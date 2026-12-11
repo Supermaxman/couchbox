@@ -141,6 +141,7 @@ STEPS: list[tuple[tuple[str, ...], Callable[[dict[str, Any]], None], str]] = [
             "media.jellyfin.url",
             "media.seerr.url",
             "media.frigate.url",
+            "media.immich.url",
             "time.timezone",
         ),
         _home,
