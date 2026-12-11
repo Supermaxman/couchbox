@@ -1,0 +1,394 @@
+"""Viewer selection, local preferences and cached Home through the native app's backend."""
+
+import json
+import runpy
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from couchbox.services import youtube, ytextras
+
+ROOT = Path(__file__).resolve().parents[2]
+PRIMARY, BRAND, OTHER = "first:", "first:studio", "second:"
+HOME = {"shelves": [{"items": [{"type": "short", "id": "s"}, {"type": "video", "id": "v"}]}]}
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6.QtQuick")
+    monkeypatch.setenv("QML_DISK_CACHE_PATH", str(tmp_path / "qt"))
+    app = runpy.run_path(str(ROOT / "bin/couchbox-yt"))
+    data = tmp_path / "youtube"
+    data.mkdir()
+    accounts = data / "accounts"
+    accounts.mkdir()
+    for aid, channels in (
+        ("first", [{"main": True, "name": "Primary"}, {"pageId": "studio", "name": "Studio"}]),
+        ("second", [{"main": True, "name": "Second"}]),
+    ):
+        (accounts / f"{aid}.json").write_text(json.dumps({"id": aid, "access_token": "fixture", "channels": channels}))
+    # An upgrade with both legacy values different from a fresh install.
+    (data / "settings.json").write_text(json.dumps({"hide_shorts": True, "autoplay": False, "cast": False}))
+    real = youtube.YouTube
+    monkeypatch.setattr(youtube, "YouTube", lambda **kw: real(str(data), **kw))
+    monkeypatch.setattr(real, "refresh_channels", lambda self: None)
+    instances = []
+
+    def start():
+        backend = app["Backend"](False)
+        instances.append(backend)
+        return backend
+
+    yield start
+    for backend in instances:
+        backend.local_pool.shutdown()
+        backend.pool.shutdown()
+        backend.worker.close()
+
+
+def use(backend, pid):
+    return backend.run("use", {"id": pid})["settings"]
+
+
+def set_pref(backend, key, value):
+    return backend.run("setting", {"key": key, "value": value})
+
+
+def pair(st):
+    return st["hide_shorts"], st["autoplay"]
+
+
+def test_existing_values_brand_guest_defaults_and_restart(native):
+    b = native()
+    saved = Path(b.settings.path).read_bytes()
+    assert pair(use(b, "first")) == (True, False)
+    use(b, BRAND)
+    set_pref(b, "hide_shorts", False)
+    set_pref(b, "autoplay", True)
+    for pid, expected in [(PRIMARY, (True, False)), (BRAND, (False, True)), (PRIMARY, (True, False)), (BRAND, (False, True))]:
+        assert pair(use(b, pid)) == expected
+    assert Path(b.settings.path).read_bytes() == saved
+
+    use(b, "")
+    set_pref(b, "autoplay", True)
+    b.run("profiles", {})  # visiting/canceling the picker
+    assert pair(b.run("settings", {})) == (True, True)
+    assert pair(use(b, "guest")) == (True, True)
+    assert pair(use(b, PRIMARY)) == (True, False)
+    assert pair(use(b, "guest")) == (True, False)
+    set_pref(b, "hide_shorts", False)
+    after = native()
+    assert pair(use(after, "guest")) == (True, False)
+    assert pair(use(after, BRAND)) == (False, True)
+    set_pref(after, "default.hide_shorts", False)
+    set_pref(after, "default.autoplay", True)
+    assert pair(use(after, PRIMARY)) == (False, True)
+    set_pref(after, "default.hide_shorts", True)
+    set_pref(after, "default.autoplay", False)
+    assert pair(use(after, BRAND)) == (False, True)
+    assert pair(set_pref(after, "viewing.reset", True)) == (True, False)
+
+
+def test_failed_or_late_writes_and_failed_selection_preserve_confirmed_viewer(native, monkeypatch):
+    b = native()
+    first = use(b, PRIMARY)
+    use(b, BRAND)
+    set_pref(b, "autoplay", True)
+    use(b, PRIMARY)
+    with pytest.raises(ValueError, match="viewer changed"):
+        b.run("setting", {"key": "hide_shorts", "value": False, "viewer_epoch": first["viewer_epoch"]})
+    assert pair(b.effective) == (True, False)
+
+    def full(*_args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(ytextras.os, "replace", full)
+        with pytest.raises(ValueError, match="save"):
+            set_pref(b, "autoplay", True)
+        with pytest.raises(OSError):
+            use(b, BRAND)
+        assert b.yt.profile["id"] == PRIMARY
+        assert b.yt.auth.last_profile() == PRIMARY
+
+    path = Path(b.viewing.path("first"))
+    path.write_text("{broken")
+    assert pair(use(b, OTHER)) == (True, False)
+    with pytest.raises(ValueError, match="read"):
+        use(b, BRAND)
+    assert b.yt.profile["id"] == OTHER
+    assert path.read_text() == "{broken"
+    assert b.run("settings", {})["viewer_epoch"] == b.viewer_epoch
+
+
+def test_removal_offline_preserves_unrelated_channels_and_tv_lock(native, monkeypatch):
+    b = native()
+    b.net.online = False
+    for pid in [PRIMARY, BRAND, OTHER]:
+        use(b, pid)
+        set_pref(b, "autoplay", True)
+    set_pref(b, "parent_code", "1234")
+    with pytest.raises(ValueError, match="parent code"):
+        set_pref(b, "restricted", True)
+    assert "parent_code" not in b.effective
+    with monkeypatch.context() as m:
+
+        def fail(_account):
+            raise PermissionError("cannot remove preferences")
+
+        m.setattr(ytextras.ViewingPreferences, "forget", lambda self, account: fail(account))
+        with pytest.raises(PermissionError):
+            b.run("signOut", {"account": "first"})
+    assert {p["id"] for p in b.yt.auth.profiles()} == {PRIMARY, BRAND, OTHER}
+    assert Path(b.viewing.path("first")).is_file()
+    assert b.run("signOut", {"account": "first"})["ok"]
+    assert not Path(b.viewing.path("first")).exists()
+    assert b.yt.profile["id"] == OTHER and b.run("settings", {})["autoplay"]
+    removed = b.run("signOut", {"account": "second"})
+    assert removed["profile"] is None and pair(removed["settings"]) == (True, False)
+    assert removed["settings"]["parent_lock"]
+    tv = Path(b.settings.path)
+    tv.write_text("corrupt")
+    with pytest.raises(ValueError, match="read"):
+        set_pref(b, "parent_code", "")
+    assert tv.read_text() == "corrupt"
+
+
+def test_first_home_reuses_only_the_confirmed_viewer_and_filter(native, monkeypatch):
+    b = native()
+    use(b, PRIMARY)
+    monkeypatch.setattr(b.yt, "home", lambda: HOME)
+    assert b.home()["shelves"][0]["items"] == [HOME["shelves"][0]["items"][1]]
+    cache = Path(b.home_file())
+    set_pref(b, "hide_shorts", False)
+    assert b.home_cached()["page"] == HOME  # the previously filtered-out Short returns even offline
+    use(b, BRAND)
+    assert b.home_cached() == {}
+    Path(b.home_file()).write_bytes(cache.read_bytes())  # wrong identity
+    assert b.home_cached() == {}
+    Path(b.home_file()).write_text(json.dumps(HOME))  # a pre-upgrade, already-filtered copy
+    assert b.home_cached() == {}
+    assert b.run("use", {"id": PRIMARY})["homeCopy"] == HOME
+    set_pref(b, "restricted", True)
+    assert b.home_cached() == {}
+
+
+def test_delayed_home_cannot_replace_another_viewers_copy_even_after_switching_back(native, monkeypatch):
+    b = native()
+    use(b, PRIMARY)
+    fetching = threading.Event()
+    finish = threading.Event()
+
+    def delayed():
+        fetching.set()
+        assert finish.wait(5)
+        return HOME
+
+    monkeypatch.setattr(b.yt, "home", delayed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(b.home)
+        assert fetching.wait(5)
+        try:
+            for pid in (BRAND, PRIMARY, BRAND):
+                use(b, pid)
+        finally:
+            finish.set()
+        with pytest.raises(ValueError, match="changed"):
+            old.result(timeout=5)
+    assert not list(Path(b.yt.dir).glob("home-*.json"))
+
+
+@pytest.fixture
+def demo_window(tmp_path, monkeypatch):
+    """Load QML with invented channels, temporary storage and the local stand-in player."""
+    pytest.importorskip("PySide6.QtQuick")
+    from PySide6.QtCore import QEvent, Qt, QUrl
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
+    from PySide6.QtQml import QQmlApplicationEngine
+
+    from couchbox import keyguard
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("QT_QUICK_BACKEND", "software")
+    monkeypatch.setenv("QML_DISK_CACHE_PATH", str(tmp_path / "qt"))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    module = runpy.run_path(str(ROOT / "bin/couchbox-yt"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(youtube.YouTube, "__init__", lambda *_a, **_kw: pytest.fail("demo opened a real credential store"))
+    backend = module["Backend"](True)
+    control = module["Control"](backend)
+    guard = keyguard.KeyGuard()
+    engine = QQmlApplicationEngine()
+    engine.addImportPath(str(ROOT / "ui"))
+    engine.addImportPath(str(ROOT / "ui/stubs"))
+    ctx = engine.rootContext()
+    for key, value in {"backend": backend, "control": control, "keyfilter": guard, "hasVideo": False, "demo": True}.items():
+        ctx.setContextProperty(key, value)
+    monkeypatch.setattr(
+        backend.yt, "home", lambda: {"shelves": [backend.yt._shelf("Videos", 0), backend.yt._shelf("Shorts", 4, kind="short")]}
+    )
+    real_watch = backend.yt.watch
+    monkeypatch.setattr(backend.yt, "watch", lambda vid: dict(real_watch(vid), countdown=1))
+    engine.load(QUrl.fromLocalFile(str(ROOT / "ui/youtube/Main.qml")))
+    win = engine.rootObjects()[0]
+
+    def wait_for(check):
+        for _ in range(400):
+            app.processEvents()
+            if check():
+                return
+            time.sleep(0.01)
+        pytest.fail(f"TV did not reach expected state: {win.focusState().toVariant()}")
+
+    def press(*keys):
+        for key in keys:
+            for event in (QEvent.KeyPress, QEvent.KeyRelease):
+                QGuiApplication.sendEvent(win, QKeyEvent(event, key, Qt.NoModifier))
+            app.processEvents()
+
+    try:
+        wait_for(lambda: win.focusState().toVariant()["profile"] == "demo1:" and win.focusState().toVariant()["detail"].get("loaded"))
+        yield win, backend, control, wait_for, press
+    finally:
+        win.close()
+        backend.local_pool.shutdown()
+        backend.pool.shutdown()
+
+
+def test_remote_settings_and_unqueued_player_end_for_two_channels(demo_window):
+    """Drive Settings and the picker with remote keys, then let the demo video end."""
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
+
+    win, backend, control, wait_for, press = demo_window
+    down, right, ok, back = Qt.Key_Down, Qt.Key_Right, Qt.Key_Return, Qt.Key_Escape
+    first, brand = "demo1:", "demo1:brand1"
+    win.openTarget("settings")
+    wait_for(lambda: win.focusState().toVariant()["detail"].get("item") == "accounts")
+    press(down)
+    wait_for(lambda: win.focusState().toVariant()["detail"].get("item") == "viewing")
+    press(right, ok)
+    wait_for(lambda: backend.effective["hide_shorts"])
+    press(down, ok)
+    wait_for(lambda: not backend.effective["autoplay"])
+    press(down, ok, back)
+    assert pair(backend.effective) == (True, False)
+    for pid, autoplay in [(brand, True), (first, False), (brand, True)]:
+        win.openTarget("profiles")
+        wait_for(
+            lambda: (
+                win.focusState().toVariant()["detail"].get("area") == "row"
+                and win.focusState().toVariant()["detail"].get("id") == backend.yt.profile["id"]
+            )
+        )
+        press(right, ok)
+        wait_for(lambda: win.focusState().toVariant()["profile"] == pid and control.state.get("page") == "home")
+        assert pair(backend.effective) == (not autoplay, autoplay)
+        wait_for(lambda: backend.shown.get("op") == "home")
+        cards = [card for shelf in backend.shown["page"]["shelves"] for card in shelf["items"]]
+        assert any(card.get("type") == "short" for card in cards) == autoplay
+        win.openTarget("video:demo0000003@3599")
+        wait_for(lambda: win.focusState().toVariant()["detail"].get("ending"))
+        countdown = QEventLoop()
+        QTimer.singleShot(1600, countdown.quit)
+        countdown.exec()
+        state = win.focusState().toVariant()
+        assert state["queue"] == 0
+        if autoplay:
+            wait_for(lambda: control.state.get("videoId") == "demo0000004")
+        else:
+            assert state["detail"]["ending"] and control.state.get("videoId") == "demo0000003"
+        win.openTarget("home")
+
+    win.openTarget("as:" + first)
+    wait_for(lambda: win.focusState().toVariant()["profile"] == first and control.state.get("page") == "home")
+    win.openTarget("settings")
+    press(down, right, down, down, ok)
+    assert win.focusState().toVariant()["detail"]["confirm"] == "viewing.reset"
+    press(down, ok)
+    wait_for(lambda: pair(backend.effective) == (False, True))
+
+
+@pytest.mark.parametrize("guest", [False, True], ids=["brand-channel", "guest"])
+def test_retry_keeps_focus_on_the_viewer_whose_selection_failed(demo_window, monkeypatch, guest):
+    from PySide6.QtCore import QObject, Qt
+
+    win, backend, control, wait_for, press = demo_window
+    picker = win.findChild(QObject, "profiles")
+    requested = "" if guest else "demo1:brand1"
+    area = "guest" if guest else "row"
+    real_get = backend.viewing.get
+
+    def unavailable(profile):
+        if (profile or {}).get("id", "") == requested:
+            raise ValueError("Couldn’t read viewing preferences.")
+        return real_get(profile)
+
+    win.appendPhoneVideo("demo0000002", 0)
+    previous_session = control.queue_session
+    win.openTarget("profiles")
+    wait_for(lambda: picker.property("loaded") and picker.property("count") > 1)
+    if guest:
+        press(Qt.Key_Down, Qt.Key_Down)
+    else:
+        press(Qt.Key_Right)
+    with monkeypatch.context() as patch:
+        patch.setattr(backend.viewing, "get", unavailable)
+        refreshed = threading.Event()
+        picker.profilesChanged.connect(refreshed.set)
+        press(Qt.Key_Return)
+        wait_for(lambda: refreshed.is_set() and "Couldn’t read" in win.focusState().toVariant()["toast"])
+        state = win.focusState().toVariant()
+        assert state["profile"] == "demo1:" and control.state["page"] == "profiles"
+        assert state["queue"] == 1 and control.queue_session != previous_session
+        assert state["detail"]["area"] == area
+        if not guest:
+            assert state["detail"]["id"] == requested
+    press(Qt.Key_Return)
+    wait_for(lambda: control.state["page"] == "home" and win.focusState().toVariant()["profile"] == requested)
+    assert win.focusState().toVariant()["queue"] == 0
+
+
+def test_guest_player_shortcut_and_picker_cancel(demo_window):
+    from PySide6.QtCore import Qt
+
+    win, backend, _, wait_for, press = demo_window
+    down, right, ok, back = Qt.Key_Down, Qt.Key_Right, Qt.Key_Return, Qt.Key_Escape
+
+    def detail():
+        return win.focusState().toVariant()["detail"]
+
+    win.openTarget("as:guest")
+    wait_for(lambda: not win.focusState().toVariant()["profile"] and detail().get("loaded"))
+    win.openTarget("video:demo0000003")
+    wait_for(lambda: detail().get("height", 0) > 0)
+    for _ in range(12):
+        if detail()["button"] == "settings":
+            break
+        press(right)
+    assert detail()["button"] == "settings"
+    press(ok)
+    for _ in range(8):
+        if detail()["panelItem"] == "Autoplay next video":
+            break
+        press(down)
+    assert detail()["panelItem"] == "Autoplay next video"
+    press(ok)
+    wait_for(lambda: backend.effective["autoplay"] is False)
+    win.openTarget("settings")
+    press(down, right, down)
+    assert detail()["row"] == "autoplay" and not detail()["on"]
+    win.openTarget("profiles")
+    wait_for(lambda: detail().get("count", 0) > 0)
+    press(back)
+    assert not win.property("picking")
+    assert pair(backend.effective) == (False, False)
+    win.openTarget("as:demo1:")
+    wait_for(lambda: win.focusState().toVariant()["profile"] == "demo1:")
+    assert backend.effective["autoplay"]
+    win.openTarget("as:guest")
+    wait_for(lambda: not win.focusState().toVariant()["profile"])
+    assert backend.effective["autoplay"]

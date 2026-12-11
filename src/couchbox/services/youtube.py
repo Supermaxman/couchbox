@@ -1439,9 +1439,9 @@ class YouTube:
         if pid and pid != "guest" and not prof:
             raise YouTubeError("That profile isn't on this TV any more.")
         with self.lock:
+            self.auth.set_last_profile(prof["id"] if prof else "guest")
             self.profile = prof or {}
             self.cache.clear()
-        self.auth.set_last_profile(self.profile.get("id", "") or "guest")
         return {"profile": self.profile or None}
 
     def refresh_channels(self) -> None:
@@ -1509,7 +1509,7 @@ class YouTube:
 
     def call(self, ep: str, body: dict[str, Any], cache: bool = True, as_client: dict | None = None) -> dict[str, Any]:
         prof = self.profile
-        key = prof.get("id", "") + ep + json.dumps(body, sort_keys=True) + json.dumps(as_client or {})
+        key = json.dumps([prof.get("id", ""), self.restricted, ep, body, as_client], sort_keys=True)
         hit = self.cache.get(key)
         if cache and hit and time.time() - hit[0] < CACHE_SECONDS:
             return hit[1]
@@ -2099,6 +2099,7 @@ class Demo(YouTube):
     def __init__(self, profile: str = "demo1:"):
         self.dir = ""
         self.client = dict(TV_CLIENT, hl="en", gl="US")
+        self.removed_accounts = set()
         self.recent = ["paper bridge", "coastal trail", "sourdough"]
         self.profile = next((dict(p) for p in DEMO_PROFILES if p["id"] == profile), {})
         self.state = {"likes": {}, "subs": {DEMO_CHANNELS[0][0]: "personalized"}, "saved": {"WL": set()}}
@@ -2107,7 +2108,7 @@ class Demo(YouTube):
 
     def profiles(self):
         return {
-            "profiles": [dict(p) for p in DEMO_PROFILES],
+            "profiles": [dict(p) for p in DEMO_PROFILES if p["account"] not in self.removed_accounts],
             "last": self.profile.get("id", "guest"),
             "current": self.profile.get("id", ""),
         }
