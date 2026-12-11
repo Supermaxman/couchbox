@@ -23,7 +23,7 @@ Item {
 
     function rowHeight(i) {
         const o = options[i];
-        return o && o.sub ? Math.max(rowH, subRowH) : rowH;
+        return o && (o.sub || o.reserveSub) ? Math.max(rowH, subRowH) : rowH;
     }
     // a row's top: the rows above it, and the headings at or above it
     function rowY(i) {
@@ -116,7 +116,9 @@ Item {
                 Text {
                     visible: !!r.modelData.sub
                     width: parent.width
-                    text: r.modelData.sub || ""; elide: Text.ElideRight
+                    text: r.modelData.sub || ""
+                    textFormat: r.modelData.reserveSub ? Text.PlainText : Text.AutoText
+                    elide: r.modelData.reserveSub ? Text.ElideMiddle : Text.ElideRight
                     color: r.subInk; font.family: Y.font; font.pixelSize: 22 * Y.u
                 }
             }

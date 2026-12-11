@@ -17,6 +17,10 @@ FocusScope {
     property string mode: "main"              // main | playlists | share
     property var playlists: []                // Save to playlist's: [{id, title, saved}]
     property var shared: ({})                 // Share's: {url, qr}
+    property bool movieOffered: false
+    property string movieStage: ""            // checking | found | opening, only for this card
+    property string movieLabel: ""
+    property int movieSerial: 0
     readonly property bool video: !!item && (item.type === "video" || item.type === "live" || item.type === "short")
     // the card's own feedback options, else the panel's (asked for on OK's press), else, while they
     // come, their places (a token-less option: sent once it comes)
@@ -45,6 +49,11 @@ FocusScope {
             o.push({key: "later", label: "Save to Watch later", icon: "history"});
             o.push({key: "playlist", label: "Save to playlist", icon: "playlist-add"});
         }
+        if (movieOffered && Y.settings.restricted === false) {
+            const labels = {checking: "Checking Movies & TV…", found: "Open in Movies & TV", opening: "Opening Movies & TV…"};
+            o.push({key: "trailerMovie", label: labels[movieStage] || "Find movie in Movies & TV", sub: movieLabel,
+                    reserveSub: true, icon: movieLabel ? "chevron" : "search"});
+        }
         const kinds = [["remove_history", "Remove from watch history"], ["not_interested", "Not interested"], ["no_channel", "Don't recommend channel"]];
         for (const k of kinds) {
             const f = fb(k[0]);
@@ -57,6 +66,9 @@ FocusScope {
     signal picked(string key, var item)       // what the app does: next, queue, channel
     function open(it, back) {
         if (!it) return;
+        clearMovie();
+        movieOffered = it.type === "video" && !it.live && Y.settings.restricted === false
+                       && backend.offersTrailerLookup(it.title || "", it.id || "");
         item = it; index = 0; returnFocus = back; mode = "main";
         if (!options.length) return;
         Y.warmMenu(it);                        // (asked for on OK's press already: here for the Menu key)
@@ -66,12 +78,59 @@ FocusScope {
         rise.restart();
         forceActiveFocus();
     }
-    function close() {
+    function close(restoreFocus) {
+        clearMovie();
         rise.stop();
         shut.restart();
         mode = "main";
-        if (returnFocus) returnFocus.forceActiveFocus();
+        if (restoreFocus !== false && returnFocus) returnFocus.forceActiveFocus();
     }
+    function clearMovie() {
+        if (movieStage) backend.cancelTrailerLookup();
+        movieDeadline.stop();
+        movieSerial++;
+        movieStage = ""; movieLabel = "";
+    }
+    function movieFailed(message) {
+        close();
+        Y.toast(message);
+    }
+    function pickMovie() {
+        if (movieStage === "found") {
+            movieStage = "opening";
+            backend.openTrailerMovie(movieSerial);
+        } else if (!movieStage) {
+            movieStage = "checking";
+            movieDeadline.restart();
+            backend.findTrailerMovie(++movieSerial, item.title, item.id);
+        }
+    }
+    Timer {
+        id: movieDeadline
+        interval: 8000
+        onTriggered: menu.movieFailed("Couldn't reach the movie catalog. Try again later.")
+    }
+    Connections {
+        target: backend
+        function onTrailerResult(serial, result) {
+            if (serial !== menu.movieSerial || !menu.shown || !menu.movieStage) return;
+            movieDeadline.stop();
+            if (result.error) menu.movieFailed(result.error);
+            else if (result.opened) menu.close();
+            else { menu.movieLabel = result.title + " (" + result.year + ")"; menu.movieStage = "found"; }
+        }
+    }
+    Connections {
+        target: Y
+        function onProfileChanged() { if (menu.movieStage) menu.close(menu.activeFocus); }
+        function onSettingsChanged() { if (menu.movieStage && Y.settings.restricted !== false) menu.close(menu.activeFocus); }
+    }
+    Connections {
+        target: menu.Window.window
+        function onActiveChanged() { if (!menu.Window.window.active && menu.movieStage) menu.close(menu.activeFocus); }
+    }
+    onActiveFocusChanged: if (!activeFocus && movieStage) close(false)
+    onIndexChanged: if (movieStage && (options[index] || {}).key !== "trailerMovie") clearMovie()
     readonly property bool shown: visible && activeFocus
     ParallelAnimation {
         id: rise
@@ -110,6 +169,7 @@ FocusScope {
     function pick() {
         const o = options[index], it = item;
         if (!o) return;
+        if (o.key === "trailerMovie") { pickMovie(); return; }
         if (o.key === "channel" && !it.channelId) {   // (the card didn't say whose it is: its watch page does)
             close();
             Y.call("watch", {id: it.id}, r => { const c = ((r || {}).video || {}).channelId; if (c) picked("channel", Object.assign({}, it, {channelId: c})); else Y.toast("No channel for this video."); },
@@ -187,6 +247,7 @@ FocusScope {
         MenuRows {
             width: parent.width
             options: menu.options
+            gap: (menu.movieOffered && options.length >= 9 ? 8 : 14) * Y.u
             index: menu.index
             focused: menu.activeFocus || shut.running   // (kept while it fades out)
             visible: menu.mode !== "share"
