@@ -36,8 +36,10 @@ FocusScope {
         }, () => { page.loaded = true; });   // (no profiles to show: Add account and Watch as guest still work)
     }
 
+    property bool busy: false
     property bool loaded: false               // (until the profiles come, OK would be on Add account: nothing)
     Keys.onPressed: e => {
+        if (busy) { e.accepted = true; return; }
         const k = e.key;
         if (!loaded && k !== Qt.Key_Escape && k !== Qt.Key_Back) { e.accepted = true; return; }
         if (k === Qt.Key_Escape || k === Qt.Key_Back) {
