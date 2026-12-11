@@ -245,8 +245,8 @@ shot yt-playlist couchbox-yt --open playlist:PLdemo123
 shot settings-apps-youtube couchbox-settings --page apps --in --wait 4500 --keys down,down,down,ok
 # ... M4: Settings' SponsorBlock rows (switches), the player skipping a sponsor (the notice, OK to
 # undo) and the bar with the segments in SponsorBlock's colours
-shot yt-settings-sponsorblock couchbox-yt --open settings --keys down,down,down,ok
-shot yt-settings-captions couchbox-yt --open settings --keys down,down,down,down,down,down,down,right
+shot yt-settings-sponsorblock couchbox-yt --open settings --keys down,down,down,down,down,down,down,down,down,down,down,down,down,down,ok
+shot yt-settings-captions couchbox-yt --open settings --keys down,down,down,down,down,down,down,down,down,right
 shot yt-player-sponsor-skip couchbox-yt --open video:demo0000003@1799 --keys wait:3
 shot yt-player-segments couchbox-yt --open video:demo0000003@1700 --keys up
 # focus at the edges: the first, last and bottom cards and rows (each shot also fails if a

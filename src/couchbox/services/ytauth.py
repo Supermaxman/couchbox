@@ -29,6 +29,8 @@ from typing import Any
 
 import requests
 
+from couchbox.services.ytextras import ViewingPreferences
+
 # The OAuth client of YouTube's TV app (Leanback), as published in its player JavaScript and used by
 # SmartTube and, until 2024, yt-dlp: public knowledge, not a secret of this project.
 CLIENT_ID = "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com"
@@ -218,10 +220,15 @@ class Auth:
             "channels": channels,
             "added": time.time(),
         }
-        old = self.account(acct["id"])
-        if old and not acct["refresh_token"]:
-            acct["refresh_token"] = old.get("refresh_token", "")
-        _write(self._path(acct["id"]), acct)
+        with self.lock:
+            path = self._path(acct["id"])
+            if not os.path.exists(path):
+                # A power loss after removing the old login must not restore its preferences.
+                ViewingPreferences(self.dir).forget(acct["id"])
+            old = self.account(acct["id"])
+            if old and not acct["refresh_token"]:
+                acct["refresh_token"] = old.get("refresh_token", "")
+            _write(path, acct)
         return acct
 
     def _path(self, aid: str) -> str:
@@ -240,25 +247,39 @@ class Auth:
         return sorted(out, key=lambda a: a.get("added", 0))
 
     def remove(self, aid: str) -> None:
-        try:
-            os.remove(self._path(aid))
-        except OSError:
-            pass
+        if not aid or "/" in aid:
+            raise ValueError("Unknown account.")
+        with self.lock:
+            path = self._path(aid)
+            try:
+                with open(path) as f:
+                    previous = json.load(f)
+                os.remove(path)
+            except FileNotFoundError:
+                previous = None
+            try:
+                ViewingPreferences(self.dir).forget(aid)
+            except OSError:
+                if previous is not None:
+                    _write(path, previous)
+                raise
 
     def save_channels(self, aid: str, channels: list[dict[str, Any]]) -> None:
-        a = self.account(aid)
-        if a and channels:
-            a["channels"] = channels
-            main = next((c for c in channels if c.get("main")), channels[0])
-            a["name"], a["email"] = main.get("name", a.get("name", "")), main.get("email", a.get("email", ""))
-            _write(self._path(aid), a)
+        with self.lock:
+            a = self.account(aid)
+            if a and channels:
+                a["channels"] = channels
+                main = next((c for c in channels if c.get("main")), channels[0])
+                a["name"], a["email"] = main.get("name", a.get("name", "")), main.get("email", a.get("email", ""))
+                _write(self._path(aid), a)
 
     def expire(self, aid: str) -> None:
         """YouTube refused the access token: the next token() renews it."""
-        a = self.account(aid)
-        if a:
-            a["expires_at"] = 0
-            _write(self._path(aid), a)
+        with self.lock:
+            a = self.account(aid)
+            if a:
+                a["expires_at"] = 0
+                _write(self._path(aid), a)
 
     def token(self, aid: str) -> str:
         """The account's access token, refreshed when it's (nearly) out of date."""
@@ -316,7 +337,8 @@ class Auth:
         _write(os.path.join(self.dir, "profile.json"), {"id": pid})
 
     def set_premium(self, aid: str, premium: bool) -> None:
-        a = self.account(aid)
-        if a and a.get("premium") != premium:
-            a["premium"] = premium
-            _write(self._path(aid), a)
+        with self.lock:
+            a = self.account(aid)
+            if a and a.get("premium") != premium:
+                a["premium"] = premium
+                _write(self._path(aid), a)
