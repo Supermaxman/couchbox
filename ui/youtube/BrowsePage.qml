@@ -74,7 +74,6 @@ FocusScope {
         id: header
         x: Y.left
         width: parent.width - Y.left
-        onSearchAsked: Y.search("")
         onDown: if (feed.count) feed.forceActiveFocus()
     }
     Feed {

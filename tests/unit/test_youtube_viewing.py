@@ -352,6 +352,57 @@ def test_retry_keeps_focus_on_the_viewer_whose_selection_failed(demo_window, mon
     assert win.focusState().toVariant()["queue"] == 0
 
 
+def test_viewer_picker_from_contextual_search(demo_window):
+    """Cancel returns to the same results. Choosing a viewer starts their own Home."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtQuick import QQuickItem
+
+    win, backend, control, wait_for, press = demo_window
+    up, down, right, ok, back = Qt.Key_Up, Qt.Key_Down, Qt.Key_Right, Qt.Key_Return, Qt.Key_Escape
+
+    def state():
+        return win.focusState().toVariant()
+
+    def open_picker():
+        previous_session = control.queue_session
+        win.openTarget("profiles")
+        wait_for(lambda: state()["shown"] and state()["focus"].endswith("/profiles") and state()["detail"].get("count", 0) > 1)
+        assert not win.findChild(QQuickItem, "guide").isVisible()
+        assert control.queue_session != previous_session
+
+    win.openTarget("settings")
+    wait_for(lambda: state()["detail"].get("item") == "accounts")
+    press(down, right, ok)
+    wait_for(lambda: backend.effective["hide_shorts"])
+    press(down, ok)
+    wait_for(lambda: not backend.effective["autoplay"])
+    win.openTarget("home")
+    wait_for(lambda: state()["detail"].get("loaded"))
+    press(up, ok)
+    wait_for(lambda: state()["focus"].endswith("/search/keys") and state()["detail"].get("area") == "list")
+    press(ok)
+    wait_for(lambda: state()["focus"].endswith("/search/results") and state()["card"])
+    result = state()["card"]["id"]
+    query = state()["detail"]["query"]
+    win.appendPhoneVideo("demo0000002", 90)
+
+    open_picker()
+    press(back)
+    wait_for(lambda: state()["shown"] and state()["focus"].endswith("/search/results"))
+    assert state()["card"]["id"] == result and state()["detail"]["query"] == query
+    assert state()["queue"] == 1 and pair(backend.effective) == (True, False)
+
+    open_picker()
+    press(right, ok)
+    wait_for(lambda: state()["profile"] == "demo1:brand1" and state()["detail"].get("loaded"))
+    assert state()["section"] == "home" and state()["queue"] == 0 and pair(backend.effective) == (False, True)
+    press(up, ok)
+    wait_for(lambda: state()["shown"] and state()["focus"].endswith("/search/keys"))
+    assert state()["detail"]["query"] == ""
+    press(back)
+    wait_for(lambda: state()["focus"].endswith("/home/searchButton"))
+
+
 def test_guest_player_shortcut_and_picker_cancel(demo_window):
     from PySide6.QtCore import Qt
 

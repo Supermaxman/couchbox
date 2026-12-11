@@ -39,10 +39,10 @@ FocusScope {
     // the position, read four times a second as well as on mpv's notices: the clock and the bar
     // follow from the first frame
     property real pos: video.position
-    Timer { interval: 250; repeat: true; running: player.visible && !!player.s
+    Timer { interval: 250; repeat: true; running: player.ownsPlayback && player.visible && !!player.s
             onTriggered: { player.pos = video.position; if (player.mode !== "hidden") player.cached = video.cacheTime(); } }
     property real cached: 0                    // how far mpv has read ahead (the bar's lighter part)
-    Connections { target: video; function onPositionChanged() { player.pos = video.position; player.sponsorCheck(); } }
+    Connections { target: video; enabled: player.ownsPlayback; function onPositionChanged() { player.pos = video.position; player.sponsorCheck(); } }
 
     // ------------------------------------------------------------------ SponsorBlock
     property var segments: []
@@ -81,6 +81,11 @@ FocusScope {
     property string mode: "controls"           // hidden | bar | chapters | controls | captionSize | related
     property int button: 4                     // the focused control (index into controls: 4 = play)
     readonly property var video: Y.video
+    readonly property bool ownsPlayback: Y.playbackOwner === player
+    property bool fromSearch: false
+    property var returnPlayback: null
+    property string playbackProfile: ""
+    property int playbackGeneration: 0
     readonly property var v: meta.video || {}
     readonly property bool live: !!(s && s.live) || !!v.live || seed.type === "live"
     readonly property var chapters: meta.chapters && meta.chapters.length ? meta.chapters : s ? s.chapters || [] : []
@@ -127,7 +132,7 @@ FocusScope {
     readonly property bool watching: !!s && !video.paused && !video.ended
     readonly property string label: brandTitle || v.title || (s ? s.title : "") || seed.title || ""
     property string panel: ""                  // "" | channel | notify | save | description | comments | settings | quality | speed | captions | captions_translate | caption_style | cs_* | audio
-    readonly property bool momentEligible: !!s && !live && !preparing && !ending && !video.ended && !!video.hasFrame && !!video.seekable && duration > 0
+    readonly property bool momentEligible: ownsPlayback && !!s && !live && !preparing && !ending && !video.ended && !!video.hasFrame && !!video.seekable && duration > 0
     readonly property var momentTrack: {
         if (!s) return null;
         const tracks = s.captions || [];
@@ -140,7 +145,7 @@ FocusScope {
         return preferredCaptions(tracks);
     }
     property int streamGeneration: 0
-    readonly property string momentScope: JSON.stringify([cpn, streamGeneration, videoId, Y.profile ? Y.profile.id : "", Y.profile ? Y.profile.account : "",
+    readonly property string momentScope: JSON.stringify([cpn, streamGeneration, playbackGeneration, videoId, Y.profile ? Y.profile.id : "", Y.profile ? Y.profile.account : "",
                                                          captionsOn, momentTrack ? momentTrack.url : ""])
     property string displaySource: ""   // only the active playback's original, normally fetched display track
     property string openedMomentScope: ""
@@ -168,9 +173,16 @@ FocusScope {
     signal openChannel(string id)
 
     property bool preparing: false
+    // A late stream or caption reply must not change the result now playing,
+    // even if the viewer has already returned to the same original video.
+    function playbackCall(op, args, done, fail) {
+        const generation = playbackGeneration;
+        const current = () => player && player.ownsPlayback && player.playbackGeneration === generation;
+        Y.call(op, args, r => { if (current()) done(r); }, (e, r) => { if (current()) fail(e, r); });
+    }
     Timer { id: retryStream; interval: 4000; onTriggered: if (player.preparing && !player.s) player.requestStream(player.videoId) }
     function requestStream(id) {
-        Y.call("stream", {id: id}, r => {
+        playbackCall("stream", {id: id}, r => {
             if (!player || player.videoId !== id) return;
             preparing = false;
             s = r;
@@ -188,6 +200,9 @@ FocusScope {
     }
 
     function start(id, at) {
+        playbackGeneration++;
+        returnPlayback = null;
+        playbackProfile = Y.viewerId;
         if (s && reported) report(video.ended ? "end" : "pause");
         if (s) video.stop();
         pictured = false;
@@ -212,7 +227,10 @@ FocusScope {
         Y.call("segments", {id: id}, r => { if (player && player.videoId === id) player.segments = r.segments || []; }, () => {});
         if (Y.settings.dearrow) Y.call("branding", {id: id}, r => { if (player && player.videoId === id) player.brandTitle = r.title || ""; }, () => {});
         if (Y.settings.dislikes) Y.call("votes", {id: id}, r => { if (player && player.videoId === id && r.dislikes !== undefined) player.dislikes = r.dislikes; }, () => {});
-        Y.call("watch", {id: id}, r => {
+        requestWatch(id);
+    }
+    function requestWatch(id) {
+        playbackCall("watch", {id: id}, r => {
             if (!player || player.videoId !== id) return;
             meta = r;
             watchKnown = true;
@@ -240,36 +258,72 @@ FocusScope {
     }
     function begin() {
         beginWaiting = false; beginLater.stop();
-        if (s.url.indexOf("demo://") === 0) video.load(s.url, startAt);
-        else video.loadWith(s.url, startAt, s.opts || "");
+        const saved = returnPlayback;
+        returnPlayback = null;
+        const options = [s.opts, saved && startAt > 0 ? "hr-seek=yes" : "", saved && saved.paused ? "pause=yes" : ""].filter(Boolean).join(",");
+        video.loadWith(s.url, startAt, options);
+        if (saved && saved.paused) video.setPaused(true);
         if (video.setLoop) video.setLoop(repeatVideo);
         autoCaptionsLater.restart();
         begin2();
     }
     property int waitLeft: 0
     Timer {
-        interval: 1000; repeat: true; running: player.waitLeft > 0
+        interval: 1000; repeat: true; running: player.ownsPlayback && player.waitLeft > 0
         onTriggered: { player.waitLeft--; if (player.waitLeft <= 0) player.begin(); }
     }
     property bool resumeOnReturn: false
     function leaveFor() { resumeOnReturn = !video.paused && !video.ended; video.setPaused(true); }
+    function suspendPlayback() {
+        returnPlayback = {position: s && video.duration > 0 ? video.position : startAt,
+                          paused: !!s && video.paused && !resumeOnReturn, playlist: Y.playlist};
+        resumeOnReturn = false;
+        playbackGeneration++;
+        retryStream.stop(); beginLater.stop(); liveGo.stop(); autoCaptionsLater.stop(); hide.stop(); endScreen.stopCount();
+        Y.playlist = null;
+        releasePlayback();
+    }
+    Connections {
+        target: Y
+        function onClearViewerQueues() { if (player.returnPlayback) player.returnPlayback.playlist = null; }
+    }
     StackView.onDeactivating: closeMoment()
-    StackView.onActivated: { if (resumeOnReturn) { resumeOnReturn = false; video.setPaused(false); } showControls(); }
-    Component.onCompleted: { video.setRateHold(true); start(videoId, startAt); }
+    StackView.onActivated: {
+        if (returnPlayback && !ownsPlayback) {
+            Y.playbackOwner = player;
+            startAt = returnPlayback.position;
+            Y.playlist = returnPlayback.playlist;
+            video.setRateHold(true);
+            video.setSpeed(speed);
+            if (!watchKnown) requestWatch(videoId);
+            if (!s) requestStream(videoId);
+            else if (!waitLeft) { begin(); restoreCaptions(); }
+        } else if (ownsPlayback && resumeOnReturn) { resumeOnReturn = false; video.setPaused(false); }
+        showControls();
+    }
+    Component.onCompleted: { Y.playbackOwner = player; video.setRateHold(true); start(videoId, startAt); }
     function noteSeen() {
         if (videoId && s && !s.live && duration > 0 && pos > 0) Y.noteSeen(videoId, video.ended ? 1 : pos / duration);
     }
-    Component.onDestruction: {
+    function releasePlayback() {
+        // A profile change clears the stack after selecting the new viewer.
+        if (playbackProfile === Y.viewerId) {
+            noteSeen();
+            if (s && reported) report(video.ended ? "end" : "pause");
+        }
+        Y.playbackOwner = null;
         video.setRateHold(false);
         if (video.setLoop) video.setLoop(false);
         video.setSubtitleShown(true);
-        noteSeen();
-        if (s && reported) report(video.ended ? "end" : "pause");
+        if (speed !== 1) video.setSpeed(1);
         Y.videoSide = false;
         video.stop();
         if (typeof mpris !== "undefined" && mpris) mpris.update(false, false, "", "", 0, 0);
     }
+    Component.onDestruction: if (ownsPlayback) releasePlayback()
+    StackView.onRemoved: if (ownsPlayback) releasePlayback()
     function upNext() {
+        if (!castOwned && Y.queueAuto && Y.playlist.length) return {item: Y.playlist[0], queued: true, playlist: true};
         if (!castOwned && Y.queue.length) return {item: Y.queue[0], queued: true};
         const rel = meta.related || [];
         const n = rel.find(x => x.id === meta.next) || rel[0];
@@ -279,7 +333,11 @@ FocusScope {
         const n = upNext();
         if (!n) { finished(); return; }
         noteSeen();
-        if (n.queued) Y.queue = Y.queue.slice(1);
+        if (n.playlist) Y.playlist = Y.playlist.slice(1);
+        else {
+            Y.playlist = null;                 // leaving the playlist's last video
+            if (n.queued) Y.queue = Y.queue.slice(1);
+        }
         seed = n.item;
         askContinue = !Y.settings.block_continue && Date.now() - Y.lastKey > 2 * 3600 * 1000;
         start(n.item.id, n.item.phoneStart || 0);
@@ -297,7 +355,7 @@ FocusScope {
         endScreen.seconds = meta.countdown || 5;
         ending = true;
         endScreen.begin();
-        Qt.callLater(() => endScreen.forceActiveFocus());
+        Qt.callLater(() => { if (player && player.ownsPlayback && player.activeFocus && player.ending) endScreen.forceActiveFocus(); });
     }
 
     // ------------------------------------------------------------------ the remote's media keys (MPRIS)
@@ -307,6 +365,7 @@ FocusScope {
     }
     Connections {
         target: typeof mpris !== "undefined" ? mpris : null
+        enabled: player.ownsPlayback
         ignoreUnknownSignals: true
         function onCommand(name, arg) {
             if (name === "playpause") video.togglePause();
@@ -319,9 +378,10 @@ FocusScope {
             player.showControls();
         }
     }
-    Timer { interval: 5000; repeat: true; running: !!player.s; onTriggered: player.mprisUpdate() }
+    Timer { interval: 5000; repeat: true; running: player.ownsPlayback && !!player.s; onTriggered: player.mprisUpdate() }
     Connections {
         target: video
+        enabled: player.ownsPlayback
         function onPausedChanged() { player.mprisUpdate(); if (video.paused) player.showControls(); }
         function onEndedChanged() { if (video.ended && !player.live && !player.repeatVideo) player.showEnd(); }
         function onErrorChanged() {
@@ -329,7 +389,7 @@ FocusScope {
                 player.dvrBehind = -1;
                 Y.toast("Can't go back that far: live again");
                 const id = player.videoId;
-                Y.call("stream", {id: id}, r => { if (player && player.videoId === id) { player.s = r; video.loadWith(r.url, 0, r.opts || ""); } }, e => { player.message = e; });
+                playbackCall("stream", {id: id}, r => { player.s = r; video.loadWith(r.url, 0, r.opts || ""); }, e => { player.message = e; });
                 return;
             }
             if (video.error) player.message = video.error;
@@ -343,6 +403,7 @@ FocusScope {
     }
     Connections {
         target: video
+        enabled: player.ownsPlayback
         function onPositionChanged() {
             if (!player.s) return;
             if (!player.reported && video.position > Math.max(1, player.startAt)) { player.reported = true; player.lastReport = video.position; player.report("start"); }
@@ -373,7 +434,7 @@ FocusScope {
         if (which === "save") {
             if (!Y.signedIn) return signInFirst("save videos");
             Y.call("saveOptions", {id: videoId}, r => {
-                if (!player) return;
+                if (!player || !player.ownsPlayback || !player.activeFocus) return;
                 player.saveOptions = r.playlists || [];
                 player.savedHere = player.saveOptions.some(x => x.saved);
                 player.panel = "save";
@@ -397,7 +458,7 @@ FocusScope {
         if (wasSide && isSide) sidePanel.transition(dir || 1);
     }
     onPanelChanged: {
-        Y.videoSide = !!panel;
+        if (ownsPlayback) Y.videoSide = !!panel;
         if (panel !== "moments") openedMomentScope = "";
         const opts = optionsFor(panel);
         if (panelMemory[panel] !== undefined && panelMemory[panel] < opts.length) {
@@ -414,7 +475,10 @@ FocusScope {
             openedMomentScope = momentScope;
         }
         const opened = panel;
-        if (target) { target.forceActiveFocus(); Qt.callLater(() => { if (player && player.panel === opened && !target.activeFocus) target.forceActiveFocus(); }); }
+        if (target) {
+            target.forceActiveFocus();
+            Qt.callLater(() => { if (player && player.activeFocus && player.panel === opened && !target.activeFocus) target.forceActiveFocus(); });
+        }
         else { ctl.forceActiveFocus(); mode = "controls"; hide.restart(); }
     }
     readonly property var notifyLevels: [
@@ -503,22 +567,23 @@ FocusScope {
     function reload(args) {
         streamGeneration++;
         const id = videoId, at = video.position;
-        Y.call("stream", Object.assign({id: id}, args, audioLang ? {audio: audioLang} : {}), r => {
+        playbackCall("stream", Object.assign({id: id}, args, audioLang ? {audio: audioLang} : {}), r => {
             if (!player || player.videoId !== id) return;
             s = r;
             if (r.url.indexOf("demo://") === 0) video.load(r.url, at); else video.loadWith(r.url, at, r.opts || "");
             if (video.setLoop) video.setLoop(repeatVideo);
-            if (captionsOn) {
-                const c = (r.captions || []).find(x => x.name === captionsOn);
-                if (c) player.addCaptions(c);
-                else if (translateLang && r.translateBase)
-                    player.addCaptions({name: captionsOn, url: r.translateBase + "&tlang=" + translateLang});
-            }
+            restoreCaptions();
         }, e => Y.toast(e));
+    }
+    function restoreCaptions() {
+        if (!captionsOn || !s) return;
+        const c = (s.captions || []).find(x => x.name === captionsOn);
+        if (c) addCaptions(c);
+        else if (translateLang && s.translateBase) addCaptions({name: captionsOn, url: s.translateBase + "&tlang=" + translateLang});
     }
     function addCaptions(c) {
         const id = videoId;
-        Y.call("captions", {url: c.url, scope: momentScope}, r => { if (player && player.videoId === id && r.path) video.addSubtitleTrack(r.path, c.name); },
+        playbackCall("captions", {url: c.url, scope: momentScope}, r => { if (player && player.videoId === id && r.path) video.addSubtitleTrack(r.path, c.name); },
                e => { if (player && player.videoId === id) { Y.toast("Captions aren't available right now."); if (captionsOn === c.name) captionsOn = ""; } });
     }
     property bool captionsOffHere: false
@@ -536,6 +601,7 @@ FocusScope {
     }
     Connections {
         target: video
+        enabled: player.ownsPlayback
         function onDurationChanged() { if (video.duration > 0) player.autoCaptions(); }
     }
     Timer { id: autoCaptionsLater; interval: 1500; onTriggered: if (video.duration > 0) player.autoCaptions() }
@@ -645,10 +711,10 @@ FocusScope {
         if (t < 0) return;
         if (t <= 15) {
             if (dvrBehind < 0) return;
-            Y.call("stream", {id: id}, r => { if (player && player.videoId === id) { s = r; dvrBehind = -1; video.loadWith(r.url, 0, r.opts || ""); } }, e => Y.toast(e));
+            playbackCall("stream", {id: id}, r => { s = r; dvrBehind = -1; video.loadWith(r.url, 0, r.opts || ""); }, e => Y.toast(e));
             return;
         }
-        Y.call("liveBehind", {id: id, behind: t}, r => {
+        playbackCall("liveBehind", {id: id, behind: t}, r => {
             if (!player || player.videoId !== id) return;
             s = Object.assign({}, s, {url: r.url, opts: r.opts, dvr: r.dvr});
             dvrBehind = t;
@@ -678,21 +744,21 @@ FocusScope {
         if (mode === "chapters") { mode = "bar"; hide.restart(); return; }
         if (scrub >= 0) { cancelScrub(); mode = "hidden"; return; }
         if (mode === "related") { mode = "controls"; hide.restart(); return; }
-        if (mode !== "hidden" && s && !message) { mode = "hidden"; return; }
+        if (mode !== "hidden" && s && !message && !(fromSearch && mode === "controls")) { mode = "hidden"; return; }
         finished();
     }
     // captions smoothly lift above the controls while they're up, and sit inside the inset video
     // when a panel is open (or previewing Caption style)
     readonly property bool captionPreview: sizePicker.open || panel === "captions" || panel === "caption_style" || panel === "captions_translate" || !!csPanels[panel]
     readonly property bool captionsHigh: mode !== "hidden" && !panel
-    onCaptionsHighChanged: video.setSubtitlePosition(captionsHigh ? 58 : 100)
+    onCaptionsHighChanged: if (ownsPlayback) video.setSubtitlePosition(captionsHigh ? 58 : 100)
     readonly property bool captionsShown: (mode !== "related" && !seeking) || captionPreview
-    onCaptionsShownChanged: video.setSubtitleShown(captionsShown)
+    onCaptionsShownChanged: if (ownsPlayback) video.setSubtitleShown(captionsShown)
     onModeChanged: {
         if (mode === "hidden") { quickSeek = false; cancelScrub(); }
-        if (mode === "related") related.forceActiveFocus();
-        else if (mode === "captionSize") sizePicker.forceActiveFocus();
-        else { if (!panel && !ending) ctl.forceActiveFocus(); related.index = 0; }
+        if (mode === "related") { if (activeFocus) related.forceActiveFocus(); }
+        else if (mode === "captionSize") { if (activeFocus) sizePicker.forceActiveFocus(); }
+        else { if (activeFocus && !panel && !ending) ctl.forceActiveFocus(); related.index = 0; }
     }
     Connections {
         target: related

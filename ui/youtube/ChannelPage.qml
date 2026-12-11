@@ -90,7 +90,6 @@ FocusScope {
             width: parent.width - page.side
             logo: false
             idle: "#26ffffff"
-            onSearchAsked: Y.search("")
             onDown: page.firstButton()
         }
         RoundImage {
