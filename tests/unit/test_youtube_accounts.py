@@ -323,6 +323,13 @@ def test_signed_player_keeps_history_urls_without_recording_a_preload(tmp_path, 
     assert not y.report("v", "session", "start", 2, 300)["ok"]  # new profile has no reporting URLs
     assert len(calls) == 7
 
+    monkeypatch.undo()
+    y.s.answers["player"] = [player]
+    y.call("player", {"videoId": "v"}, cache=False, keep_tracking=True)
+    assert y.report("v", "brand-session", "start", 2, 300)["ok"]
+    assert y.report("v", "brand-session", "pause", 12, 300)["ok"]
+    assert all(h.get("X-Goog-PageId") == "page-9" and h.get("X-Goog-AuthUser") == "0" for _, _, h in y.s.gets)
+
 
 def test_history_and_library_are_fresh_when_reopened(tmp_path):
     y, acct = client(tmp_path, {"browse": [{}]})

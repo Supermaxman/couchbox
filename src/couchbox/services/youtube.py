@@ -2016,8 +2016,12 @@ class YouTube:
             self.sessions = {k: v for k, v in self.sessions.items() if now - v["t0"] < 6 * 3600}
             self.sessions[key] = sess
         base = {"ver": "2", "cpn": cpn, "cmt": f"{position:.3f}", "len": f"{duration:.3f}"}
+        headers = {"Authorization": f"Bearer {token}"}
+        if prof.get("pageId"):
+            # The stats requests are GETs: the selected channel goes in the headers.
+            headers.update({"X-Goog-PageId": prof["pageId"], "X-Goog-AuthUser": "0"})
         if not sess["started"]:
-            if not self._ping(sess["urls"]["playback"], base, token):
+            if not self._ping(sess["urls"]["playback"], base, headers):
                 return {"ok": False}
             sess["started"] = True
         if event != "start":
@@ -2030,15 +2034,15 @@ class YouTube:
             )
             if event == "end":
                 q["final"] = "1"
-            if not sess["urls"]["watchtime"] or not self._ping(sess["urls"]["watchtime"], q, token):
+            if not sess["urls"]["watchtime"] or not self._ping(sess["urls"]["watchtime"], q, headers):
                 return {"ok": False}
             sess["last"] = position
         return {"ok": True}
 
-    def _ping(self, url: str, query: dict[str, str], token: str) -> bool:
+    def _ping(self, url: str, query: dict[str, str], headers: dict[str, str]) -> bool:
         for _ in range(2):
             try:
-                r = self.s.get(url, params=query, headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
+                r = self.s.get(url, params=query, headers=headers, timeout=TIMEOUT)
                 if r.status_code < 500:
                     return 200 <= r.status_code < 300
             except requests.RequestException:
