@@ -119,7 +119,6 @@ class Backend(QObject):
             self.settings = ytextras.Settings(self.yt.dir)
         self.extras = ytextras.Extras()
         self.yt.restricted = bool(self.settings.get().get("restricted"))  # Restricted mode, from the start
-        self.kept = {}  # "video|profile": until when the worker keeps its signed-in stream
         Backend.current = self
         self.home_lock = threading.Lock()
         self.shown = {}  # the last page the app asked for (the control socket's "screen")
@@ -269,7 +268,6 @@ class Backend(QObject):
     # and keeps them per profile; on any trouble, a guest's way (yt-dlp).
     SIGNED_CLIENTS = ("tv_samsung", "tv_downgraded")
     LIVE_CLIENTS = ("visionos", "ios")  # a live stream's HLS (visionOS gives it to a guest)
-    KEEP_SIGNED = 3 * 3600
 
     def live_dvr(self, vid, behind):
         """A live stream from behind seconds back in its DVR window (Left, past what mpv has read):
@@ -371,6 +369,18 @@ class Backend(QObject):
     def signed_key(self, vid):
         prof = self.yt.profile.get("id", "") if self.yt.profile else ""
         return f"{vid}|{prof}" if prof else ""
+
+    def signed_stream(self, vid, key, **options):
+        profile = self.yt.profile
+
+        def fetch():
+            if self.yt.profile is not profile or self.signed_key(vid) != key:
+                return None
+            yttiming.note("player-lookup", id=vid)
+            response = self.signed_player(vid)
+            return response if self.yt.profile is profile else None
+
+        return self.worker.signed_stream(vid, key, fetch, **options)
 
     # ---------------------------------------------------------------- Home at once
     # Home as it was last time (per profile), shown while the new one comes (~1.3-1.8 s on the box)
@@ -486,29 +496,21 @@ class Backend(QObject):
     def prefetch(self, vid):
         """A card that has the focus (or what plays next): its stream worked out now, kept for OK;
         and its watch page asked for, so OK knows at once where this profile left off."""
-        import time
-
         if self.demo or not vid:
             return {"ok": True}
         self.warm_watch(vid)
         key = self.signed_key(vid)
         if not key:
             self.worker.prefetch(vid, **self.stream_args())
-        elif self.kept.get(key, 0) < time.time():
+        else:
             self.pool.submit(self.prefetch_signed, vid, key)
         return {"ok": True}
 
     def prefetch_signed(self, vid, key):
-        import time
-
         try:
-            pr = self.signed_player(vid)
+            self.signed_stream(vid, key, prefetch=True, **self.stream_args())
         except Exception as err:  # noqa: BLE001
             print(f"yt {vid}: signed-in prefetch: {err}", flush=True)
-            return
-        if pr:
-            self.kept[key] = time.time() + self.KEEP_SIGNED
-            self.worker.prefetch(vid, key=key, player=pr, **self.stream_args())
 
     WATCH_FRESH = 90  # s: a warmed watch page, good for OK this long
 
@@ -550,25 +552,15 @@ class Backend(QObject):
         return out
 
     def _stream(self, vid, max_height=None, audio=""):
-        import time
-
         key = self.signed_key(vid)
         if key:
             try:
-                t = yttiming.now()
-                kept = self.kept.get(key, 0) > time.time()
-                pr = None if kept else self.signed_player(vid)
-                player_ms = 0 if kept else yttiming.ms(t)
-                if kept or pr:
-                    out = self.worker.call(
-                        "resolve", id=vid, key=key, **({"player": pr} if pr else {}), **self.stream_args(max_height, audio)
-                    )
-                    self.kept[key] = time.time() + self.KEEP_SIGNED
-                    yttiming.note("stream", id=vid, signed=True, player=player_ms, **(out.get("timing") or {}))
+                out = self.signed_stream(vid, key, **self.stream_args(max_height, audio))
+                if out is not None:
+                    yttiming.note("stream", id=vid, signed=True, **(out.get("timing") or {}))
                     return out
             except Exception as err:  # noqa: BLE001 - a guest's way next
                 print(f"yt {vid}: signed in: {err}; a guest's way", flush=True)
-                self.kept.pop(key, None)
         out = self.worker.call("resolve", id=vid, **self.stream_args(max_height, audio))
         yttiming.note("stream", id=vid, **(out.get("timing") or {}))
         return out
