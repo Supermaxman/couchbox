@@ -2,6 +2,7 @@
 
 import json
 import runpy
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -201,10 +202,11 @@ def test_delayed_home_cannot_replace_another_viewers_copy_even_after_switching_b
     assert not list(Path(b.yt.dir).glob("home-*.json"))
 
 
-def test_remote_settings_and_unqueued_player_end_for_two_channels(tmp_path, monkeypatch):
-    """Drive the native Settings and picker with remote keys; let the demo video actually end."""
+@pytest.fixture
+def demo_window(tmp_path, monkeypatch):
+    """Load QML with invented channels, temporary storage and the local stand-in player."""
     pytest.importorskip("PySide6.QtQuick")
-    from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, QUrl
+    from PySide6.QtCore import QEvent, Qt, QUrl
     from PySide6.QtGui import QGuiApplication, QKeyEvent
     from PySide6.QtQml import QQmlApplicationEngine
 
@@ -215,6 +217,8 @@ def test_remote_settings_and_unqueued_player_end_for_two_channels(tmp_path, monk
     monkeypatch.setenv("QML_DISK_CACHE_PATH", str(tmp_path / "qt"))
     app = QGuiApplication.instance() or QGuiApplication([])
     module = runpy.run_path(str(ROOT / "bin/couchbox-yt"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(youtube.YouTube, "__init__", lambda *_a, **_kw: pytest.fail("demo opened a real credential store"))
     backend = module["Backend"](True)
     control = module["Control"](backend)
     guard = keyguard.KeyGuard()
@@ -246,55 +250,105 @@ def test_remote_settings_and_unqueued_player_end_for_two_channels(tmp_path, monk
                 QGuiApplication.sendEvent(win, QKeyEvent(event, key, Qt.NoModifier))
             app.processEvents()
 
-    down, right, ok, back = Qt.Key_Down, Qt.Key_Right, Qt.Key_Return, Qt.Key_Escape
-    first, brand = "demo1:", "demo1:brand1"
     try:
-        wait_for(lambda: win.focusState().toVariant()["profile"] == first and win.focusState().toVariant()["detail"].get("loaded"))
-        win.openTarget("settings")
-        wait_for(lambda: win.focusState().toVariant()["detail"].get("item") == "accounts")
-        press(down)
-        wait_for(lambda: win.focusState().toVariant()["detail"].get("item") == "viewing")
-        press(right, ok)
-        wait_for(lambda: backend.effective["hide_shorts"])
-        press(down, ok)
-        wait_for(lambda: not backend.effective["autoplay"])
-        press(down, ok, back)
-        assert pair(backend.effective) == (True, False)
-        for pid, autoplay in [(brand, True), (first, False), (brand, True)]:
-            win.openTarget("profiles")
-            wait_for(
-                lambda: (
-                    win.focusState().toVariant()["detail"].get("area") == "row"
-                    and win.focusState().toVariant()["detail"].get("id") == backend.yt.profile["id"]
-                )
-            )
-            press(right, ok)
-            wait_for(lambda: win.focusState().toVariant()["profile"] == pid and control.state.get("page") == "home")
-            assert pair(backend.effective) == (not autoplay, autoplay)
-            wait_for(lambda: backend.shown.get("op") == "home")
-            cards = [card for shelf in backend.shown["page"]["shelves"] for card in shelf["items"]]
-            assert any(card.get("type") == "short" for card in cards) == autoplay
-            win.openTarget("video:demo0000003@3599")
-            wait_for(lambda: win.focusState().toVariant()["detail"].get("ending"))
-            countdown = QEventLoop()
-            QTimer.singleShot(1600, countdown.quit)
-            countdown.exec()
-            state = win.focusState().toVariant()
-            assert state["queue"] == 0
-            if autoplay:
-                wait_for(lambda: control.state.get("videoId") == "demo0000004")
-            else:
-                assert state["detail"]["ending"] and control.state.get("videoId") == "demo0000003"
-            win.openTarget("home")
-
-        win.openTarget("as:" + first)
-        wait_for(lambda: win.focusState().toVariant()["profile"] == first and control.state.get("page") == "home")
-        win.openTarget("settings")
-        press(down, right, down, down, ok)
-        assert win.focusState().toVariant()["detail"]["confirm"] == "viewing.reset"
-        press(down, ok)
-        wait_for(lambda: pair(backend.effective) == (False, True))
+        wait_for(lambda: win.focusState().toVariant()["profile"] == "demo1:" and win.focusState().toVariant()["detail"].get("loaded"))
+        yield win, backend, control, wait_for, press
     finally:
         win.close()
         backend.local_pool.shutdown()
         backend.pool.shutdown()
+
+
+def test_remote_settings_and_unqueued_player_end_for_two_channels(demo_window):
+    """Drive Settings and the picker with remote keys, then let the demo video end."""
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
+
+    win, backend, control, wait_for, press = demo_window
+    down, right, ok, back = Qt.Key_Down, Qt.Key_Right, Qt.Key_Return, Qt.Key_Escape
+    first, brand = "demo1:", "demo1:brand1"
+    win.openTarget("settings")
+    wait_for(lambda: win.focusState().toVariant()["detail"].get("item") == "accounts")
+    press(down)
+    wait_for(lambda: win.focusState().toVariant()["detail"].get("item") == "viewing")
+    press(right, ok)
+    wait_for(lambda: backend.effective["hide_shorts"])
+    press(down, ok)
+    wait_for(lambda: not backend.effective["autoplay"])
+    press(down, ok, back)
+    assert pair(backend.effective) == (True, False)
+    for pid, autoplay in [(brand, True), (first, False), (brand, True)]:
+        win.openTarget("profiles")
+        wait_for(
+            lambda: (
+                win.focusState().toVariant()["detail"].get("area") == "row"
+                and win.focusState().toVariant()["detail"].get("id") == backend.yt.profile["id"]
+            )
+        )
+        press(right, ok)
+        wait_for(lambda: win.focusState().toVariant()["profile"] == pid and control.state.get("page") == "home")
+        assert pair(backend.effective) == (not autoplay, autoplay)
+        wait_for(lambda: backend.shown.get("op") == "home")
+        cards = [card for shelf in backend.shown["page"]["shelves"] for card in shelf["items"]]
+        assert any(card.get("type") == "short" for card in cards) == autoplay
+        win.openTarget("video:demo0000003@3599")
+        wait_for(lambda: win.focusState().toVariant()["detail"].get("ending"))
+        countdown = QEventLoop()
+        QTimer.singleShot(1600, countdown.quit)
+        countdown.exec()
+        state = win.focusState().toVariant()
+        assert state["queue"] == 0
+        if autoplay:
+            wait_for(lambda: control.state.get("videoId") == "demo0000004")
+        else:
+            assert state["detail"]["ending"] and control.state.get("videoId") == "demo0000003"
+        win.openTarget("home")
+
+    win.openTarget("as:" + first)
+    wait_for(lambda: win.focusState().toVariant()["profile"] == first and control.state.get("page") == "home")
+    win.openTarget("settings")
+    press(down, right, down, down, ok)
+    assert win.focusState().toVariant()["detail"]["confirm"] == "viewing.reset"
+    press(down, ok)
+    wait_for(lambda: pair(backend.effective) == (False, True))
+
+
+def test_guest_player_shortcut_and_picker_cancel(demo_window):
+    from PySide6.QtCore import Qt
+
+    win, backend, _, wait_for, press = demo_window
+    down, right, ok, back = Qt.Key_Down, Qt.Key_Right, Qt.Key_Return, Qt.Key_Escape
+
+    def detail():
+        return win.focusState().toVariant()["detail"]
+
+    win.openTarget("as:guest")
+    wait_for(lambda: not win.focusState().toVariant()["profile"] and detail().get("loaded"))
+    win.openTarget("video:demo0000003")
+    wait_for(lambda: detail().get("height", 0) > 0)
+    for _ in range(12):
+        if detail()["button"] == "settings":
+            break
+        press(right)
+    assert detail()["button"] == "settings"
+    press(ok)
+    for _ in range(8):
+        if detail()["panelItem"] == "Autoplay next video":
+            break
+        press(down)
+    assert detail()["panelItem"] == "Autoplay next video"
+    press(ok)
+    wait_for(lambda: backend.effective["autoplay"] is False)
+    win.openTarget("settings")
+    press(down, right, down)
+    assert detail()["row"] == "autoplay" and not detail()["on"]
+    win.openTarget("profiles")
+    wait_for(lambda: detail().get("count", 0) > 0)
+    press(back)
+    assert not win.property("picking")
+    assert pair(backend.effective) == (False, False)
+    win.openTarget("as:demo1:")
+    wait_for(lambda: win.focusState().toVariant()["profile"] == "demo1:")
+    assert backend.effective["autoplay"]
+    win.openTarget("as:guest")
+    wait_for(lambda: not win.focusState().toVariant()["profile"])
+    assert backend.effective["autoplay"]
