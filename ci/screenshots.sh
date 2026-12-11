@@ -120,11 +120,19 @@ shot maps-google-places couchbox-maps
 shot maps-google-transit couchbox-maps --open 'to:{"place":{"name":"Airport","lat":37.6213,"lon":-122.379},"mode":"transit"}'
 shot maps-leave-by couchbox-maps --open 'leave:{"place":{"name":"Airport","address":"San Francisco International Airport","lat":37.6213,"lon":-122.379}}'
 unset COUCHBOX_MAPS_DEMO_GOOGLE
-# the home screen's Continue watching row under the apps (made-up items): the apps in focus, a
-# card in focus, and without anything to continue
+# the home screen (real HomeScreen.qml): apps, header focus, scrolled row, TileMenu, Move mode,
+# Continue watching, and 150%/200% interface scales
 shot home-continue couchbox-ontv
 shot home-continue-card couchbox-ontv --keys down,right
 shot home-continue-empty couchbox-ontv --empty
+shot home-header couchbox-ontv --keys up,right,right
+shot home-scrolled couchbox-ontv --keys right,right,right,right,right,right,right
+shot home-tilemenu couchbox-ontv --keys right,right,menu
+shot home-move couchbox-ontv --keys right,right,menu,ok,right
+shot home-150 couchbox-ontv --size 1280x720
+shot home-200 couchbox-ontv --size 960x540
+shot home-200-move couchbox-ontv --size 960x540 --keys right,right,menu,ok,right
+shot home-200-tilemenu couchbox-ontv --size 960x540 --keys right,right,menu
 shot home-away couchbox-ontv --away --keys down
 shot home-away-only couchbox-ontv --away --empty --keys down
 # Today at home: its card first in that row (in focus; with While you were out's before it)

@@ -236,104 +236,273 @@ def cli():
     return None
 
 
-# ------------------------------------------------------------------ --demo --shot: the rows off screen
+# ------------------------------------------------------------------ --demo --shot: full home screen off screen
 PREVIEW = """
 import QtQuick
 import QtQuick.Window
 
 Window {
     id: win
-    width: 1920; height: 1080
+    width: winWidth
+    height: winHeight
     visible: true
     color: "#0b0d12"
-    readonly property real margin: Math.round(width * 0.05)
-    readonly property int gap: 22
-    readonly property real tileWidth: Math.floor((width - 2 * margin - gap * 5) / 6)
-    readonly property real tileHeight: Math.round(tileWidth * 9 / 16)
 
+    Image {
+        anchors.fill: parent
+        visible: wallpaperUrl !== ""
+        source: wallpaperUrl
+        fillMode: Image.PreserveAspectCrop
+    }
     Rectangle {
         anchors.fill: parent
+        visible: wallpaperUrl === ""
         gradient: Gradient {
             GradientStop { position: 0; color: "#1a2233" }
             GradientStop { position: 1; color: "#07080b" }
         }
     }
-    Text {
-        x: win.margin; y: Math.round(win.margin * 0.8)
-        text: "9:41"; color: Style.text; font.family: Style.font; font.pixelSize: 56; font.weight: Font.Light
+    Rectangle {
+        anchors.fill: parent
+        color: "black"
+        opacity: homeScreen.darkenBackground ? 0.7 : 0.4
     }
-    Item {
-        x: win.margin
-        y: Math.round(win.height * (rowView.shown ? 0.36 : 0.54) - win.tileHeight / 2)
-        width: win.width - 2 * win.margin
-        height: win.height - y
 
-        ListView {                                   // a stand-in for the app row (Home.qml)
-            id: appRow
-            width: parent.width; height: win.tileHeight
-            orientation: ListView.Horizontal
-            spacing: win.gap
-            focus: true
-            interactive: false
-            model: demoApps
-            currentIndex: demoApps.length > 1 && demoApps[0].show ? 1 : 0   // (as Home: the first app)
-            delegate: Rectangle {
-                required property var modelData
-                required property int index
-                readonly property bool cur: ListView.isCurrentItem && appRow.activeFocus
-                width: win.tileWidth; height: win.tileHeight
-                radius: Math.round(width * 0.045)
-                color: "#1d2028"
-                scale: cur ? 1.1 : 1
-                z: cur ? 1 : 0
-                Image { anchors.fill: parent; visible: !modelData.show; source: modelData.show ? "" : "file://" + modelData.tile; sourceSize.width: 800; fillMode: Image.PreserveAspectCrop }
-                ShowFace { anchors.fill: parent; visible: !!modelData.show; show: modelData.show ? modelData : null; radius: parent.radius }
-                Rectangle {
-                    anchors.fill: parent; anchors.margins: -4; radius: parent.radius + 4
-                    color: "transparent"; border.color: Style.ring; border.width: 2.5; visible: parent.cur
-                }
-            }
-            Keys.onLeftPressed: decrementCurrentIndex()
-            Keys.onRightPressed: incrementCurrentIndex()
-            Keys.onDownPressed: if (rowView.shown) rowView.forceActiveFocus()
-        }
-        ContinueRow {
-            id: rowView
-            anchors { left: parent.left; right: parent.right }
-            y: appRow.y + win.tileHeight + 104
-            visible: rowView.shown
-            items: demoItems
-            apps: demoApps
-            navigationUp: appRow
-            cardWidth: win.tileWidth
-            cardHeight: win.tileHeight
-            gap: win.gap
-            onOpened: (it) => console.log("open " + it.target)
-        }
+    HomeScreen {
+        id: homeScreen
+        objectName: "homeScreen"
+        anchors.fill: parent
     }
 
     property var keys: shotKeys
     Timer {
-        interval: 700; repeat: true; running: win.keys.length > 0
-        onTriggered: { const k = win.keys.shift(); win.keys = win.keys; shooter.press(k); }
+        id: keyTimer
+        interval: 350; repeat: true; running: false
+        onTriggered: {
+            if (win.keys.length === 0) { keyTimer.stop(); return; }
+            const k = win.keys.shift();
+            win.keys = win.keys;
+            shooter.press(k);
+        }
     }
-    Timer { interval: 1500 + shotKeys.length * 700; running: true; onTriggered: { shooter.save(shotFile); Qt.quit(); } }
+    Timer {
+        interval: 350; running: true
+        onTriggered: {
+            shooter.prepare();
+            if (win.keys.length > 0) keyTimer.start();
+        }
+    }
+    Timer {
+        interval: 900 + shotKeys.length * 350; running: true
+        onTriggered: { shooter.save(shotFile); Qt.quit(); }
+    }
 }
 """
 
 
+def _write_home_preview_stubs(stubs: Path, ind_dir: Path) -> None:
+    """Minimal pure-QML stubs for plasmashell runtime singletons/controls so the real
+    shell/home/HomeScreen.qml renders deterministically off screen without a Plasma session."""
+    for fname, obj_name, icon_name, label in (
+        ("Settings.qml", "settingsIndicator", "configure", "Settings"),
+        ("Volume.qml", "volumeIndicator", "audio-volume-high", "Audio Settings"),
+        ("Wifi.qml", "wifiIndicator", "network-wireless-connected-100", "Internet Settings"),
+        ("Shutdown.qml", "shutdownIndicator", "system-shutdown", "Power"),
+    ):
+        (ind_dir / fname).write_text(
+            f'import QtQuick\nAbstractIndicator {{\n    objectName: "{obj_name}"\n'
+            f'    icon.name: "{icon_name}"\n    text: "{label}"\n}}\n'
+        )
+
+    files = {
+        "org/kde/plasma/plasmoid/qmldir": "module org.kde.plasma.plasmoid\nsingleton Plasmoid 1.0 Plasmoid.qml\n",
+        "org/kde/plasma/plasmoid/Plasmoid.qml": (
+            "pragma Singleton\nimport QtQuick\nQtObject {\n"
+            "    property var runningApps: ({'couchbox-spotify.desktop': true})\n"
+            "    property var applicationListModel: QtObject {\n"
+            "        function isApplicationRunning(id) { return !!runningApps[id]; }\n"
+            "        function maximizeApplication(id) {}\n"
+            "        function runApplication(id) {}\n"
+            "    }\n"
+            "    function executeCommand(cmd) {}\n"
+            "    function showAppLaunchScreen(name, icon) {}\n"
+            "}\n"
+        ),
+        "org/kde/plasma/plasma5support/qmldir": "module org.kde.plasma.plasma5support\nDataSource 1.0 DataSource.qml\n",
+        "org/kde/plasma/plasma5support/DataSource.qml": (
+            "import QtQuick\nQtObject {\n    property string engine: ''\n"
+            "    signal newData(string source, var data)\n"
+            "    function connectSource(src) { Qt.callLater(() => newData(src, {})); }\n"
+            "    function disconnectSource(src) {}\n}\n"
+        ),
+        "org/kde/plasma/clock/qmldir": "module org.kde.plasma.clock\nClock 1.0 Clock.qml\n",
+        "org/kde/plasma/clock/Clock.qml": (
+            "import QtQuick\nQtObject {\n    property bool trackSeconds: false\n"
+            "    property date dateTime: new Date(2026, 8, 30, 9, 41, 0)\n}\n"
+        ),
+        "org/kde/bigscreen/qmldir": (
+            "module org.kde.bigscreen\nsingleton NavigationSoundEffects 1.0 NavigationSoundEffects.qml\n"
+        ),
+        "org/kde/bigscreen/NavigationSoundEffects.qml": (
+            "pragma Singleton\nimport QtQuick\nQtObject {\n"
+            "    function playMovingSound() {}\n    function playClickedSound() {}\n}\n"
+        ),
+        "org/kde/plasma/components/qmldir": "module org.kde.plasma.components\nToolButton 1.0 ToolButton.qml\n",
+        "org/kde/plasma/components/ToolButton.qml": (
+            "import QtQuick\nimport QtQuick.Templates as T\nT.ToolButton { hoverEnabled: true }\n"
+        ),
+        "org/kde/kirigami/qmldir": "module org.kde.kirigami\nIcon 1.0 Icon.qml\n",
+        "org/kde/kirigami/Icon.qml": (
+            "import QtQuick\nCanvas {\n    id: ic\n    property var source: ''\n"
+            "    property bool isMask: false\n    property color color: 'white'\n"
+            "    onColorChanged: requestPaint()\n    onSourceChanged: requestPaint()\n"
+            "    onPaint: {\n        const ctx = getContext('2d');\n"
+            "        ctx.clearRect(0, 0, width, height);\n"
+            "        ctx.strokeStyle = ic.color; ctx.fillStyle = ic.color;\n"
+            "        ctx.lineWidth = Math.max(1.8, width * 0.09);\n"
+            "        ctx.lineCap = 'round'; ctx.lineJoin = 'round';\n"
+            "        const s = String(source || ''), cx = width / 2, cy = height / 2, r = Math.min(width, height) * 0.36;\n"
+            "        if (s.indexOf('configure') >= 0) {\n"
+            "            ctx.beginPath(); ctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2); ctx.stroke();\n"
+            "            for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4;\n"
+            "                ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r * 0.72, cy + Math.sin(a) * r * 0.72);\n"
+            "                ctx.lineTo(cx + Math.cos(a) * r * 1.08, cy + Math.sin(a) * r * 1.08); ctx.stroke(); }\n"
+            "        } else if (s.indexOf('volume') >= 0) {\n"
+            "            ctx.beginPath(); ctx.moveTo(cx - r * 0.9, cy - r * 0.32); ctx.lineTo(cx - r * 0.42, cy - r * 0.32);\n"
+            "            ctx.lineTo(cx + r * 0.08, cy - r * 0.78); ctx.lineTo(cx + r * 0.08, cy + r * 0.78);\n"
+            "            ctx.lineTo(cx - r * 0.42, cy + r * 0.32); ctx.lineTo(cx - r * 0.9, cy + r * 0.32); ctx.closePath(); ctx.fill();\n"
+            "            ctx.beginPath(); ctx.arc(cx + r * 0.15, cy, r * 0.45, -0.7, 0.7); ctx.stroke();\n"
+            "            ctx.beginPath(); ctx.arc(cx + r * 0.15, cy, r * 0.8, -0.7, 0.7); ctx.stroke();\n"
+            "        } else if (s.indexOf('wireless') >= 0 || s.indexOf('network') >= 0) {\n"
+            "            ctx.beginPath(); ctx.arc(cx, cy + r * 0.55, r * 0.16, 0, Math.PI * 2); ctx.fill();\n"
+            "            ctx.beginPath(); ctx.arc(cx, cy + r * 0.55, r * 0.55, -Math.PI * 0.78, -Math.PI * 0.22); ctx.stroke();\n"
+            "            ctx.beginPath(); ctx.arc(cx, cy + r * 0.55, r * 0.95, -Math.PI * 0.78, -Math.PI * 0.22); ctx.stroke();\n"
+            "            ctx.beginPath(); ctx.arc(cx, cy + r * 0.55, r * 1.32, -Math.PI * 0.78, -Math.PI * 0.22); ctx.stroke();\n"
+            "        } else {\n"
+            "            ctx.beginPath(); ctx.arc(cx, cy + r * 0.08, r * 0.78, -Math.PI * 0.25, Math.PI * 1.25); ctx.stroke();\n"
+            "            ctx.beginPath(); ctx.moveTo(cx, cy - r * 0.92); ctx.lineTo(cx, cy + r * 0.05); ctx.stroke();\n"
+            "        }\n    }\n}\n"
+        ),
+    }
+    for rel, content in files.items():
+        p = stubs / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+
+
 def shot():
     import re
+    import shutil
+    import subprocess
+    import tempfile
+    from enum import IntEnum
 
-    if "QT_QPA_PLATFORM" not in os.environ:
-        os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl, Slot
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    os.environ["QML_XHR_ALLOW_FILE_READ"] = "1"
+    from PySide6.QtCore import Property, QCoreApplication, QEnum, QEvent, QMetaObject, QObject, Qt, QUrl, Signal, Slot
     from PySide6.QtGui import QGuiApplication, QKeyEvent
-    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQml import QmlAttached, QQmlApplicationEngine, qmlRegisterType
     from PySide6.QtQuick import QQuickWindow  # noqa: F401  (the root object typed as QQuickWindow: grabWindow)
+
+    class _KirigamiThemeAttached(QObject):
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._inherit = True
+            self._color_set = 0
+
+        @Property(bool)
+        def inherit(self):
+            return self._inherit
+
+        @inherit.setter
+        def inherit(self, v):
+            self._inherit = bool(v)
+
+        @Property(int)
+        def colorSet(self):
+            return self._color_set
+
+        @colorSet.setter
+        def colorSet(self, v):
+            self._color_set = int(v)
+
+    @QmlAttached(_KirigamiThemeAttached)
+    class _KirigamiTheme(QObject):
+        class ColorSet(IntEnum):
+            View = 0
+            Window = 1
+            Button = 2
+            Selection = 3
+            Tooltip = 4
+            Complementary = 5
+            Header = 6
+
+        QEnum(ColorSet)
+
+        @staticmethod
+        def qmlAttachedProperties(*a):
+            return _KirigamiThemeAttached(a[-1] if a else None)
+
+    class _BackHandlerAttached(QObject):
+        enabledChanged = Signal()
+        acceptedChanged = Signal()
+        activated = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._enabled = False
+            self._accepted = True
+
+        @Property(bool, notify=enabledChanged)
+        def enabled(self):
+            return self._enabled
+
+        @enabled.setter
+        def enabled(self, v):
+            v = bool(v)
+            if self._enabled != v:
+                self._enabled = v
+                self.enabledChanged.emit()
+
+        @Property(bool, notify=acceptedChanged)
+        def accepted(self):
+            return self._accepted
+
+        @accepted.setter
+        def accepted(self, v):
+            v = bool(v)
+            if self._accepted != v:
+                self._accepted = v
+                self.acceptedChanged.emit()
+
+    @QmlAttached(_BackHandlerAttached)
+    class _BackHandler(QObject):
+        @staticmethod
+        def qmlAttachedProperties(*a):
+            return _BackHandlerAttached(a[-1] if a else None)
+
+    def _walk(item, out=None):
+        out = [] if out is None else out
+        if item is not None:
+            out.append(item)
+            if hasattr(item, "childItems"):
+                for c in item.childItems():
+                    _walk(c, out)
+        return out
 
     class Shooter(QObject):
         window = None
+
+        @Slot()
+        def prepare(self):
+            for it in _walk(self.window.contentItem()):
+                cls = it.metaObject().className()
+                if cls.startswith("Weather"):
+                    it.setProperty("place", {"lat": 37.77, "lon": -122.42, "name": "San Francisco", "units": "imperial"})
+                    it.setProperty("now", {"temp": 74, "code": 2, "day": True, "hi": 78, "lo": 58})
+                elif cls.startswith("Home_QMLTYPE") or cls == "Home":
+                    QMetaObject.invokeMethod(it, "becameVisible")
 
         @Slot(str)
         def save(self, path):
@@ -344,58 +513,127 @@ def shot():
 
         @Slot(str)
         def press(self, name):
-            key = {"up": Qt.Key_Up, "down": Qt.Key_Down, "left": Qt.Key_Left, "right": Qt.Key_Right,
-                   "ok": Qt.Key_Return, "back": Qt.Key_Escape}.get(name)
+            key = {
+                "up": Qt.Key_Up,
+                "down": Qt.Key_Down,
+                "left": Qt.Key_Left,
+                "right": Qt.Key_Right,
+                "ok": Qt.Key_Return,
+                "enter": Qt.Key_Enter,
+                "select": Qt.Key_Select,
+                "back": Qt.Key_Escape,
+                "menu": Qt.Key_Menu,
+            }.get(name)
             if key is not None:
                 for t in (QEvent.KeyPress, QEvent.KeyRelease):
                     QCoreApplication.sendEvent(self.window, QKeyEvent(t, key, Qt.NoModifier))
 
-    import shutil
-    import subprocess
-    import tempfile
+    size_arg = arg("--size", "1920x1080")
+    win_w, win_h = (int(x) for x in size_arg.lower().split("x", 1)) if "x" in size_arg.lower() else (1920, 1080)
 
     app = QGuiApplication(sys.argv)
-    tmp = tempfile.mkdtemp(prefix="couchbox-ontv-shot.")
+    qmlRegisterType(_KirigamiTheme, "org.kde.kirigami", 1, 0, "Theme")
+    qmlRegisterType(_BackHandler, "org.kde.bigscreen", 1, 0, "BackHandler")
+    tmp = Path(tempfile.mkdtemp(prefix="couchbox-ontv-shot."))
     tiles = paths.share() / "tiles"
+    app_ids = (
+        ("youtube", "jellyfin", "dropout", "2ndtry", "nebula", "twitch", "spotify")
+        + (("frigate",) if "--away" in sys.argv else ())
+        + (("reels",) if "--day" in sys.argv else ())
+        + ("movies", "weather", "search", "maps", "settings")
+    )
     apps = []
-    for a in ("youtube", "jellyfin", "dropout", "2ndtry", "nebula", "twitch", "spotify") + (("frigate",) if "--away" in sys.argv else ()) + (("reels",) if "--day" in sys.argv else ()):
+    for a in app_ids:
         svg = tiles / f"{a}.svg"
         glow = re.search(r'data-couchbox-glow="([^"]+)"', svg.read_text()) if svg.is_file() else None
-        tile = os.path.join(tmp, f"{a}.png")            # as couchbox.home renders them (logos and all)
+        tile = str(tmp / f"{a}.png")
         try:
             subprocess.run(["rsvg-convert", "-w", "800", "-h", "450", str(svg), "-o", tile], check=True, capture_output=True)
         except (OSError, subprocess.CalledProcessError):
-            tile = str(svg)
-        apps.append({"app": a, "name": ontv.NAMES.get(a, a.title()), "tile": tile, "glow": glow.group(1) if glow else ""})
+            tile = str(svg) if svg.is_file() else ""
+        apps.append(
+            {
+                "id": f"couchbox-{a}.desktop",
+                "app": a,
+                "name": ontv.NAMES.get(a, "Movies & TV" if a == "movies" else a.title()),
+                "icon": "",
+                "tile": tile,
+                "glow": glow.group(1) if glow else "",
+                "hideable": a != "settings",
+            }
+        )
     if "--morning" in sys.argv:                      # the morning show's tile first, the first app in focus
         from couchbox import away, show
 
-        apps.insert(0, away.read_json(Path(arg("--file")))["tile"] if arg("--file") else show.demo_show()["tile"])   # (--file: a real one)
-    engine = QQmlApplicationEngine()
-    shooter = Shooter()
-    ctx = engine.rootContext()
-    ctx.setContextProperty("shooter", shooter)
-    ctx.setContextProperty("demoApps", apps)
+        apps.insert(0, away.read_json(Path(arg("--file")))["tile"] if arg("--file") else show.demo_show()["tile"])
     items = [] if "--empty" in sys.argv else ontv.demo_continue()
     if "--day" in sys.argv:                          # Today at home's card first (couchbox.dayreel)
         from couchbox import away, dayreel
 
-        card = away.read_json(Path(arg("--card")))["card"] if arg("--card") else dayreel.card(dayreel.demo_reel(), False)   # (--card: a real one)
+        card = away.read_json(Path(arg("--card")))["card"] if arg("--card") else dayreel.card(dayreel.demo_reel(), False)
         items = [card] + items
     if "--away" in sys.argv:                         # While you were out's card first (couchbox.away)
         from couchbox import away
 
-        reel = away.read_json(Path(arg("--reel"))) if arg("--reel") else away.demo_reel()   # (--reel: a real one)
+        reel = away.read_json(Path(arg("--reel"))) if arg("--reel") else away.demo_reel()
         items = [reel["card"]] + items
-    ctx.setContextProperty("demoItems", items)
+
+    # Copy the real shell/home/ tree into tmp so HomeScreen, HomeHeader, AbstractIndicator, Home,
+    # AppTile, TileMenu, Weather, ContinueRow, ContinueCard, ShowFace and Style run verbatim.
+    home_dir = tmp / "home"
+    shutil.copytree(paths.share() / "shell/home", home_dir)
+    stubs = tmp / "stubs"
+    _write_home_preview_stubs(stubs, home_dir / "indicators")
+
+    # Keep demo preview deterministic offline (no host /var/lib/couchbox reads, no live Open-Meteo XHR)
+    continue_path = tmp / "continue.json"
+    continue_path.write_text(json.dumps({"items": items, "removed": {}}))
+    home_json = tmp / "home.json"
+    home_data = {
+        "apps": apps,
+        "weather": None,
+        "clock24": False,
+        "units": "imperial",
+        "continueWatching": {"file": str(continue_path), "off": []},
+        "away": None,
+        "day": None,
+        "morning": None,
+    }
+    home_json.write_text(json.dumps(home_data))
+    (home_dir / "couchbox/home-data.js").write_text(".pragma library\nvar data = " + json.dumps(home_data) + ";\n")
+    hd_path = home_dir / "couchbox/HomeData.qml"
+    hd_path.write_text(hd_path.read_text().replace("/var/lib/couchbox/home/home.json", str(home_json)))
+    w_path = home_dir / "couchbox/Weather.qml"
+    w_path.write_text(w_path.read_text().replace("function refresh() {", "function refresh() { return;"))
+
+    wallpaper_url = ""
+    wp_in = paths.share() / "theme/minimal.svg.in"
+    if wp_in.is_file():
+        svg_txt = wp_in.read_text()
+        for k, v in (
+            ("@NAME@", "Graphite"),
+            ("@BG_TOP@", "#0b0d12"),
+            ("@BG_HORIZON@", "#151922"),
+            ("@SUN_TOP@", "#2b3a78"),
+            ("@SUN_BOTTOM@", "#3a2a66"),
+        ):
+            svg_txt = svg_txt.replace(k, v)
+        wp_svg, wp_png = tmp / "wp.svg", tmp / "wp.png"
+        wp_svg.write_text(svg_txt)
+        if subprocess.run(["rsvg-convert", "-w", "1920", "-h", "1080", str(wp_svg), "-o", str(wp_png)], check=False).returncode == 0:
+            wallpaper_url = f"file://{wp_png}"
+
+    engine = QQmlApplicationEngine()
+    engine.addImportPath(str(stubs))
+    shooter = Shooter()
+    ctx = engine.rootContext()
+    ctx.setContextProperty("shooter", shooter)
+    ctx.setContextProperty("winWidth", win_w)
+    ctx.setContextProperty("winHeight", win_h)
+    ctx.setContextProperty("wallpaperUrl", wallpaper_url)
     ctx.setContextProperty("shotFile", arg("--shot"))
     ctx.setContextProperty("shotKeys", [k for k in arg("--keys").split(",") if k])
-    # in a copy of the home screen's folder, so ContinueRow, ContinueCard and Style resolve as they
-    # do there (with the first-paint data couchbox.home would write)
-    shutil.copytree(paths.share() / "shell/home/couchbox", tmp, dirs_exist_ok=True)
-    with open(os.path.join(tmp, "home-data.js"), "w") as f:
-        f.write(".pragma library\nvar data = " + json.dumps({"apps": apps, "weather": None, "clock24": False}) + ";\n")
-    engine.loadData(PREVIEW.encode(), QUrl.fromLocalFile(os.path.join(tmp, "Preview.qml")))
+    engine.loadData(PREVIEW.encode(), QUrl.fromLocalFile(str(home_dir / "Preview.qml")))
     if not engine.rootObjects():
         sys.exit("the preview didn't load")
     shooter.window = engine.rootObjects()[0]
