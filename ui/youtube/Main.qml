@@ -90,6 +90,7 @@ ApplicationWindow {
         if (selecting) return;
         if (picking) toast.opacity = 0;
         selecting = true;
+        if (stack.currentItem && stack.currentItem.closeMoment) stack.currentItem.closeMoment();
         control.resetQueueSession();
         Y.call("use", {id: pid || ""}, r => {
             selecting = false;
@@ -125,6 +126,7 @@ ApplicationWindow {
     property bool homeLater: false
     property string afterPick: ""              // what Who's watching opens once a profile is picked
     function showProfiles(focusId) {
+        if (stack.currentItem && stack.currentItem.closeMoment) stack.currentItem.closeMoment();
         control.resetQueueSession();
         picking = true;
         profilesPage.load(focusId || (Y.profile ? Y.profile.id : ""));
