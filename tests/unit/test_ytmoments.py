@@ -74,6 +74,26 @@ def test_disallowed_model_destinations(url):
     assert not moments.destination({"voice.llm.url": url, "voice.llm.model": "demo"})
 
 
+@pytest.mark.parametrize(
+    "first,second,allowed",
+    [
+        (9, 255, False),
+        (10, 255, True),
+        (11, 0, False),
+        (172, 15, False),
+        (172, 16, True),
+        (172, 31, True),
+        (172, 32, False),
+        (192, 167, False),
+        (192, 168, True),
+        (192, 169, False),
+        (192, 0, False),
+    ],
+)
+def test_rfc1918_boundaries(first, second, allowed):
+    assert moments.home_address(f"{first}.{second}.2.1") is allowed
+
+
 @pytest.mark.parametrize("dismiss", [True, False], ids=["cancel", "deadline"])
 def test_panel_and_daemon_cancel_the_http_connection_and_keep_literal_lookup(box, monkeypatch, dismiss):
     """A real Qt Unix socket → daemon → stalled HTTP server. Back/clear must reach the HTTP peer."""

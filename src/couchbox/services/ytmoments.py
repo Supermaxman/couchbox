@@ -104,15 +104,19 @@ def clock(ms):
     return f"{prefix}:{seconds:02}.{millis:03}"
 
 
-NETWORKS = tuple(
-    ipaddress.ip_network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "fc00::/7", "::1/128")
-)
+SHARED_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+UNIQUE_LOCAL_V6 = ipaddress.IPv6Network("fc00::/7")
 
 
 def home_address(value):
     address = ipaddress.ip_address(value)
-    return any(address in network for network in NETWORKS)
+    if isinstance(address, ipaddress.IPv6Address):
+        return address == ipaddress.IPv6Address("::1") or address in UNIQUE_LOCAL_V6
+    # RFC 1918 assigns private use by the first one or two octets. is_private
+    # also includes documentation and special-purpose networks unsuitable for a model endpoint.
+    first, second = address.packed[:2]
+    private_use = first == 10 or (first == 172 and 16 <= second <= 31) or (first, second) == (192, 168)
+    return private_use or address.is_loopback or address in SHARED_V4
 
 
 def destination(config):
