@@ -166,7 +166,7 @@ FocusScope {
     function start(id, at) {
         playbackGeneration++;
         returnPlayback = null;
-        playbackProfile = Y.profile ? Y.profile.id : "";
+        playbackProfile = Y.viewerId;
         if (s && reported) report(video.ended ? "end" : "pause");
         if (s) video.stop();
         pictured = false;
@@ -240,21 +240,22 @@ FocusScope {
     function leaveFor() { resumeOnReturn = !video.paused && !video.ended; video.setPaused(true); }
     function suspendPlayback() {
         returnPlayback = {position: s && video.duration > 0 ? video.position : startAt,
-                          paused: !!s && video.paused && !resumeOnReturn, playlist: Y.queueAuto ? Y.queue : null};
+                          paused: !!s && video.paused && !resumeOnReturn, playlist: Y.playlist};
         resumeOnReturn = false;
         playbackGeneration++;
         retryStream.stop(); beginLater.stop(); liveGo.stop(); autoCaptionsLater.stop(); hide.stop(); endScreen.stopCount();
-        if (Y.queueAuto) { Y.queue = []; Y.queueAuto = false; }
+        Y.playlist = null;
         releasePlayback();
+    }
+    Connections {
+        target: Y
+        function onClearViewerQueues() { if (player.returnPlayback) player.returnPlayback.playlist = null; }
     }
     StackView.onActivated: {
         if (returnPlayback && !ownsPlayback) {
             Y.playbackOwner = player;
             startAt = returnPlayback.position;
-            if (returnPlayback.playlist && playbackProfile === (Y.profile ? Y.profile.id : "")) {
-                Y.queue = returnPlayback.playlist.concat(Y.queue);
-                Y.queueAuto = true;
-            }
+            Y.playlist = returnPlayback.playlist;
             video.setRateHold(true);
             video.setSpeed(speed);
             if (!watchKnown) requestWatch(videoId);
@@ -269,7 +270,7 @@ FocusScope {
     }
     function releasePlayback() {
         // A profile change clears the stack after selecting the new viewer.
-        if (playbackProfile === (Y.profile ? Y.profile.id : "")) {
+        if (playbackProfile === Y.viewerId) {
             noteSeen();
             if (s && reported) report(video.ended ? "end" : "pause");
         }
@@ -285,6 +286,7 @@ FocusScope {
     Component.onDestruction: if (ownsPlayback) releasePlayback()
     StackView.onRemoved: if (ownsPlayback) releasePlayback()
     function upNext() {
+        if (Y.queueAuto && Y.playlist.length) return {item: Y.playlist[0], queued: true, playlist: true};
         if (Y.queue.length) return {item: Y.queue[0], queued: true};
         const rel = meta.related || [];
         const n = rel.find(x => x.id === meta.next) || rel[0];
@@ -294,7 +296,11 @@ FocusScope {
         const n = upNext();
         if (!n) { finished(); return; }
         noteSeen();
-        if (n.queued) Y.queue = Y.queue.slice(1);
+        if (n.playlist) Y.playlist = Y.playlist.slice(1);
+        else {
+            Y.playlist = null;                 // leaving the playlist's last video
+            if (n.queued) Y.queue = Y.queue.slice(1);
+        }
         seed = n.item;
         askContinue = !Y.settings.block_continue && Date.now() - Y.lastKey > 2 * 3600 * 1000;
         start(n.item.id, 0);

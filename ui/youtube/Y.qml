@@ -17,6 +17,8 @@ QtObject {
     property Item playbackOwner: null         // only this page controls or observes the shared mpv stream
     property var profile: null                // who's watching: {id, account, name, handle, photo, premium}, null: a guest
     readonly property bool signedIn: !!profile
+    readonly property string viewerId: profile ? profile.id : ""
+    onViewerIdChanged: clearViewerQueues()
     property bool videoSide: false            // the player's side panel is open: the video sits to its left
     property real openedW: bigW               // the width of the card a video was opened from (its picture's size)
     readonly property rect sideRect: Qt.rect(54 * u, 219 * u, 1146 * u, 1146 * u * 9 / 16)   // ... there
@@ -28,12 +30,14 @@ QtObject {
     readonly property int tOut: 140           // anything closing (faster than it opened)
     readonly property var curve: [0.2, 0, 0, 1, 1, 1]   // YouTube TV's deceleration bezier
     property rect videoRect: Qt.rect(0, 0, 0, 0)   // somewhere else entirely (Shorts: upright, mid-screen)
-    property var queue: []                    // cards to play next (a card's menu: Play next, Add to queue)
-    property bool queueAuto: false            // the queue is a playlist's rest (it ends with the player)
+    property var queue: []                    // the viewer's manual additions, kept when a playlist closes
+    property var playlist: null               // remaining playlist videos; [] while its last video plays
+    readonly property bool queueAuto: playlist !== null
+    signal clearViewerQueues()
+    onClearViewerQueues: { queue = []; playlist = null; }
     // a video from a playlist: the playlist's next videos play after it, in order
     function playList(after, it) {
-        queue = (after || []).filter(x => x.type === "video" || x.type === "live");
-        queueAuto = true;
+        playlist = (after || []).filter(x => x.type === "video" || x.type === "live");
         open(it);
     }
     property bool shot: false                 // --shot: still (no blinking caret)

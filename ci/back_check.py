@@ -125,6 +125,7 @@ MIN_CHANGED = 50  # samples: a moved focus ring alone changes a few hundred
 ORBIT = "UCdemo0000000000000orbit"
 SHORT_HEADER = "right,down,right,right,right,ok,wait:0.5,up"
 PLAYER_HEADER = "left,left,left,left,ok,down,ok,wait:0.5,up"
+SEARCH_SKY = ",ok,t:sky,enter,wait:0.8"  # let the asynchronous result shelf appear before activating a card
 QUERY = {"focus": "search/keys", "query": "sky"}
 CHANNEL_RESULT = {"focus": "search/results", "card": ORBIT}
 VIDEO_RESULT = {"focus": "search/results", "card": "demo0000000"}
@@ -132,31 +133,40 @@ for name, target, keys, before, after in [
     ("home", "home", "up,ok", {"focus": "search/keys"}, {"focus": "home/searchButton"}),
     ("music", "music", "up,ok", {"focus": "search/keys"}, {"focus": "tab/searchButton", "section": "music"}),
     ("channel", "channel:" + ORBIT, "up,ok", {"focus": "search/keys"}, {"focus": "channel/searchButton", "channelId": ORBIT}),
-    ("card", "music", "up,ok,t:sky,enter,right,ok", {"focus": "channel", "channelId": ORBIT}, CHANNEL_RESULT),
-    ("query", "music", "up,ok,t:sky,enter,right,ok,back", CHANNEL_RESULT, QUERY),
-    ("short-video", "shorts:", SHORT_HEADER + ",ok,t:sky,enter,ok", {"videoId": "demo0000000"}, VIDEO_RESULT),
-    ("short-query", "shorts:", SHORT_HEADER + ",ok,t:sky,enter,ok,back", VIDEO_RESULT, QUERY),
-    ("short-origin", "shorts:", SHORT_HEADER + ",ok,t:sky,enter,ok,back,back", QUERY, {"focus": "channel/searchButton"}),
+    ("card", "music", "up" + SEARCH_SKY + ",right,ok", {"focus": "channel", "channelId": ORBIT}, CHANNEL_RESULT),
+    ("query", "music", "up" + SEARCH_SKY + ",right,ok,back", CHANNEL_RESULT, QUERY),
+    ("short-video", "shorts:", SHORT_HEADER + SEARCH_SKY + ",ok", {"videoId": "demo0000000"}, VIDEO_RESULT),
+    ("short-query", "shorts:", SHORT_HEADER + SEARCH_SKY + ",ok,back", VIDEO_RESULT, QUERY),
+    ("short-origin", "shorts:", SHORT_HEADER + SEARCH_SKY + ",ok,back,back", QUERY, {"focus": "channel/searchButton"}),
     (
         "same-short",
         "shorts:",
-        SHORT_HEADER + ",ok,t:sky,enter,ok,back,back,back",
+        SHORT_HEADER + SEARCH_SKY + ",ok,back,back,back",
         {"focus": "channel/searchButton"},
         {"focus": "shorts", "videoId": "demo0000100", "paused": False, "area": "side", "side": 4},
     ),
     (
         "paused-short",
         "shorts:",
-        "down,ok," + SHORT_HEADER + ",ok,t:sky,enter,right,ok,back,back,back",
+        "down,ok," + SHORT_HEADER + SEARCH_SKY + ",right,ok,back,back,back",
         {"focus": "channel/searchButton"},
         {"focus": "shorts", "videoId": "demo0000101", "paused": True, "index": 1, "side": 4},
     ),
     (
         "paused-video",
         "video:demo0000003@70",
-        "play," + PLAYER_HEADER + ",ok,t:sky,enter,ok,back,back,back",
+        "play," + PLAYER_HEADER + SEARCH_SKY + ",ok,back,back,back",
         {"focus": "channel/searchButton"},
         {"focus": "player/controls", "videoId": "demo0000003", "button": "channel", "paused": True},
+    ),
+    # Play the channel's six-video mix. Add a result to the viewer's manual queue.
+    # Leaving the original player discards its five automatic entries only.
+    (
+        "playlist-manual",
+        "channel:" + ORBIT,
+        "ok," + PLAYER_HEADER + SEARCH_SKY + ",menu,down,ok,back,back,back,back",
+        {"focus": "player/controls", "videoId": "demo0000000", "queue": 6},
+        {"focus": "channel", "channelId": ORBIT, "queue": 1},
     ),
 ]:
     CASES.append(("yt-header-" + name, "couchbox-yt", ["--open", target], keys, (before, after)))

@@ -144,8 +144,9 @@ ApplicationWindow {
         stack.currentItem.forceActiveFocus();
         updateState();
     }
+    function endPlaylist() { Y.playlist = null; }
     function pop() {
-        if (win.playing && Y.queueAuto) { Y.queue = []; Y.queueAuto = false; }   // a playlist's rest ends with its player
+        if (win.playing) endPlaylist();
         if (win.playing && Y.playbackOwner === stack.currentItem) Y.playbackOwner.releasePlayback();
         if (stack.depth > 1) stack.pop(win.shot ? StackView.Immediate : StackView.Transition);
         else stack.clear(StackView.Immediate);            // pop() never takes the last page off
@@ -285,7 +286,7 @@ ApplicationWindow {
         const i = o.indexOf(":"), k = i < 0 ? o : o.slice(0, i), rest = i < 0 ? "" : o.slice(i + 1);
         if (k === "video") {
             const m = rest.match(/^([\w-]{1,20})(?:@(\d+(?:\.\d+)?))?$/);
-            if (m) play(m[1], m[2] ? parseFloat(m[2]) : 0, {});
+            if (m) { endPlaylist(); play(m[1], m[2] ? parseFloat(m[2]) : 0, {}); }
         } else if (k === "search") { stack.clear(StackView.Immediate); Y.search(rest); }
         else if (k === "typing") { stack.clear(StackView.Immediate); choose("search"); pg(searchL).begin(rest); pg(searchL).forceActiveFocus(); }
         else if (k === "channel" || k === "browse") { stack.clear(StackView.Immediate); push(channelC, {channelId: rest}); }
@@ -455,6 +456,7 @@ ApplicationWindow {
             id: stack
             anchors.fill: parent
             visible: depth > 0
+            onDepthChanged: if (!depth) win.endPlaylist()
             pushEnter: Transition { PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic } }
             pushExit: Transition { PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: Y.tOut; easing.type: Easing.OutCubic } }
             popEnter: Transition { PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic } }
@@ -573,7 +575,7 @@ ApplicationWindow {
         }
         const cur = stack.depth ? stack.currentItem : null;
         const st = {focus: names.join("/"), item: String(it).split("(")[0], shown: shown, section: headerSearch ? "search" : section, guideOpen: guide.open,
-                    toast: toast.opacity > 0 ? toastText.text : "", queue: Y.queue.length,
+                    toast: toast.opacity > 0 ? toastText.text : "", queue: Y.queue.length + (Y.playlist ? Y.playlist.length : 0),
                     signedIn: Y.signedIn, profile: Y.profile ? Y.profile.id : "", card: focusedCard(it),
                     guideAt: guide.activeFocus ? (guide.cur < 0 ? "who" : guide.keyAt(guide.cur)) : ""};
         if (cur && cur.channelId) st.channelId = cur.channelId;
