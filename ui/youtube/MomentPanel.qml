@@ -123,7 +123,10 @@ FocusScope {
         text: pane.host ? "Your question and caption excerpts go to " + pane.host + " when you choose the home model." : pane.ready ? "Home model unavailable. Exact words works on this TV." : ""
         color: Y.dim; font.pixelSize: 23 * Y.u; wrapMode: Text.Wrap
     }
-    BusyIndicator { x: 0; y: 507 * Y.u; width: 43 * Y.u; height: width; running: pane.open && (pane.loading || pane.running); visible: running }
+    Spinner {
+        x: 0; y: 507 * Y.u; implicitWidth: 43 * Y.u; color: Y.text
+        visible: pane.open && (pane.loading || pane.running)
+    }
     Label {
         x: pane.loading || pane.running ? 58 * Y.u : 0; y: 512 * Y.u; width: parent.width - x
         text: pane.loading ? "Reading captions…" : pane.running ? "Searching…" : !pane.ready ? (pane.hasChapters ? "No searchable captions. Back for chapters." : "No searchable captions for this video.")
