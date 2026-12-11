@@ -5,14 +5,11 @@ Covers pure policy rules (no Qt needed) plus the deterministic 8-step synthetic 
 sequence across couchbox-frigate-popup, couchbox-input, and couchboxd.
 """
 
-import asyncio
 import importlib.machinery
 import importlib.util
 import json
 import os
 import pathlib
-import threading
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -299,50 +296,24 @@ def test_eight_step_acceptance_sequence(popup_env, monkeypatch):
     assert json.loads(p.flag.read_text())["ok"] is True
 
 
-def test_step8_daemon_rpcs_and_settings_without_frigate(box, runner, monkeypatch, tmp_path):
+def test_step8_daemon_rpcs_and_settings_without_frigate(daemon, monkeypatch, tmp_path):
     """Step 8 (settings side): even with media.frigate.url == "", notifications.status / snooze
     and notifications.while_watching work through couchboxd and AppsPage renders both."""
-    from couchbox import appctl, paths
-    from couchbox.daemon import server
+    from couchbox import appctl
 
     monkeypatch.setenv("COUCHBOX_TV_HOME", str(tmp_path))
     monkeypatch.setattr(appctl, "call", lambda *a, **kw: (_ for _ in ()).throw(appctl.NotRunning("frigate-popup")))
 
-    loop = asyncio.new_event_loop()
-    task = loop.create_task(server.serve())
+    assert settings.get("media.frigate.url") == ""
+    st = ipc.call("notifications.status")
+    assert st["while_watching"] == "compact" and st["snooze"]["active"] is False
 
-    def run():
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(task)
-        except asyncio.CancelledError:
-            pass
-        rest = asyncio.all_tasks(loop)
-        for x in rest:
-            x.cancel()
-        loop.run_until_complete(asyncio.gather(*rest, return_exceptions=True))
-        loop.close()
+    sn = ipc.call("notifications.snooze", duration="1h")
+    assert sn["snooze"]["active"] is True and sn["snooze"]["label"].startswith("Until ")
+    assert ipc.call("notifications.status")["snooze"]["active"] is True
 
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    for _ in range(100):
-        if paths.socket_path().exists():
-            break
-        time.sleep(0.02)
-    try:
-        assert settings.get("media.frigate.url") == ""
-        st = ipc.call("notifications.status")
-        assert st["while_watching"] == "compact" and st["snooze"]["active"] is False
+    resumed = ipc.call("notifications.snooze", duration="off")
+    assert resumed["snooze"]["active"] is False
 
-        sn = ipc.call("notifications.snooze", duration="1h")
-        assert sn["snooze"]["active"] is True and sn["snooze"]["label"].startswith("Until ")
-        assert ipc.call("notifications.status")["snooze"]["active"] is True
-
-        resumed = ipc.call("notifications.snooze", duration="off")
-        assert resumed["snooze"]["active"] is False
-
-        ipc.call("settings.set", changes={"notifications.while_watching": "show"})
-        assert ipc.call("notifications.status")["while_watching"] == "show"
-    finally:
-        loop.call_soon_threadsafe(task.cancel)
-        t.join(5)
+    ipc.call("settings.set", changes={"notifications.while_watching": "show"})
+    assert ipc.call("notifications.status")["while_watching"] == "show"

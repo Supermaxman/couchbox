@@ -1,8 +1,11 @@
 """Shared test fixtures: every test gets its own fake filesystem root (COUCHBOX_ROOT) and a
 share directory built from the repo's data/, so nothing touches the real system."""
 
+import asyncio
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -53,3 +56,43 @@ def runner(monkeypatch):
     r = FakeRunner()
     monkeypatch.setattr(system, "RUNNER", r)
     return r
+
+
+@pytest.fixture
+def daemon(box, runner):
+    from couchbox import ipc
+    from couchbox.daemon import server
+
+    loop = asyncio.new_event_loop()
+    task = loop.create_task(server.serve())
+
+    def run():
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(task)
+        except asyncio.CancelledError:
+            pass
+        remaining = asyncio.all_tasks(loop)
+        for connection in remaining:
+            connection.cancel()
+        loop.run_until_complete(asyncio.gather(*remaining, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        # bind() creates the socket file before listen() makes it usable.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                ipc.call("ping", timeout=1)
+                break
+            except ipc.IpcError as error:
+                if error.code != -32001 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+        yield runner
+    finally:
+        loop.call_soon_threadsafe(task.cancel)
+        thread.join(5)
