@@ -30,6 +30,14 @@ def test_configured_servers_show_their_apps():
     assert ids(apps.home_row())[:2] == ["youtube", "jellyfin"]
 
 
+def test_immich_hidden_until_configured():
+    assert "immich" not in ids(apps.home_row())
+    settings.update({"media.immich.url": "https://photos.example.ts.net"})
+    assert "immich" in ids(apps.home_row())
+    settings.update({"media.immich.url": ""})
+    assert "immich" not in ids(apps.home_row())
+
+
 def test_user_order_hidden_names_and_disabled():
     settings.update(
         {"home.layout": ["twitch", "youtube"], "home.hidden": ["nebula"], "home.names": {"youtube": "YT"}, "apps.disabled": ["dropout"]}

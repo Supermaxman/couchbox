@@ -1,0 +1,12 @@
+{
+  "id": "immich",
+  "name": "Immich",
+  "desktop": "couchbox-immich.desktop",
+  "kind": "native",
+  "tile": "immich",
+  "requires": [
+    "media.immich.url"
+  ],
+  "default_order": 38,
+  "settings_page": "apps/immich"
+}
