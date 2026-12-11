@@ -126,8 +126,8 @@ Window {
             radius: 1
             color: win.st.phase === "error" ? "#ff6b6b" : win.isSlow ? win.warn : win.accent
             opacity: win.busy || win.st.phase === "listening" ? 0.9 : 0
-            Behavior on opacity { NumberAnimation { duration: 300 } }
-            Behavior on color { ColorAnimation { duration: 240 } }
+            Behavior on opacity { enabled: win.visible && pill.opacity > 0.5; NumberAnimation { duration: 300 } }
+            Behavior on color { enabled: win.visible && pill.opacity > 0.5; ColorAnimation { duration: 240 } }
         }
 
         Row {
@@ -149,7 +149,7 @@ Window {
                     color: win.st.phase === "error" ? "#3a1c20"
                          : (win.isSlow || win.isFallback) ? Qt.rgba(win.warn.r, win.warn.g, win.warn.b, 0.16)
                          : Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.16)
-                    Behavior on color { ColorAnimation { duration: 240 } }
+                    Behavior on color { enabled: win.visible && pill.opacity > 0.5; ColorAnimation { duration: 240 } }
                 }
                 Row {
                     anchors.centerIn: parent
@@ -164,7 +164,7 @@ Window {
                             color: win.accent
                             height: 6
                             SequentialAnimation on height {
-                                running: win.st.phase === "listening"
+                                running: win.visible && win.st.phase === "listening"
                                 loops: Animation.Infinite
                                 PauseAnimation { duration: index * 90 }
                                 NumberAnimation { to: 22 - Math.abs(2 - index) * 4; duration: 260; easing.type: Easing.InOutSine }
@@ -178,7 +178,7 @@ Window {
                     width: 26; height: 26
                     visible: win.busy
                     preferredRendererType: Shape.CurveRenderer
-                    RotationAnimation on rotation { running: win.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
+                    RotationAnimation on rotation { running: win.visible && win.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
                     ShapePath {
                         strokeColor: win.isSlow ? win.warn : win.accent
                         strokeWidth: 3
