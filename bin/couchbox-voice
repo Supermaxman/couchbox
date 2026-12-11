@@ -33,8 +33,8 @@ Writes need the header "X-Couchbox: 1" and no foreign Origin, so web pages in th
 browser can't drive it. Code and prompt: couchbox.voice (Python package)."""
 import io
 import json
-import re
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -49,6 +49,13 @@ from couchbox.voice import commands
 
 PORT = 8790
 SETUP_HINT = "Voice isn't set up. Open Settings → Voice to add a speech-to-text server."
+OFFLINE_REPLY = "The assistant isn't answering right now."
+TIMEOUT_REPLY = "The assistant took too long to answer."
+PARTIAL_REPLY = "The assistant stopped answering before finishing. Check the TV before trying again."
+LOCAL_STILL_WORKS_HINT = "Playback and volume still work"
+FALLBACK_HINT = "Assistant offline · Ran locally"
+CANCEL_HINT = "Press Back to cancel"
+SLOW_AFTER = 4.0                        # s before the overlay shows a slow-model hint with Back-to-cancel
 SEERR_GET = ("/discover/", "/search?", "/movie/", "/tv/", "/person/", "/collection/", "/request?", "/request/",
              "/media?", "/service/radarr", "/service/sonarr", "/studio/", "/network/", "/auth/me",
              "/genres/", "/watchproviders/", "/issue")  # the Seerr app's reads
@@ -76,10 +83,13 @@ class Service:
             self.mode = "dictation"             # no model set up: commands and dictation still work
         key = secrets.get("voice.llm.api_key")
         self.lock = threading.Lock()
-        self.state = {"seq": 0, "phase": "idle", "heard": "", "status": "", "note": "", "reply": "",
-                      "question": False, "t": time.time()}
+        self.state = {
+            "seq": 0, "phase": "idle", "heard": "", "status": "", "note": "", "reply": "",
+            "question": False, "source": "", "slow": False, "hint": "",
+            "dispatch_ms": None, "response_ms": None, "t": time.time(),
+        }
         self.logs = []
-        self.cancel = threading.Event()
+        self.cancel = agent.Cancel()
         self.dropped_listen = False
         self.typing_until = 0.0                 # one of our apps' keyboard pop-ups is open (POST /typing)
         self.agent = agent.Agent(c["voice.llm.url"], c["voice.llm.model"], key, self.log)
@@ -100,6 +110,20 @@ class Service:
             self.state["seq"] += 1
             self.state["t"] = time.time()
 
+    def set_for(self, cancel, phase=None, status=None, **kw):
+        """Update state only if cancel is still the active request (prevents stale cancelled threads overwriting)."""
+        with self.lock:
+            if self.cancel is not cancel or cancel.is_set():
+                return False
+            if phase:
+                self.state["phase"] = phase
+            if status is not None:
+                self.state["status"] = status
+            self.state.update(kw)
+            self.state["seq"] += 1
+            self.state["t"] = time.time()
+            return True
+
     def showing(self):
         """Whether the indicator is up (same rule as Overlay.qml)."""
         st = self.state
@@ -118,41 +142,70 @@ class Service:
         with self.lock:
             if self.showing() and self.state["phase"] != "notice":
                 return False
-        self.set("notice", "", heard="", reply=text, note="", question=False, busy=bool(busy), linger=float(linger))
+        self.set(
+            "notice", "", heard="", reply=text, note="", question=False,
+            source="", slow=False, hint="", dispatch_ms=None, response_ms=None,
+            busy=bool(busy), linger=float(linger),
+        )
         return True
 
     def cancel_all(self):
         """Back button: stop whatever the assistant is doing and hide it."""
+        from couchbox.voice import agent
         with self.lock:
             was = self.showing() and self.state["phase"] != "notice"   # a notice hides, and Back still goes to the app
-        self.cancel.set()
-        self.dropped_listen = self.state["phase"] == "listening"
-        self.agent.asked = False
-        self.set("idle", "", heard="", reply="", note="", question=False)
+            old = self.cancel
+            self.cancel = agent.Cancel()
+            self.dropped_listen = self.state["phase"] == "listening"
+            self.agent.asked = False
+            self.state.update(
+                phase="idle", status="", heard="", reply="", note="", question=False,
+                source="", slow=False, hint="", dispatch_ms=None, response_ms=None,
+            )
+            self.state["seq"] += 1
+            self.state["t"] = time.time()
+        old.set()
         if was:
             self.log("cancelled (Back)")
         return was
 
     # -------------------------------------------------------------- voice
     def on_press(self):
-        self.cancel.set()                       # a new request interrupts the running one
-        self.dropped_listen = False
+        from couchbox.voice import agent
+        with self.lock:
+            old = self.cancel
+            self.cancel = agent.Cancel()        # a new request interrupts the running one
+            self.dropped_listen = False
+        old.set()
         if self.mode == "off":
-            self.set("done", "", heard="", reply=SETUP_HINT, note="", question=False)
+            self.set(
+                "done", "", heard="", reply=SETUP_HINT, note="", question=False,
+                source="", slow=False, hint="", dispatch_ms=None, response_ms=None,
+            )
             return
-        self.set("listening", "Listening", heard="", reply="", note="", question=False)
+        self.set(
+            "listening", "Listening", heard="", reply="", note="", question=False,
+            source="", slow=False, hint="", dispatch_ms=None, response_ms=None,
+        )
         self.log("mic on")
 
     def on_release(self, pcm):
+        from couchbox.voice import agent
         self.log(f"mic off: {len(pcm) / 32000:.1f}s of audio")
         if self.dropped_listen or self.mode == "off":   # Back was pressed while listening
             return
         if len(pcm) < 16000:                    # under half a second: a stray press
-            self.set("idle", "")
+            self.set("idle", "", source="", slow=False, hint="", dispatch_ms=None, response_ms=None)
             return
-        threading.Thread(target=self.handle, args=(pcm, None), daemon=True).start()
+        with self.lock:
+            old = self.cancel
+            cancel = agent.Cancel()
+            self.cancel = cancel
+        old.set()
+        threading.Thread(target=self.handle, args=(pcm, None, cancel), daemon=True).start()
 
-    def transcribe(self, pcm):
+    def transcribe(self, pcm, cancel=None):
+        from couchbox.voice import agent
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
@@ -161,12 +214,21 @@ class Service:
             w.writeframes(pcm)
         import requests
         for delay in (0, 1, 3):
-            time.sleep(delay)
+            if cancel is not None and cancel.is_set():
+                raise agent.Cancelled
+            if delay:
+                if cancel is not None:
+                    if cancel.wait(delay):
+                        raise agent.Cancelled
+                else:
+                    time.sleep(delay)
             try:
-                r = requests.post(f"{self.stt_url}/audio/transcriptions", timeout=60,
+                r = requests.post(f"{self.stt_url}/audio/transcriptions", timeout=(3.0, 45.0),
                                   headers={"Authorization": f"Bearer {self.stt_key}"} if self.stt_key else {},
                                   files={"file": ("voice.wav", buf.getvalue(), "audio/wav")},
                                   data={"model": self.stt_model, "language": self.language, "prompt": STT_PROMPT})
+                if cancel is not None and cancel.is_set():
+                    raise agent.Cancelled
                 if r.status_code < 500:
                     r.raise_for_status()
                     return r.json().get("text", "").strip()
@@ -174,59 +236,199 @@ class Service:
                 self.log(f"speech-to-text: {err}")
         raise RuntimeError("The speech-to-text server isn't answering.")
 
-    def handle(self, pcm, text):
+    def _run_local(self, text, cmd, t_route, *, source="local", strict=False):
+        """Execute a parsed local command and return (reply, dispatch_ms, response_ms) or None if unresolved."""
+        dispatch_ms = round((time.monotonic() - t_route) * 1000, 1)
+        reply = self.execute_command(text, cmd, strict=strict)
+        if reply is None:
+            return None
+        response_ms = round((time.monotonic() - t_route) * 1000, 1)
+        action, arg = cmd if cmd else ("none", "")
+        self.log(f"command ({source}): {action} {arg!r} [dispatch={dispatch_ms:.1f}ms response={response_ms:.1f}ms]")
+        return reply, dispatch_ms, response_ms
+
+    def handle(self, pcm, text, cancel=None):
         from couchbox.voice import agent
-        cancel = threading.Event()
-        self.cancel = cancel
+        if cancel is None:
+            with self.lock:
+                cancel = agent.Cancel()
+                self.cancel = cancel
+        if cancel.is_set():
+            return
+        slow_timer = None
         try:
             if pcm is not None:
-                self.set("transcribing", "Understanding")
-                text = self.transcribe(pcm)
+                self.set_for(cancel, "transcribing", "Understanding", source="", slow=False, hint="", dispatch_ms=None, response_ms=None)
+                text = self.transcribe(pcm, cancel)
                 if cancel.is_set():
                     return
+            t_route = time.monotonic()
             self.log(f"heard: {text!r}")
             if not text:
-                self.set("done", "", reply="I didn't catch that.")
+                self.set_for(cancel, "done", "", reply="I didn't catch that.", source="", slow=False, hint="",
+                             dispatch_ms=0.0, response_ms=0.0)
                 return
-            if pcm is not None and self.dictate(text):
+            if pcm is not None and self.dictate(text, cancel):
                 return
             if self.mode != "assistant":
-                self.set("done", "", heard=text, reply=self.command(text))
+                cmd = commands.parse(text)
+                reply, dispatch_ms, response_ms = self._run_local(text, cmd, t_route, source="local", strict=False)
+                self.set_for(cancel, "done", "", heard=text, reply=reply, note="", question=False,
+                             source="local", slow=False, hint="", dispatch_ms=dispatch_ms, response_ms=response_ms)
                 return
-            self.set("thinking", "Thinking", heard=text, note="", reply="", question=False)
+
+            awaiting = self.agent.awaiting_answer()
+            # Exact post-transcription playback controls run locally with 0 LLM calls
+            if not awaiting:
+                pb = commands.parse_playback(text)
+                if pb is not None:
+                    res = self._run_local(text, pb, t_route, source="local", strict=True)
+                    if res is not None:
+                        reply, dispatch_ms, response_ms = res
+                        self.set_for(cancel, "done", "", heard=text, reply=reply, note="", question=False,
+                                     source="local", slow=False, hint="", dispatch_ms=dispatch_ms, response_ms=response_ms)
+                        return
+
+            # Outage cooldown: avoid repeated retry storms; run strict local fallback if actionable
+            if self.agent.in_cooldown():
+                if not awaiting:
+                    fb = commands.parse_fallback(text)
+                    if fb is not None:
+                        res = self._run_local(text, fb, t_route, source="fallback", strict=True)
+                        if res is not None:
+                            reply, dispatch_ms, response_ms = res
+                            self.set_for(cancel, "done", "", heard=text, reply=reply, note="", question=False,
+                                         source="fallback", slow=False, hint=FALLBACK_HINT,
+                                         dispatch_ms=dispatch_ms, response_ms=response_ms)
+                            return
+                ms = round((time.monotonic() - t_route) * 1000, 1)
+                self.log(f"assistant (cooldown {self.agent.cooldown_remaining():.0f}s): skipped [dispatch={ms:.1f}ms response={ms:.1f}ms]")
+                self.set_for(cancel, "error", "", heard=text, reply=OFFLINE_REPLY, note="", question=False,
+                             source="error", slow=False, hint=LOCAL_STILL_WORKS_HINT, dispatch_ms=ms, response_ms=ms)
+                return
+
+            initial_status = "Warming up the assistant" if self.agent.warming else "Thinking"
+            self.set_for(cancel, "thinking", initial_status, heard=text, note="", reply="", question=False,
+                         source="ai", slow=False, hint="", dispatch_ms=None, response_ms=None)
+            dispatch_ms = round((time.monotonic() - t_route) * 1000, 1)
+
+            def on_slow():
+                with self.lock:
+                    if self.cancel is not cancel or cancel.is_set():
+                        return
+                    if self.state["phase"] not in ("thinking", "working"):
+                        return
+                    if self.state["phase"] == "thinking":
+                        self.state["status"] = "Warming up the assistant" if self.agent.warming else "Still waiting for the assistant"
+                    self.state["slow"] = True
+                    self.state["hint"] = CANCEL_HINT
+                    self.state["seq"] += 1
+                    self.state["t"] = time.time()
+
+            slow_timer = threading.Timer(SLOW_AFTER, on_slow)
+            slow_timer.daemon = True
+            slow_timer.start()
 
             def status(phase, line, note=None):
-                if not cancel.is_set():
-                    self.set(phase, line, **({"note": note} if note is not None else {}))
+                kw = {"note": note} if note is not None else {}
+                self.set_for(cancel, phase, line, **kw)
+
             reply = self.agent.run(text, status, cancel)
-            if not cancel.is_set():
-                self.set("done", "", reply=reply, question=reply.endswith("?"))
+            response_ms = round((time.monotonic() - t_route) * 1000, 1)
+            self.log(f"assistant (ai): done [dispatch={dispatch_ms:.1f}ms response={response_ms:.1f}ms]")
+            self.set_for(cancel, "done", "", reply=reply, question=reply.endswith("?"),
+                         source="ai", slow=False, hint="", dispatch_ms=dispatch_ms, response_ms=response_ms)
         except agent.Cancelled:
-            self.agent.turns = self.agent.turns[:-1]
+            return
+        except agent.ModelUnavailable as err:
+            self.log(f"assistant unavailable ({err.reason}, ran_tool={err.ran_tool}): {err}")
+            if cancel.is_set():
+                return
+            if err.ran_tool:
+                # Never replay a side-effecting action after an uncertain/interrupted tool turn
+                response_ms = round((time.monotonic() - t_route) * 1000, 1)
+                self.set_for(cancel, "error", "", reply=PARTIAL_REPLY, question=False,
+                             source="error", slow=False, hint="", dispatch_ms=dispatch_ms, response_ms=response_ms)
+                return
+            if not awaiting:
+                fb = commands.parse_fallback(text)
+                if fb is not None:
+                    res = self._run_local(text, fb, t_route, source="fallback", strict=True)
+                    if res is not None:
+                        reply, fb_dispatch_ms, fb_response_ms = res
+                        self.set_for(cancel, "done", "", heard=text, reply=reply, note="", question=False,
+                                     source="fallback", slow=False, hint=FALLBACK_HINT,
+                                     dispatch_ms=fb_dispatch_ms, response_ms=fb_response_ms)
+                        return
+            response_ms = round((time.monotonic() - t_route) * 1000, 1)
+            reply = TIMEOUT_REPLY if err.reason == "timeout" else OFFLINE_REPLY
+            self.set_for(cancel, "error", "", reply=reply, question=False,
+                         source="error", slow=False, hint=LOCAL_STILL_WORKS_HINT,
+                         dispatch_ms=dispatch_ms, response_ms=response_ms)
         except Exception as err:
             self.log(f"error: {err}")
-            if self.agent.turns and self.agent.turns[-1] and self.agent.turns[-1][-1].get("tool_calls"):
-                self.agent.turns = self.agent.turns[:-1]
-            if not cancel.is_set():
-                self.set("error", "", reply=str(err))
+            self.set_for(cancel, "error", "", reply=str(err), question=False, source="error", slow=False, hint="")
+        finally:
+            if slow_timer is not None:
+                slow_timer.cancel()
 
-    def command(self, text):
-        """Dictation mode: a fixed phrase (pause, open YouTube...) without a model."""
+    @staticmethod
+    def _format_duration(seconds):
+        secs = int(seconds)
+        if secs % 60 == 0:
+            mins = secs // 60
+            return f"{mins} minute" if mins == 1 else f"{mins} minutes"
+        if secs > 60:
+            mins, rem = divmod(secs, 60)
+            m_lbl = f"{mins} minute" if mins == 1 else f"{mins} minutes"
+            s_lbl = f"{rem} second" if rem == 1 else f"{rem} seconds"
+            return f"{m_lbl} {s_lbl}"
+        return f"{secs} second" if secs == 1 else f"{secs} seconds"
+
+    @classmethod
+    def _media_reply(cls, action, seconds, raw):
+        """Concise, truthful confirmation for local media commands (never reports stale pre-seek/pre-pause state)."""
+        low = (raw or "").strip().lower()
+        if not low or low.startswith(("nothing ", "error", "unknown ")):
+            return raw or "Nothing is playing."
+        if action == "pause":
+            return "Paused."
+        if action == "play":
+            return "Resumed."
+        if action == "restart":
+            return "Restarted."
+        if action == "forward":
+            return f"Skipped ahead {cls._format_duration(seconds or 30)}."
+        if action == "back":
+            return f"Rewound {cls._format_duration(seconds or 10)}."
+        return raw
+
+    def execute_command(self, text, cmd, *, strict=False):
+        """Run one parsed local command. With strict=True, returns None if unresolved."""
         from couchbox.voice import tools
-        cmd = commands.parse(text)
         if not cmd:
-            return "Try “pause”, “open YouTube” or “search for …”. The assistant can be set up in Settings → Voice."
+            if strict:
+                return None
+            return "Try “pause”, “skip ahead 30 seconds”, “volume up 3” or “open YouTube”. The assistant can be set up in Settings → Voice."
         action, arg = cmd
-        self.log(f"command: {action} {arg!r}")
         if action in ("moment", "remember", "stop_moment"):
             from couchbox import moments as data
             from couchbox.voice import moments
             try:
                 if action == "remember":
+                    if strict:
+                        return None
                     m, again = moments.teach(arg)
                     return f"{'Taught again' if again else 'Remembered'}: {m['name']}. Say “play {m['name'].lower()}” to start it."
                 if action == "stop_moment":
                     return moments.stop()
+                if strict:
+                    want = data.words(arg)
+                    slug = data.slug(arg)
+                    m = next((x for x in data.all() if (want and data.words(x["name"]) == want) or x["id"] == slug), None)
+                    if not m:
+                        return None
+                    return moments.start(m["id"])
                 m = data.find(arg)
                 if m:
                     return moments.start(m["id"])
@@ -241,23 +443,38 @@ class Service:
             if commands.normalize(text).startswith("stop") and data.active_id():
                 from couchbox.voice import moments
                 return moments.stop()       # "stop" while a Moment plays: the sound and picture back too
-            return tools.media("pause")
+            return self._media_reply("pause", None, tools.media("pause"))
         if action == "play":
-            return tools.media("play")
+            return self._media_reply("play", None, tools.media("play"))
+        if action == "media":
+            op, secs = arg
+            return self._media_reply(op, secs, tools.media(op, secs or None))
         if action == "key":
             return tools.press([arg])
         if action == "tv":
+            if isinstance(arg, tuple):
+                return tools.tv(arg[0], arg[1])
             return tools.tv(arg)
         if action == "open":
-            name = commands.match_app(arg, [n for _, n in tools.home_apps()] + ["Home"])
-            return tools.open_app(name) if name else f"There's no app called {arg}."
+            name = commands.match_app(arg, [n for _, n in tools.home_apps()] + ["Home"], strict=strict)
+            if not name:
+                return None if strict else f"There's no app called {arg}."
+            return tools.open_app(name)
         if action == "search":
+            if strict:
+                return None
             tools.open_app("YouTube")
             tools.youtube("search", query=arg)
             return f"Searching YouTube for “{arg}”."
-        return "Done."
+        return None if strict else "Done."
 
-    def dictate(self, text):
+    def command(self, text):
+        """Dictation mode: a fixed phrase (pause, skip ahead 30s, open YouTube...) without a model."""
+        cmd = commands.parse(text)
+        self.log(f"command: {cmd[0]} {cmd[1]!r}" if cmd else "command: none")
+        return self.execute_command(text, cmd, strict=False)
+
+    def dictate(self, text, cancel=None):
         """A keyboard pop-up, text box or search screen is open: type what was said there (and
         search) instead of asking the assistant. True if it was typed."""
         from couchbox.voice import tools
@@ -278,11 +495,17 @@ class Service:
         if not how:
             return False
         self.log(f"dictated ({how}): {words!r}")
-        self.set("done", "", heard=text, reply=f"Searching for “{words}”." if how == "searched" else f"Typed “{words}”.")
+        reply = f"Searching for “{words}”." if how == "searched" else f"Typed “{words}”."
+        if cancel is not None:
+            self.set_for(cancel, "done", "", heard=text, reply=reply, note="", question=False,
+                         source="local", slow=False, hint="", dispatch_ms=None, response_ms=None)
+        else:
+            self.set("done", "", heard=text, reply=reply, note="", question=False,
+                     source="local", slow=False, hint="", dispatch_ms=None, response_ms=None)
         return True
 
     # -------------------------------------------------------------- HTTP
-    def serve(self):
+    def make_server(self, port=PORT):
         svc = self
 
         class H(BaseHTTPRequestHandler):
@@ -450,15 +673,21 @@ class Service:
                     return self.send({"shown": shown})
                 if self.path != "/ask":
                     return self.send({"error": "not found"}, 404)
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-                svc.cancel.set()
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 with svc.lock:
+                    old = svc.cancel
+                    cancel = agent_mod.Cancel()
+                    svc.cancel = cancel
                     seq = svc.state["seq"]
-                threading.Thread(target=svc.handle, args=(None, body.get("text", "")), daemon=True).start()
+                old.set()
+                threading.Thread(target=svc.handle, args=(None, body.get("text", ""), cancel), daemon=True).start()
                 self.send({"ok": True, "seq": seq})
 
         from couchbox.voice import agent as agent_mod
-        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+        return ThreadingHTTPServer(("127.0.0.1", port), H)
+
+    def serve(self):
+        self.make_server(PORT).serve_forever()
 
     def run(self):
         from couchbox.voice import capture
