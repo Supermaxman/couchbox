@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.37.0](https://github.com/Supermaxman/couchbox/compare/v0.36.0...v0.37.0) (2026-12-11)
+
+
+### New
+
+* improve Home, Photos, playback alerts, search, voice and settings ([#214](https://github.com/Supermaxman/couchbox/issues/214)) ([346a33d](https://github.com/Supermaxman/couchbox/commit/346a33dd181d2ca40638718ca8093bc4e31164d9))
+
+
+### Fixed
+
+* **youtube:** show view count and upload age once on video cards ([#215](https://github.com/Supermaxman/couchbox/issues/215)) ([7f0cbb0](https://github.com/Supermaxman/couchbox/commit/7f0cbb04ba7a826dfeb1e45513d6b61d2044cc8a))
+
 ## [0.36.0](https://github.com/Supermaxman/couchbox/compare/v0.35.3...v0.36.0) (2026-12-11)
 
 
