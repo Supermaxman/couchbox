@@ -49,6 +49,8 @@ SettingsPage {
             T.section("Frigate"),
             T.row("media.frigate.url", {help: "Your Frigate server (cameras), e.g. https://frigate.example.ts.net or http://192.168.1.20:8971. The Frigate tile shows once it's set; sign in from the app."}),
             T.row("media.frigate.popup.enabled"),
+            T.section("Immich"),
+            T.row("media.immich.url", {help: "Your Immich photo server, e.g. https://photos.example.ts.net or http://192.168.1.20:2283. The Immich tile shows once it's set; sign in read-only from the app."}),
             T.section("Weather pop-ups"),
             T.row("weather.popup.rain", {help: place ? T.spec("weather.popup.rain").help : "Set your town in Settings → Time first."}),
             quietRow("weather.popup.rain_quiet"),
