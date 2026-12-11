@@ -87,7 +87,21 @@ def _read_body(handler: Any, max_bytes: int) -> tuple[bytes | None, tuple[int, s
 def handle_get(handler: Any, path: str, call_daemon: Any) -> bool:
     """Handle GET /backup, /backup/status, /backup/export. Returns True if handled."""
     if path in ("/backup", "/backup/"):
-        handler.reply(200, BACKUP_PAGE, "text/html; charset=utf-8")
+        try:
+            st = call_daemon("settings.backup_status")
+            is_open = bool(st.get("open"))
+            is_claimed = bool(st.get("claimed"))
+        except Exception:  # noqa: BLE001
+            is_open, is_claimed = False, False
+        init_view = "taken" if (is_open and is_claimed) else "claim" if is_open else "closed"
+        conn_label = "TV ready" if init_view == "claim" else "Not connected"
+        body = (
+            BACKUP_PAGE.replace("__CLOSED_HIDDEN__", "" if init_view == "closed" else " hidden")
+            .replace("__TAKEN_HIDDEN__", "" if init_view == "taken" else " hidden")
+            .replace("__CLAIM_HIDDEN__", "" if init_view == "claim" else " hidden")
+            .replace("__INIT_CONN__", conn_label)
+        )
+        handler.reply(200, body, "text/html; charset=utf-8")
         return True
     if path == "/backup/status":
         q = parse_qs(urlparse(handler.path).query)
@@ -265,16 +279,16 @@ BACKUP_PAGE = r"""<!doctype html>
     display: flex; flex-direction: column; gap: 18px;
   }
   header {
-    display: flex; align-items: baseline; justify-content: space-between;
-    gap: 12px; flex-wrap: wrap; min-width: 0;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: nowrap; min-width: 0;
   }
   h1 {
-    margin: 0; font-size: clamp(24px, 4vw, 30px); font-weight: 750;
-    letter-spacing: -0.02em; line-height: 1.15;
+    margin: 0; font-size: clamp(22px, 4vw, 30px); font-weight: 750;
+    letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap;
   }
   .conn {
-    display: inline-flex; align-items: center; gap: 7px;
-    font-size: 14px; font-weight: 600; color: var(--dim);
+    display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto;
+    font-size: 14px; font-weight: 600; color: var(--dim); white-space: nowrap;
   }
   .conn .dot {
     width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: 0 0 8px;
@@ -283,13 +297,13 @@ BACKUP_PAGE = r"""<!doctype html>
   .conn.on .dot { background: var(--good); }
   .panel {
     background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
-    padding: 22px; min-width: 0;
+    padding: 22px; min-width: 0; min-height: 360px;
     display: flex; flex-direction: column; gap: 20px;
     transition: border-color .15s, background .15s;
   }
   .panel.drag { border-color: var(--accent); background: #1d2448; }
   .state-view {
-    min-height: 220px; display: flex; flex-direction: column;
+    flex: 1; min-height: 314px; display: flex; flex-direction: column;
     align-items: center; justify-content: center; text-align: center;
     gap: 14px; padding: 18px 8px;
   }
@@ -392,8 +406,10 @@ BACKUP_PAGE = r"""<!doctype html>
   .val-before { color: var(--dim); text-decoration: line-through; overflow-wrap: anywhere; }
   .val-arrow { color: var(--dim); }
   .val-after { color: var(--good); font-weight: 600; overflow-wrap: anywhere; }
+  .export-status { min-height: 44px; }
   @media (min-width: 560px) {
     .diff-row { grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 12px; align-items: baseline; }
+    .export-status { min-height: 22px; }
   }
   .note-list {
     margin: 0; padding: 10px 14px 10px 28px; border-radius: 12px;
@@ -423,22 +439,22 @@ BACKUP_PAGE = r"""<!doctype html>
 </style></head><body><main>
   <header>
     <h1>Settings backup</h1>
-    <div class="conn" id="conn"><span class="dot" aria-hidden="true"></span><span id="conntext">Not connected</span></div>
+    <div class="conn" id="conn"><span class="dot" aria-hidden="true"></span><span id="conntext">__INIT_CONN__</span></div>
   </header>
 
   <section class="panel" id="panel">
-    <div class="state-view" id="closedview">
+    <div class="state-view" id="closedview"__CLOSED_HIDDEN__>
       <div class="spin" aria-hidden="true"></div>
       <p>Open Settings → System → Back up or restore settings on the TV.</p>
       <small>This page unlocks for your phone or browser once that screen is open.</small>
     </div>
 
-    <div class="state-view" id="takenview" hidden>
+    <div class="state-view" id="takenview"__TAKEN_HIDDEN__>
       <p>Another phone or browser is already connected to this TV session.</p>
       <small>Close and reopen Back up or restore settings on the TV to connect this device instead.</small>
     </div>
 
-    <div class="state-view" id="claimview" hidden>
+    <div class="state-view" id="claimview"__CLAIM_HIDDEN__>
       <p>Enter the code shown on the TV</p>
       <form class="claim-form" id="claimform" novalidate onsubmit="event.preventDefault(); claimWithCode()">
         <input id="codeinput" type="text" inputmode="text" autocomplete="one-time-code"
@@ -459,7 +475,7 @@ BACKUP_PAGE = r"""<!doctype html>
           </button>
         </div>
         <p class="sub">Saves portable viewer preferences as JSON. Secrets, device identity, access controls, and update trust stay on the TV.</p>
-        <div class="status" id="exportstatus" role="status" aria-live="polite" hidden>
+        <div class="status export-status" id="exportstatus" role="status" aria-live="polite">
           <div class="status-body" id="exportstatustext"></div>
         </div>
       </div>
@@ -551,7 +567,7 @@ BACKUP_PAGE = r"""<!doctype html>
     claimView.hidden = name !== "claim";
     workView.hidden = name !== "work";
     conn.classList.toggle("on", name === "work");
-    connText.textContent = name === "work" ? "Connected to TV" : name === "claim" ? "TV ready" : "Not connected";
+    connText.textContent = name === "work" ? "Connected" : name === "claim" ? "TV ready" : "Not connected";
   }
 
   function setRestoreStatus(kind, text) {
@@ -564,7 +580,6 @@ BACKUP_PAGE = r"""<!doctype html>
   }
 
   function setExportStatus(kind, text) {
-    exportStatus.hidden = !text;
     exportStatus.className = "status" + (kind ? " " + kind : "");
     exportStatusText.textContent = text || "";
   }
