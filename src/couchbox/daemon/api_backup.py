@@ -416,27 +416,48 @@ def settings_backup_decide(accept: bool, session: str = "", offer_id: str = "") 
         if _backup_timer:
             _backup_timer.cancel()
             _backup_timer = None
-
-    oid = pend["offer_id"]
-    tok_hash = pend["token_hash"]
-    if accept:
-        before = settings.load()
-        clean = settings.update(pend["apply_values"])
-        changed = {k: v for k, v in clean.items() if before.get(k) != v}
-        notes = apply.apply(changed, settings.load())
-        events.publish("settings.changed", changed)
-        n = len(changed)
-        msg = f"Restored {n} setting{'s' if n != 1 else ''}." if n else "Settings already matched."
-        with _backup_lock:
+        oid = pend["offer_id"]
+        tok_hash = pend["token_hash"]
+        if accept:
             _backup_offers[oid] = {
-                "status": "applied",
-                "message": msg,
-                "applied_count": n,
-                "notes": notes,
+                "status": "applying",
+                "message": "Applying settings on the TV…",
+                "applied_count": 0,
+                "notes": [],
                 "token_hash": tok_hash,
-                "until": time.monotonic() + BACKUP_OFFER_KEEP,
+                "until": now + BACKUP_OFFER_KEEP,
             }
-        return {"accepted": True, "applied_count": n, "changed": changed, "notes": notes, "message": msg}
+
+    if accept:
+        try:
+            before = settings.load()
+            clean = settings.update(pend["apply_values"])
+            changed = {k: v for k, v in clean.items() if before.get(k) != v}
+            notes = apply.apply(changed, settings.load())
+            events.publish("settings.changed", changed)
+            n = len(changed)
+            msg = f"Restored {n} setting{'s' if n != 1 else ''}." if n else "Settings already matched."
+            with _backup_lock:
+                _backup_offers[oid] = {
+                    "status": "applied",
+                    "message": msg,
+                    "applied_count": n,
+                    "notes": notes,
+                    "token_hash": tok_hash,
+                    "until": time.monotonic() + BACKUP_OFFER_KEEP,
+                }
+            return {"accepted": True, "applied_count": n, "changed": changed, "notes": notes, "message": msg}
+        except Exception as exc:  # noqa: BLE001
+            with _backup_lock:
+                _backup_offers[oid] = {
+                    "status": "failed",
+                    "message": f"Couldn't apply settings: {exc}",
+                    "applied_count": 0,
+                    "notes": [],
+                    "token_hash": tok_hash,
+                    "until": time.monotonic() + BACKUP_OFFER_KEEP,
+                }
+            raise
 
     with _backup_lock:
         _backup_offers[oid] = {

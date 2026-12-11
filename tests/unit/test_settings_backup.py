@@ -507,6 +507,29 @@ def test_timeout_and_stop_invalidate_session_and_token(box, runner, monkeypatch)
     assert api_backup.settings_backup_export(token=tok2)["code"] == 403
 
 
+def test_backup_status_reports_applying_while_apply_runs(box, runner, monkeypatch):
+    from couchbox.daemon import apply as daemon_apply
+
+    st = api_backup.settings_backup_start()
+    tok = api_backup.settings_backup_claim(code=st["code"])["token"]
+    off = api_backup.settings_backup_offer(token=tok, payload='{"appearance.theme":"amber"}')
+    oid = off["offer_id"]
+    seen_during_apply: list[dict[str, Any]] = []
+    real_apply = daemon_apply.apply
+
+    def slow_apply(changed, cur):
+        seen_during_apply.append(api_backup.settings_backup_status(token=tok, offer_id=oid))
+        return real_apply(changed, cur)
+
+    monkeypatch.setattr(daemon_apply, "apply", slow_apply)
+    res = api_backup.settings_backup_decide(accept=True, session=st["session"], offer_id=oid)
+    assert res["accepted"] is True
+    assert len(seen_during_apply) == 1
+    assert seen_during_apply[0]["authorized"] is False
+    assert seen_during_apply[0]["offer"]["status"] == "applying"
+    assert api_backup.settings_backup_status(token=tok, offer_id=oid)["offer"]["status"] == "applied"
+
+
 # ------------------------------------------------------------------ phone HTTP server (/backup)
 
 

@@ -831,14 +831,21 @@ BACKUP_PAGE = r"""<!doctype html>
       const r = await fetch("/backup/status" + q, {headers, cache: "no-store"});
       if (!r.ok) return;
       const st = await r.json();
-      if (offerId && st.offer && st.offer.status !== "waiting") {
+      if (offerId && st.offer) {
         const o = st.offer;
-        const notes = (o.notes || []).length ? " " + o.notes.join(" ") : "";
-        setRestoreStatus(o.status === "applied" ? "good" : "bad", (o.message || "") + notes);
-        offerId = ""; finished = true; clientToken = "";
-        conn.classList.remove("on"); connText.textContent = "Session ended";
-        exportBtn.disabled = true; sendBtn.disabled = true;
-        return;
+        if (o.status === "applying") {
+          setRestoreStatus("wait", o.message || "Applying settings on the TV…");
+          exportBtn.disabled = true; sendBtn.disabled = true;
+          return;
+        }
+        if (o.status !== "waiting") {
+          const notes = (o.notes || []).length ? " " + o.notes.join(" ") : "";
+          setRestoreStatus(o.status === "applied" ? "good" : "bad", (o.message || "") + notes);
+          offerId = ""; finished = true; clientToken = "";
+          conn.classList.remove("on"); connText.textContent = "Session ended";
+          exportBtn.disabled = true; sendBtn.disabled = true;
+          return;
+        }
       }
       if (clientToken) {
         if (!st.authorized) {
