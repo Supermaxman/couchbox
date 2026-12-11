@@ -17,7 +17,7 @@ import time
 from evdev import UInput
 from evdev import ecodes as e
 
-from couchbox import appctl, secrets, settings
+from couchbox import appctl, secrets, session, settings
 from couchbox import apps as registry
 from couchbox.services import weather
 
@@ -820,6 +820,13 @@ def native_site(a):
 def media(action, seconds=None):
     """The app in front first, then any app with something playing."""
     a = app_of_window(active_window())
+    if getattr(a, "id", None) == "immich" and action in ("pause", "play"):
+        status = session.set_paused("org.mpris.MediaPlayer2.couchbox_immich", action == "pause")
+        if status == "Stopped":
+            return "Nothing is playing in Photos."
+        if status != ("Paused" if action == "pause" else "Playing"):
+            raise RuntimeError("Photos didn't confirm the playback change.")
+        return f"Photos is {status.lower()}."
     site = native_site(a)
     if site and appctl.running(site):
         return streaming.media(site, action, seconds)

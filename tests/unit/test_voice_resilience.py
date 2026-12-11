@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import socket
+import subprocess
 import threading
 import time
 import urllib.request
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from couchbox import moments, settings
+from couchbox import moments, session, settings
 from couchbox.voice import agent, tools
 from couchbox.voice import moments as moment_player
 
@@ -207,6 +208,60 @@ def test_text_dictation_still_runs_before_playback_controls(stubs, monkeypatch):
     assert typed == ["pause"]
     assert stubs == []  # typed into text box, did not pause playback
     assert svc.state["reply"] == "Typed “pause”."
+
+
+@pytest.mark.parametrize("mode", ["assistant", "dictation"])
+@pytest.mark.parametrize(
+    ("spoken", "statuses", "method", "reply"),
+    [
+        ("pause", ["Playing", "Playing", "Paused"], "Pause", "Paused."),
+        ("resume", ["Paused", "Playing"], "Play", "Resumed."),
+        ("pause", ["Paused"], None, "Paused."),
+        ("resume", ["Playing"], None, "Resumed."),
+        ("pause", ["Stopped"], None, "Nothing is playing in Photos."),
+        ("resume", ["Stopped"], None, "Nothing is playing in Photos."),
+        ("pause", ["Playing", "Stopped"], "Pause", "Nothing is playing in Photos."),
+        ("pause", ["Playing", ""], "Pause", "Photos didn't confirm the playback change."),
+        ("resume", [""], None, "Photos didn't confirm the playback change."),
+    ],
+)
+def test_foreground_photos_uses_only_its_named_player(monkeypatch, mode, spoken, statuses, method, reply):
+    configure(mode, llm_url="http://127.0.0.1:1/v1")
+    svc = load_voice().Service()
+    monkeypatch.setattr(tools, "active_window", lambda: {"app": "couchbox-immich.desktop", "class": "couchbox-immich"})
+    monkeypatch.setattr(tools, "yt_native", lambda: pytest.fail("routed to background YouTube"))
+    monkeypatch.setattr(svc.agent, "run", lambda *a, **kw: pytest.fail("called the assistant"))
+    observed = iter(statuses)
+    sent = []
+
+    def bus(*args):
+        assert args[:5] == ("--dest", "org.mpris.MediaPlayer2.couchbox_immich", "--object-path", "/org/mpris/MediaPlayer2", "--method")
+        if args[5:] == ("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"):
+            status = next(observed)
+            return subprocess.CompletedProcess(args, 0 if status else 1, f"(<'{status}'>,)" if status else "", "")
+        sent.append(args[5:])
+        return subprocess.CompletedProcess(args, 0, "()", "")
+
+    monkeypatch.setattr(session, "_gdbus", bus)
+    svc.handle(None, spoken)
+    assert svc.state["reply"] == reply
+    assert list(observed) == []
+    assert sent == ([(f"org.mpris.MediaPlayer2.Player.{method}",)] if method else [])
+
+
+def test_photos_does_not_replay_or_confirm_an_unobserved_pause(monkeypatch):
+    monkeypatch.setattr(tools, "active_window", lambda: {"app": "couchbox-immich"})
+    monkeypatch.setattr(session, "playback_status", lambda name: "Playing")
+    sent = []
+
+    def lose_reply(*args):
+        sent.append(args)
+        raise subprocess.TimeoutExpired(args, 2)
+
+    monkeypatch.setattr(session, "_gdbus", lose_reply)
+    with pytest.raises(RuntimeError, match="Photos didn't confirm"):
+        tools.media("pause")
+    assert len(sent) == 1
 
 
 def test_assistant_warm_fastpath_uses_zero_llm_calls_and_reports_timings(stubs):
