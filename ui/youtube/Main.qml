@@ -27,9 +27,10 @@ ApplicationWindow {
     onUChanged: Y.u = u
 
     property string section: "home"
+    readonly property SearchPage headerSearch: stack.currentItem instanceof SearchPage ? stack.currentItem : null
     property bool ready: false
     readonly property bool playing: stack.depth > 0 && stack.currentItem && stack.currentItem.videoId !== undefined
-    // a player under the pages on top (its channel opened from it): its video stays loaded, paused
+    // An open player below browsing or Search keeps its place until Back reaches it.
     function playerUnder() {
         for (let i = 0; i < stack.depth; i++) { const it = stack.get(i, StackView.DontLoad); if (it && it.videoId !== undefined) return true; }
         return false;
@@ -111,7 +112,6 @@ ApplicationWindow {
     function choose(key) {
         if (key === "shorts") return;          // no page of its own: the one behind stays (OK opens the player)
         section = key;
-        guide.section = key;
         const e = entry(key);
         if (key === "home") { if (!home.loaded && !homeLater) home.load(); }
         else if (key === "search") { const sp = pg(searchL); sp.begin(sp.query); }
@@ -146,6 +146,7 @@ ApplicationWindow {
     }
     function pop() {
         if (win.playing && Y.queueAuto) { Y.queue = []; Y.queueAuto = false; }   // a playlist's rest ends with its player
+        if (win.playing && Y.playbackOwner === stack.currentItem) Y.playbackOwner.releasePlayback();
         if (stack.depth > 1) stack.pop(win.shot ? StackView.Immediate : StackView.Transition);
         else stack.clear(StackView.Immediate);            // pop() never takes the last page off
         if (!stack.depth && homeLater) { homeLater = false; if (section === "home" && !home.loaded) home.load(); }
@@ -158,20 +159,40 @@ ApplicationWindow {
         updateState();
     }
     function play(id, at, seed) {
-        // one player at a time: a new video replaces what's playing (and what was opened over it).
-        // With no player under them, the pages stay (Back from the video returns to them). (pop()
-        // never takes the last page off: looping on it with no player in the stack never ended.)
+        // Reuse a player opened since the nearest Search page. A player below Search
+        // belongs to its invoking channel and stays there for the return trip.
         let player = -1;
-        for (let i = 0; i < stack.depth; i++) if (stack.get(i, StackView.DontLoad).videoId !== undefined) player = i;
+        for (let i = stack.depth - 1; i >= 0; i--) {
+            const item = stack.get(i, StackView.DontLoad);
+            if (item instanceof SearchPage) break;   // the channel and player before Search are its way back
+            if (item.videoId !== undefined) { player = i; break; }
+        }
         while (player >= 0 && stack.depth > player + 1) stack.pop(StackView.Immediate);
-        if (win.playing && !stack.currentItem.start) stack.pop(StackView.Immediate);       // Shorts: a video replaces it
-        if (win.playing) { stack.currentItem.seed = seed || {}; stack.currentItem.start(id, at || 0); stack.currentItem.forceActiveFocus(); updateState(); return; }
-        push(playerC, {videoId: id, startAt: at || 0, seed: seed || {}});
+        if (win.playing) {
+            if (stack.currentItem.start) {
+                stack.currentItem.seed = seed || {};
+                stack.currentItem.start(id, at || 0);
+            } else {                                      // replace the Short without activating a page below it
+                if (Y.playbackOwner === stack.currentItem) Y.playbackOwner.releasePlayback();
+                stack.replace(playerC, {videoId: id, startAt: at || 0, seed: seed || {}}, StackView.Immediate);
+            }
+            focusPage();
+            updateState();
+            return;
+        }
+        push(playerC, {videoId: id, startAt: at || 0, seed: seed || {}, fromSearch: !!headerSearch});
     }
     function back() {
         if (picking) {
             if (pickedAtStart) Qt.quit();
             else { picking = false; guide.forceActiveFocus(); }   // opened from the guide's picture: back to it
+            return;
+        }
+        if (headerSearch) {
+            if (headerSearch.back()) return;
+            const button = headerSearch.sourceButton;
+            pop();
+            if (button) button.forceActiveFocus();
             return;
         }
         if (stack.depth) { pop(); return; }
@@ -202,8 +223,10 @@ ApplicationWindow {
         target: Y
         function onOpen(it) {
             if (!it || !it.id) return;
-            if (it.type === "short" || it.type === "shorts") win.push(shortsC, {startId: it.type === "short" ? it.id : ""});
-            else if (it.type === "video" || it.type === "live") win.play(it.id, it.start || 0, it);
+            if (it.type === "short" || it.type === "shorts") {
+                if (Y.playbackOwner) Y.playbackOwner.suspendPlayback();
+                win.push(shortsC, {startId: it.type === "short" ? it.id : ""});
+            } else if (it.type === "video" || it.type === "live") win.play(it.id, it.start || 0, it);
             else if (it.type === "channel" || it.type === "game") win.push(channelC, {channelId: it.id});
             else if (it.type === "playlist") win.push(channelC, {channelId: "VL" + it.id});
             else if (it.type === "browse") win.push(channelC, {channelId: it.id});
@@ -211,6 +234,13 @@ ApplicationWindow {
         }
         function onToast(t) { toast.show(t); }
         function onToGuide() {
+            if (win.headerSearch && !win.picking) {
+                const q = win.headerSearch.query;
+                stack.clear(StackView.Immediate);
+                win.shortsFromGuide = false;
+                pg(searchL).query = q;
+                win.choose("search");
+            }
             if (stack.depth || win.picking) return;
             const sb = subscriptionsL.item;
             if (sb && win.page(win.section) === sb && sb.feedFocused) sb.toChannels();
@@ -227,9 +257,18 @@ ApplicationWindow {
         // (closed with Back: only what's asked for after that opens it again, not an answer that was on its way)
         function onOffline(asked) { if (asked > network.closedAt) network.show(win.activeFocusItem); }
         function onSearch(q) {
+            if (win.headerSearch) {
+                if (q) win.headerSearch.search(q);
+                else win.headerSearch.begin(win.headerSearch.query);
+                return;
+            }
             win.choose("search");
             if (q) pg(searchL).search(q);
             pg(searchL).forceActiveFocus();
+        }
+        function onSearchFromHeader(button) {
+            if (Y.playbackOwner) Y.playbackOwner.suspendPlayback();
+            win.push(searchC, {sourceButton: button});
         }
     }
 
@@ -275,12 +314,13 @@ ApplicationWindow {
     }
     function updateState() {
         const cur = stack.depth ? stack.currentItem : null;
-        const st = {page: picking ? "profiles" : cur ? (cur.videoId !== undefined ? "player" : cur.browseId !== undefined ? "list" : "channel") : section,
+        const st = {page: picking ? "profiles" : headerSearch ? "search" : cur ? (cur.videoId !== undefined ? "player" : cur.browseId !== undefined ? "list" : "channel") : section,
                     profile: Y.profile ? Y.profile.name : "guest"};
         if (cur && cur.label) st.showing = cur.label;
         if (cur && cur.channelId) st.id = cur.channelId;
         if (!picking && !cur) st.section = section;
         if (!picking && !cur && section === "search") st.query = searchL.item ? searchL.item.query : "";
+        if (!picking && headerSearch) { st.section = "search"; st.query = headerSearch.query; }
         if (win.playing) {
             st.playing = cur.label; st.title = cur.label; st.paused = video.paused; st.position = Math.round(video.position);
             st.videoId = cur.videoId || ""; st.duration = Math.round(video.duration || 0);    // for couchbox-yt-cast
@@ -321,7 +361,7 @@ ApplicationWindow {
                 else if (a === "back") video.seek(-n);
                 else if (a === "seek") video.seekTo(n);
                 else if (a === "restart") video.seekTo(0);
-                stack.currentItem.showControls();
+                if (stack.currentItem.showControls) stack.currentItem.showControls();
             }
             win.updateState();
         }
@@ -358,7 +398,7 @@ ApplicationWindow {
             // once Home shows, before any video: mpv's output made (a 2-pixel moment of black, muted)
             property bool warming: false
             Timer {
-                running: Y.homeShown && !win.shot && !win.playing && !video.warmed
+                running: Y.homeShown && !win.shot && !win.playing && !win.playerUnder() && !video.warmed
                 interval: 1500
                 onTriggered: { video.warmed = true; if (win.playing) return; video.warming = true; video.warmUp(); warmEnd.start(); }
             }
@@ -399,7 +439,9 @@ ApplicationWindow {
         Guide {
             id: guide
             height: parent.height
-            visible: !stack.depth
+            section: win.headerSearch ? "search" : win.section
+            visible: !stack.depth || !!win.headerSearch
+            z: win.headerSearch ? 1 : 0
             onChosen: key => win.choose(key)
             onEnter: {
                 if (guide.keyAt(guide.cur) === "shorts") { win.shortsFromGuide = true; Y.open({type: "shorts", id: "-"}); }
@@ -433,6 +475,7 @@ ApplicationWindow {
         }
     }
     Component { id: channelC; ChannelPage { onClosed: win.pop() } }
+    Component { id: searchC; SearchPage {} }
     Component { id: listC; ListPage { onClosed: win.pop() } }
     Component { id: shortsC; ShortsPage { onClosed: win.pop() } }
     CardMenu {
@@ -529,10 +572,11 @@ ApplicationWindow {
             if (!p.visible || p.opacity === 0) shown = false;
         }
         const cur = stack.depth ? stack.currentItem : null;
-        const st = {focus: names.join("/"), item: String(it).split("(")[0], shown: shown, section: section, guideOpen: guide.open,
+        const st = {focus: names.join("/"), item: String(it).split("(")[0], shown: shown, section: headerSearch ? "search" : section, guideOpen: guide.open,
                     toast: toast.opacity > 0 ? toastText.text : "", queue: Y.queue.length,
                     signedIn: Y.signedIn, profile: Y.profile ? Y.profile.id : "", card: focusedCard(it),
                     guideAt: guide.activeFocus ? (guide.cur < 0 ? "who" : guide.keyAt(guide.cur)) : ""};
+        if (cur && cur.channelId) st.channelId = cur.channelId;
         if (cardMenu.shown) st.detail = cardMenu.focusDetail();
         else if (picking) st.detail = profilesPage.focusDetail();
         else if (cur && cur.focusDetail) st.detail = cur.focusDetail();
