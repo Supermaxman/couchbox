@@ -9,11 +9,10 @@ import pytest
 pytest.importorskip("PySide6.QtQuick")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QByteArray, QObject, QUrl, Signal, Slot  # noqa: E402
+from PySide6.QtCore import QByteArray, QEventLoop, QObject, QTimer, QUrl, Signal, Slot  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtQuick import QQuickItem  # noqa: E402
-from PySide6.QtTest import QTest  # noqa: E402
 
 UI = Path(__file__).resolve().parents[2] / "ui"
 
@@ -70,7 +69,9 @@ Window { width: 700; height: 600; visible: true
     assert visible_lines(card) == initial
     height = card.height()
     card.setProperty("on", True)
-    QTest.qWait(820)  # the real 700 ms focus timer
+    focus_wait = QEventLoop()
+    QTimer.singleShot(820, focus_wait.quit)  # let the real 700 ms focus timer fire
+    focus_wait.exec()
     if after_reply is None:
         assert not backend.requests
         assert visible_lines(card) == initial
