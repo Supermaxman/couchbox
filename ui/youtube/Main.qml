@@ -36,6 +36,7 @@ ApplicationWindow {
         return false;
     }
     readonly property var tabs: ({music: 1, gaming: 1, news: 1, podcasts: 1, movies: 1, live: 1, sports: 1})
+    property bool selecting: false
     property bool picking: false               // "Who's watching" is up
     property bool shortsFromGuide: false       // Shorts opened from the guide: Back returns to it
     // Library's tiles that need no account (a guest's Library shows them over its sign-in note)
@@ -48,7 +49,7 @@ ApplicationWindow {
     readonly property bool castPlaying: playing && !!stack.currentItem.castOwned
     onCastPlayingChanged: control.resetQueueSession()
     readonly property string phoneQueueProblem: {
-        if (picking || !viewerReady) return "Choose a viewer on the TV, then play a video.";
+        if (picking || selecting || !viewerReady) return "Choose a viewer on the TV, then play a video.";
         if (!active || !playing) return "Play a video in Couchbox YouTube on the TV, then try again.";
         if (castPlaying) return "Use the casting phone to add to this queue.";
         if (Y.queueAuto) return "A playlist is playing. Start a video outside the playlist to add to the queue.";
@@ -72,40 +73,51 @@ ApplicationWindow {
         Y.shot = !!shot;
         Y.call("status", {}, r => {
             guide.entries = r.guide;
-            if (r.settings) Y.settings = r.settings;
-            win.homeCopy = r.homeCopy || null;
             ready = true;
             const o = pendingOpen || arg("--open");
+            pendingOpen = "";
             const want = args.indexOf("--profile") >= 0 ? arg("--profile") : null;
             const profiles = r.profiles || [];
             const cur = profiles.find(p => p.id === r.current);
             if (want === "pick" || (want === null && !r.demo && profiles.length && !o)) { pickedAtStart = true; showProfiles(); }
             else if (want !== null) win.use(want, o);
-            else if (r.demo) win.started(cur || null, o);            // the demo: as its first profile
+            else if (r.demo) win.use(cur ? cur.id : "", o);            // the demo: as its first profile
             else win.use(profiles.find(p => p.id === r.last) ? r.last : "", o);
         }, e => { problem.text = e; });
     }
     // watch as a profile ("" a guest), then Home (or what --open asked for)
     function use(pid, then) {
-        viewerReady = false;
+        if (selecting) return;
+        if (picking) toast.opacity = 0;
+        selecting = true;
+        if (stack.currentItem && stack.currentItem.closeMoment) stack.currentItem.closeMoment();
         control.resetQueueSession();
-        Y.call("use", {id: pid || ""}, r => started(r.profile || null, then), e => { Y.toast(e); started(null, then); });
+        Y.call("use", {id: pid || ""}, r => {
+            selecting = false;
+            started(r, pendingOpen || then);
+            pendingOpen = "";
+        }, e => {
+            selecting = false;
+            if (!Y.viewerEpoch) pickedAtStart = true;
+            showProfiles(pid || "guest");
+            Y.toast(e);
+        });
     }
-    function started(profile, then) {
-        if ((Y.profile || {}).id !== (profile || {}).id) clearViewerQueue();
-        Y.profile = profile;
+    function resetFeeds() {
+        home.reset();
+        for (const loader of [tabL, libraryL, subscriptionsL, searchL]) loader.active = false;
+    }
+    function started(r, then) {
+        if ((Y.profile || {}).id !== (r.profile || {}).id) clearViewerQueue();
+        Y.settings = r.settings;
+        Y.profile = r.profile || null;
         viewerReady = true;
+        resetFeeds();
+        settingsL.active = false;
+        home.copy = r.homeCopy || null;
         picking = false;
         stack.clear(StackView.Immediate);
-        home.loaded = false;
-        if (libraryL.item) libraryL.item.loaded = false;
-        if (searchL.item) searchL.item.reset();                // (a guest sees nothing of the account's)
-        if (tabL.item) tabL.item.loaded = false;
-        if (subscriptionsL.item) subscriptionsL.item.loaded = false;
-        homeLater = !!then && /^(video|cast):/.test(then);    // straight into a video: Home when it's left
-        const id = profile ? profile.id : "guest";              // Home's copy from last time, if it's this profile's
-        home.copy = homeCopy && homeCopy.profile === id ? homeCopy.page : null;
-        homeCopy = null;
+        homeLater = !!then && /^(video|cast):/.test(then);
         choose("home");
         focusPage();
         if (then) openTarget(then);
@@ -113,11 +125,11 @@ ApplicationWindow {
     }
     property bool homeLater: false
     property string afterPick: ""              // what Who's watching opens once a profile is picked
-    property var homeCopy: null                // (status: Home as it was, for the profile the app starts as)
-    function showProfiles() {
+    function showProfiles(focusId) {
+        if (stack.currentItem && stack.currentItem.closeMoment) stack.currentItem.closeMoment();
         control.resetQueueSession();
         picking = true;
-        profilesPage.load(Y.profile ? Y.profile.id : "");
+        profilesPage.load(focusId || (Y.profile ? Y.profile.id : ""));
         profilesPage.forceActiveFocus();
         updateState();
     }
@@ -207,6 +219,7 @@ ApplicationWindow {
         push(playerC, {videoId: id, startAt: at || 0, seed: seed || {}, castOwned: !!castOwned});
     }
     function back() {
+        if (selecting) return;
         if (picking) {
             if (pickedAtStart) Qt.quit();
             else { picking = false; guide.forceActiveFocus(); }   // opened from the guide's picture: back to it
@@ -229,10 +242,8 @@ ApplicationWindow {
         target: Y
         function onSettingsChanged() {
             const a = win.lastSettings, b = Y.settings;
-            if (a.hide_shorts !== undefined && (a.hide_shorts !== b.hide_shorts || a.dearrow !== b.dearrow)) {
-                home.loaded = false;
-                for (const l of [tabL, subscriptionsL, libraryL]) if (l.item) l.item.loaded = false;
-            }
+            if (a.viewer_epoch === b.viewer_epoch && a.feed_epoch !== b.feed_epoch)
+                win.resetFeeds();
             win.lastSettings = b;
         }
     }
@@ -276,7 +287,7 @@ ApplicationWindow {
     // search:TEXT, channel:ID, browse:ID, playlist:ID, history, home (or a guide entry), and
     // typing:TEXT (Search's keys with that typed: screenshots)
     function openTarget(o) {
-        if (!ready) { pendingOpen = o; return; }   // (still starting: once it's ready)
+        if (!ready || selecting) { pendingOpen = o; return; }   // (still starting: once it's ready)
         if (cardMenu.movieStage) cardMenu.close();
         if (picking) {                             // Who's watching is up: as the last profile watching
             pickedAtStart = false;
@@ -467,13 +478,21 @@ ApplicationWindow {
             id: profilesPage
             anchors.fill: parent
             visible: win.picking && !stack.depth
+            busy: win.selecting
             onChosen: p => { const then = p ? win.afterPick : ""; win.afterPick = ""; win.use(p ? p.id : "", then); }
             onAddAccount: win.push(signInC, {})
-            onSignOut: p => Y.call("signOut", {account: p.account}, () => {
-                toast.show(p.name + " is signed out on this TV.");
-                if (Y.profile && Y.profile.account === p.account) { win.viewerReady = false; win.clearViewerQueue(); Y.profile = null; }
-                profilesPage.load("");
-            })
+            onSignOut: p => {
+                if (selecting) return;
+                selecting = true;
+                Y.call("signOut", {account: p.account}, r => {
+                    selecting = false;
+                    if (r.settings) {
+                        started(r, "");
+                        showProfiles();
+                    } else profilesPage.load("");
+                    toast.show(p.name + " is signed out on this TV.");
+                }, e => { selecting = false; Y.toast(e); });
+            }
             onClosed: win.back()
         }
     }
@@ -522,8 +541,8 @@ ApplicationWindow {
     Rectangle {                                  // notices
         id: toast
         function show(t) { toastText.text = t; opacity = 1; toastTimer.restart(); }
-        // playing: top right above the title; Settings: top right clear of scrolled rows; else bottom centre
-        readonly property bool topRight: win.playing || (!stack.depth && !win.picking && win.section === "settings")
+        // Keep notices above the controls in the player, Settings and the viewer picker.
+        readonly property bool topRight: win.playing || (!stack.depth && (win.picking || win.section === "settings"))
         x: topRight ? parent.width - width - (win.playing ? 96 : 48) * win.u : (parent.width - width) / 2
         y: win.playing ? 18 * win.u : topRight ? 52 * win.u : parent.height - height - 56 * win.u
         width: Math.min(toastText.implicitWidth + 64 * win.u, parent.width * (win.playing ? 0.5 : 0.8))

@@ -17,6 +17,7 @@ the app's life (an hour at most). The settings are one file, ~/.local/share/couc
 import hashlib
 import json
 import os
+import tempfile
 import threading
 import time
 from typing import Any
@@ -91,6 +92,78 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+VIEWING_KEYS = ("hide_shorts", "autoplay")
+
+
+def _save_json(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path), delete=False) as f:
+        try:
+            json.dump(data, f, indent=1)
+            f.close()
+            os.replace(f.name, path)
+        finally:
+            if os.path.exists(f.name):
+                os.unlink(f.name)
+
+
+class ViewingPreferences:
+    """One local file per Google account, with a separate pair of overrides for each channel."""
+
+    def __init__(self, data_dir):
+        self.dir = data_dir
+        self.guest = {}
+
+    def path(self, account):
+        digest = hashlib.sha256(account.encode()).hexdigest()
+        return os.path.join(self.dir, f"viewing-{digest}.json")
+
+    def _read(self, account):
+        try:
+            with open(self.path(account)) as f:
+                channels = json.load(f)
+            if not isinstance(channels, dict) or not all(
+                isinstance(prefs, dict) and all(k in VIEWING_KEYS and isinstance(v, bool) for k, v in prefs.items())
+                for prefs in channels.values()
+            ):
+                raise ValueError("invalid channel settings")
+        except FileNotFoundError:
+            return {}
+        except (ValueError, OSError) as err:
+            raise ValueError("Couldn’t read this account’s viewing preferences. Try selecting the viewer again.") from err
+        return channels
+
+    def get(self, profile):
+        if not profile:
+            return self.guest
+        return self._read(profile["account"]).get(profile["id"], {})
+
+    def set(self, profile, key, value):
+        if key != "viewing.reset" and (key not in VIEWING_KEYS or not isinstance(value, bool)):
+            raise ValueError("Unknown viewing preference.")
+        if not profile:
+            self.guest = {} if key == "viewing.reset" else {**self.guest, key: value}
+            return self.guest
+        channels = self._read(profile["account"])
+        pid = profile["id"]
+        if key == "viewing.reset":
+            if pid not in channels:
+                return {}
+            del channels[pid]
+        else:
+            channels[pid] = {**channels.get(pid, {}), key: value}
+        try:
+            _save_json(self.path(profile["account"]), channels)
+        except OSError as err:
+            raise ValueError("Couldn’t save viewing preferences. Try the change again.") from err
+        return channels.get(pid, {})
+
+    def forget(self, account):
+        try:
+            os.remove(self.path(account))
+        except FileNotFoundError:
+            pass
+
+
 class Settings:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "settings.json")
@@ -100,8 +173,14 @@ class Settings:
         try:
             with open(self.path) as f:
                 saved = json.load(f)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             saved = {}
+        except (ValueError, OSError) as err:
+            raise ValueError("Couldn’t read this TV’s settings. Try again.") from err
+        if not isinstance(saved, dict) or any(
+            key in saved and not isinstance(saved[key], type(DEFAULTS[key])) for key in ("parent_code", "restricted")
+        ):
+            raise ValueError("Couldn’t read this TV’s settings. Try again.")
         out = json.loads(json.dumps(DEFAULTS))
         for k, v in saved.items():
             if k == "skip" and isinstance(v, dict):
@@ -148,10 +227,10 @@ class Settings:
                 cur[key] = type(DEFAULTS[key])(value)
             else:
                 raise ValueError(f"no setting {key}")
-            tmp = self.path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(cur, f, indent=1)
-            os.replace(tmp, self.path)
+            try:
+                _save_json(self.path, cur)
+            except OSError as err:
+                raise ValueError("Couldn’t save this TV’s settings. Try the change again.") from err
             return cur
 
 

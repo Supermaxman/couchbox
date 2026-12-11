@@ -97,6 +97,8 @@ QtObject {
     readonly property string serifFont: pickFont(["Noto Serif", "DejaVu Serif", "Liberation Serif", "Roboto"])
     readonly property string monoSerifFont: pickFont(["DejaVu Sans Mono", "Noto Mono", "Ubuntu Mono", "Roboto"])
     readonly property string casualFont: pickFont(["Ubuntu", "Inter", "Roboto"])
+    readonly property int viewerEpoch: settings.viewer_epoch || 0
+    readonly property int feedEpoch: settings.feed_epoch || 0
     function setting(key, value, code, done) {
         call("setting", {key: key, value: value, code: code || ""}, s => { y.settings = s; if (done) done(true); },
              e => { y.toast(e); if (done) done(false); });
@@ -209,7 +211,11 @@ QtObject {
                                    stream: 1, shorts: 1, short: 1, mix: 1, comments: 1})
     function call(op, args, done, fail) {
         const id = nextId++;
-        waiting[id] = [done, fail, op, Date.now(), !!(args && args.quiet)];
+        if (op === "setting" || op === "settings" || op === "signOut" || op === "use")
+            args = Object.assign({}, args, {viewer_epoch: viewerEpoch});
+        const feedCall = ["home", "homeCached", "browse", "more", "channel", "search", "suggest", "subscriptions", "library"].includes(op);
+        if (feedCall) args = Object.assign({}, args, {feed_epoch: feedEpoch});
+        waiting[id] = [done, fail, op, Date.now(), !!(args && args.quiet), viewerEpoch, feedCall ? feedEpoch : -1];
         backend.call(id, op, JSON.stringify(args || {}));
     }
     property Connections replies: Connections {
@@ -217,7 +223,7 @@ QtObject {
         function onReply(id, json) {
             const cb = y.waiting[id];
             delete y.waiting[id];
-            if (!cb) return;
+            if (!cb || cb[5] !== viewerEpoch || (cb[6] >= 0 && cb[6] !== feedEpoch)) return;
             let r = null;
             try { r = JSON.parse(json); } catch (e) { r = {error: "Something unexpected came back."}; }
             if (r && r.offline) { y.online = false; if (y.asked[cb[2]] && !cb[4]) y.offline(cb[3]); }
