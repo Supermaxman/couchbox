@@ -307,7 +307,7 @@ BACKUP_PAGE = r"""<!doctype html>
     align-items: center; justify-content: center; text-align: center;
     gap: 14px; padding: 18px 8px;
   }
-  .state-view p { margin: 0; max-width: 38ch; font-size: 17px; font-weight: 550; }
+  .state-view p { margin: 0; max-width: 38ch; font-size: 17px; font-weight: 550; text-wrap: balance; }
   .state-view small { color: var(--dim); font-size: 14px; max-width: 44ch; }
   .claim-form {
     width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 12px;
@@ -337,7 +337,8 @@ BACKUP_PAGE = r"""<!doctype html>
   }
   button:hover:not(:disabled), .pick:hover { border-color: var(--accent); }
   button:active:not(:disabled), .pick:active { transform: scale(0.985); }
-  button:disabled { opacity: .45; cursor: default; }
+  button:disabled, .pick.disabled { opacity: .45; cursor: default; pointer-events: none; }
+  textarea:disabled { opacity: .55; cursor: default; }
   button:focus-visible, .pick:focus-visible, textarea:focus-visible, input:focus-visible, summary:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px;
   }
@@ -406,10 +407,8 @@ BACKUP_PAGE = r"""<!doctype html>
   .val-before { color: var(--dim); text-decoration: line-through; overflow-wrap: anywhere; }
   .val-arrow { color: var(--dim); }
   .val-after { color: var(--good); font-weight: 600; overflow-wrap: anywhere; }
-  .export-status { min-height: 44px; }
   @media (min-width: 560px) {
     .diff-row { grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 12px; align-items: baseline; }
-    .export-status { min-height: 22px; }
   }
   .note-list {
     margin: 0; padding: 10px 14px 10px 28px; border-radius: 12px;
@@ -421,6 +420,12 @@ BACKUP_PAGE = r"""<!doctype html>
   .status {
     display: flex; align-items: flex-start; gap: 10px; min-height: 24px;
     font-size: 14.5px; color: var(--dim); min-width: 0;
+  }
+  .status.export-status { min-height: 48px; }
+  .status.restore-status { min-height: 76px; }
+  @media (min-width: 560px) {
+    .status.export-status { min-height: 24px; }
+    .status.restore-status { min-height: 52px; }
   }
   .status-icon { position: relative; width: 18px; height: 18px; flex: 0 0 18px; margin-top: 2px; }
   .status-icon > * { position: absolute; inset: 0; margin: 0; }
@@ -512,7 +517,7 @@ BACKUP_PAGE = r"""<!doctype html>
           <button class="primary full" id="sendbtn" type="button" disabled>Send to TV to confirm</button>
         </div>
 
-        <div class="status" id="restorestatus" role="status" aria-live="polite" hidden>
+        <div class="status restore-status" id="restorestatus" role="status" aria-live="polite">
           <div class="status-icon" aria-hidden="true">
             <div class="spin off" id="waitspin"></div>
             <svg class="ic off" id="goodicon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
@@ -572,17 +577,25 @@ BACKUP_PAGE = r"""<!doctype html>
   }
 
   function setRestoreStatus(kind, text) {
-    restoreStatus.hidden = !text;
-    restoreStatus.className = "status" + (kind ? " " + kind : "");
+    restoreStatus.className = "status restore-status" + (kind ? " " + kind : "");
     waitSpin.classList.toggle("off", kind !== "wait");
     goodIcon.classList.toggle("off", kind !== "good");
     badIcon.classList.toggle("off", kind !== "bad");
     restoreStatusText.textContent = text || "";
-    if (text) {
-      requestAnimationFrame(() => {
-        try { window.scrollTo(0, document.documentElement.scrollHeight); } catch (e) {}
-      });
-    }
+  }
+
+  function setSessionEnded() {
+    offerId = ""; finished = true; clientToken = "";
+    conn.classList.remove("on"); connText.textContent = "Session ended";
+    exportBtn.disabled = true; sendBtn.disabled = true;
+    fileEl.disabled = true; previewBtn.disabled = true; rawJson.disabled = true;
+    pickBtn.classList.add("disabled"); pickBtn.setAttribute("aria-disabled", "true"); pickBtn.tabIndex = -1;
+  }
+
+  function setSessionActive() {
+    exportBtn.disabled = false;
+    fileEl.disabled = false; previewBtn.disabled = false; rawJson.disabled = false;
+    pickBtn.classList.remove("disabled"); pickBtn.removeAttribute("aria-disabled"); pickBtn.tabIndex = 0;
   }
 
   function setExportStatus(kind, text) {
@@ -617,6 +630,7 @@ BACKUP_PAGE = r"""<!doctype html>
       clientToken = res.token;
       codeInput.value = "";
       finished = false;
+      setSessionActive();
       showView("work");
     } catch (e) {
       claimErr.textContent = "The TV isn't answering.";
@@ -775,6 +789,7 @@ BACKUP_PAGE = r"""<!doctype html>
   }
 
   async function runPreview(text) {
+    if (!clientToken || finished) return;
     currentPayload = text;
     if (!text.trim()) { clearPreview(); setRestoreStatus("bad", "Choose a backup file or paste JSON first."); return; }
     if (new Blob([text]).size > 262144) { clearPreview(); setRestoreStatus("bad", "Backup file is too large (max 256 KB)."); return; }
@@ -815,12 +830,12 @@ BACKUP_PAGE = r"""<!doctype html>
     reader.readAsText(f);
   }
 
-  pickBtn.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); fileEl.click(); } });
+  pickBtn.addEventListener("keydown", ev => { if (!fileEl.disabled && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); fileEl.click(); } });
   fileEl.addEventListener("change", () => loadFile(fileEl.files[0]));
   previewBtn.addEventListener("click", () => runPreview(rawJson.value));
-  for (const ev of ["dragenter", "dragover"]) panel.addEventListener(ev, e => { e.preventDefault(); if (clientToken) panel.classList.add("drag"); });
+  for (const ev of ["dragenter", "dragover"]) panel.addEventListener(ev, e => { e.preventDefault(); if (clientToken && !finished) panel.classList.add("drag"); });
   for (const ev of ["dragleave", "drop"]) panel.addEventListener(ev, e => { e.preventDefault(); panel.classList.remove("drag"); });
-  panel.addEventListener("drop", e => { if (clientToken && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
+  panel.addEventListener("drop", e => { if (clientToken && !finished && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
 
   sendBtn.addEventListener("click", async () => {
     if (!clientToken || !currentPayload || sending) return;
@@ -867,9 +882,7 @@ BACKUP_PAGE = r"""<!doctype html>
         if (o.status !== "waiting") {
           const notes = (o.notes || []).length ? " " + o.notes.join(" ") : "";
           setRestoreStatus(o.status === "applied" ? "good" : "bad", (o.message || "") + notes);
-          offerId = ""; finished = true; clientToken = "";
-          conn.classList.remove("on"); connText.textContent = "Session ended";
-          exportBtn.disabled = true; sendBtn.disabled = true;
+          setSessionEnded();
           return;
         }
       }
@@ -877,9 +890,7 @@ BACKUP_PAGE = r"""<!doctype html>
         if (!st.authorized) {
           if (offerId) {
             setRestoreStatus("bad", "Closed on the TV.");
-            offerId = ""; finished = true; clientToken = "";
-            conn.classList.remove("on"); connText.textContent = "Session ended";
-            exportBtn.disabled = true; sendBtn.disabled = true;
+            setSessionEnded();
             return;
           }
           clientToken = "";
