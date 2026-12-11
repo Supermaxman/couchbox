@@ -8,6 +8,7 @@ import QtQuick
 FocusScope {
     id: page
     objectName: "search"
+    property Item sourceButton: null
     function focusDetail() {
         const it = area === "list" ? "suggestion:" + (suggestions[li] || "")
                  : area === "keys" ? "key:" + (r === 4 ? buttons[c] : letters[r][c]) : area;
@@ -15,11 +16,11 @@ FocusScope {
     }
     property string query: ""
     property bool results: false              // the results are showing (else the keys)
-    property string searched: ""
     property var suggestions: []
     property bool recent: true                // the suggestions are recent searches
     property string problem: ""
     property bool loading: false
+    property int generation: 0
 
     // ------------------------------------------------------------------ keys
     property bool symbols: false
@@ -36,6 +37,7 @@ FocusScope {
     property bool keyboard: false             // the last thing typed came from a keyboard: its Enter searches
 
     function begin(q) {                       // the keys, with this text (the first suggestion in focus)
+        generation++;
         results = false;
         query = q || "";
         area = suggestions.length ? "list" : "keys"; r = 0; c = 0; li = 0;
@@ -46,28 +48,29 @@ FocusScope {
         if (!landing.loaded) landing.load();
     }
     function reset() {                        // another profile: nothing of the last one's (its results, its shelf)
-        results = false; query = ""; searched = ""; suggestions = []; problem = "";
+        generation++;
+        results = false; query = ""; suggestions = []; problem = "";
         feed.rows = [];
         landing.loaded = false; landing.row = ({title: "", items: []});
     }
     function search(q) {
         q = (q || "").trim();
         if (!q) return;
-        query = q; searched = q; results = true; loading = true; problem = "";
+        const g = ++generation;
+        query = q; results = true; loading = true; problem = "";
         feed.rows = [];
         Y.call("search", {q: q}, r => {
+            if (!page || page.generation !== g) return;
             loading = false;
-            if (searched !== q) return;
-            const extra = [];
             Y.call("suggest", {q: q}, s => {
                 const chips = (s.items || []).filter(x => x.toLowerCase() !== q.toLowerCase()).slice(0, 8);
-                if (chips.length && searched === q && feed.rows.length)
-                    feed.rows = feed.rows.slice(0, 1).concat([{kind: "chips", chips: chips, pad: 67}], feed.rows.slice(1));
+                if (page && page.generation === g && chips.length && feed.count)
+                    feed.insertRow(1, {kind: "chips", chips: chips, pad: 67});
             }, () => {});
-            feed.setPage(r, extra);
+            feed.setPage(r);
             if (!feed.count) problem = "No results for “" + q + "”.";
-            if (page.activeFocus || page.results) feed.forceActiveFocus();
-        }, e => { if (page) { page.loading = false; page.problem = e; } });
+            if (page.activeFocus) feed.forceActiveFocus();
+        }, e => { if (page && page.generation === g) { page.loading = false; page.problem = e; } });
         feed.forceActiveFocus();
     }
     function press(k) {
@@ -84,13 +87,13 @@ FocusScope {
     onQueryChanged: if (!results) suggestTimer.restart()
     Timer { id: suggestTimer; interval: 180; onTriggered: page.refreshSuggestions() }
     function refreshSuggestions() {
-        const q = query;
+        const q = query, g = generation;
         if (!q.trim()) {
-            Y.call("searches", {}, s => { if (!page.query.trim()) { page.recent = true; page.suggestions = (s.items || []).slice(0, 5); page.settle(); } }, () => {});
+            Y.call("searches", {}, s => { if (page && page.generation === g && !page.query.trim()) { page.recent = true; page.suggestions = (s.items || []).slice(0, 5); page.settle(); } }, () => {});
             return;
         }
         Y.call("suggest", {q: q}, s => {
-            if (s.q !== page.query) return;
+            if (!page || page.generation !== g || s.q !== page.query) return;
             // the first row repeats what's typed, as YouTube's (then its suggestions)
             const typed = page.query.trim(), rest = (s.items || []).filter(x => x.toLowerCase() !== typed.toLowerCase());
             page.recent = false; page.suggestions = [typed].concat(rest).slice(0, 9); page.settle();
@@ -135,13 +138,14 @@ FocusScope {
             elide: Text.ElideLeft
         }
         Rectangle {                            // live typing cursor inside the search pill
+            id: cursor
             visible: !page.results && !Y.shot && !!page.query && !pillFocus.activeFocus
             x: Math.min(queryText.x + queryText.implicitWidth + 4 * Y.u, pill.width - 34 * Y.u)
             anchors.verticalCenter: parent.verticalCenter
             width: 3 * Y.u; height: 38 * Y.u; radius: 1.5 * Y.u
             color: Y.text
             SequentialAnimation on opacity {
-                running: parent.visible && page.visible
+                running: cursor.visible && page.visible
                 loops: Animation.Infinite
                 NumberAnimation { to: 0; duration: 500 }
                 NumberAnimation { to: 1; duration: 500 }
@@ -339,10 +343,10 @@ FocusScope {
                 loaded = true;
                 const who = Y.profile ? Y.profile.id : "";
                 Y.call("home", {}, r => {
-                    if ((Y.profile ? Y.profile.id : "") !== who) return;   // (asked as the profile before)
+                    if (!page || (Y.profile ? Y.profile.id : "") !== who) return;
                     const sh = (r.shelves || []).find(x => (x.items || []).length && !x.grid && !x.hero);
                     if (sh) landing.row = Object.assign({}, sh, {title: sh.title || "Recommended", subtitle: "", pill: null, more: ""});
-                }, () => { landing.loaded = false; });
+                }, () => { if (page) landing.loaded = false; });
             }
             visible: !page.query.trim() && count > 0
             y: 548 * Y.u
@@ -379,7 +383,7 @@ FocusScope {
     }
 
     // ready before Search is opened: the recent searches, the shelf under the keys
-    Component.onCompleted: refreshSuggestions()           // (the landing shelf loads when Search opens: begin())
+    Component.onCompleted: if (sourceButton) begin(""); else refreshSuggestions()
 
     // coming back (from a video): the results keep the focus, else the keys
     onActiveFocusChanged: {

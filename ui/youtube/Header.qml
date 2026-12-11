@@ -3,11 +3,11 @@ import QtQuick
 
 FocusScope {
     id: header
+    objectName: "searchButton"
     property string query: ""
     property real pillW: 720 * Y.u
     property bool logo: true                  // (a channel page: the pill alone)
     property color idle: Y.raised             // the pill without the focus (over a banner: see-through)
-    signal searchAsked()
     signal down()
     width: parent ? parent.width : 0
     height: 170 * Y.u
@@ -36,8 +36,8 @@ FocusScope {
         y: 81 * Y.u
         h: 43 * Y.u
     }
-    Keys.onReturnPressed: searchAsked()
-    Keys.onEnterPressed: searchAsked()
+    Keys.onReturnPressed: Y.searchFromHeader(header)
+    Keys.onEnterPressed: Y.searchFromHeader(header)
     Keys.onDownPressed: down()
     Keys.onLeftPressed: Y.toGuide()
 }

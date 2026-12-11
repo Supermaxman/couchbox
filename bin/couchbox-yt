@@ -26,7 +26,8 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from couchbox import paths  # noqa: E402
 
@@ -75,8 +76,8 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache  # noqa: 
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory, qmlRegisterType  # noqa: E402
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface  # noqa: E402
 
-from couchbox import keyguard  # noqa: E402
-from couchbox.services import youtube, ytauth, ytextras, ytnet, ytstream, yttiming, ytworker  # noqa: E402
+from couchbox import keyguard, settings  # noqa: E402
+from couchbox.services import youtube, ytauth, ytextras, ytmovie, ytnet, ytstream, yttiming, ytworker  # noqa: E402
 
 
 def started(step):
@@ -88,7 +89,8 @@ started("imports")
 
 SHOWN = ("home", "browse", "channel", "search", "subscriptions", "library")  # pages (for "screen")
 # answered here, from what the TV keeps: no internet needed (any other call that fails asks ytnet)
-LOCAL = {"status", "settings", "setting", "profiles", "use", "signInCancel", "mark", "homeCached", "searches", "castCode", "share", "about"}
+VIEWER_OPS = {"settings", "setting", "use", "signOut"}
+LOCAL = VIEWER_OPS | {"status", "profiles", "signInCancel", "mark", "homeCached", "searches", "castCode", "share", "about"}
 OFFLINE = {"error": "No internet connection", "offline": True}
 SLOW = 8  # s: a call still out by then: is the TV offline? (then said at once)
 # the demo without internet while this file is there (off-screen tests of the offline panel)
@@ -101,15 +103,23 @@ class Backend(QObject):
     reply(id, json); event(name, json) tells it what happened meanwhile (a code was used)."""
     reply = Signal(int, str)
     event = Signal(str, str)
+    captionSource = Signal(str, str, str)  # playback scope, authorized track URL, original WebVTT
+    trailerResult = Signal(int, "QVariantMap")
 
     def __init__(self, demo, profile=None):
         super().__init__()
+        from pathlib import Path
+
+        from couchbox import appctl
+        from couchbox.ytmomentdictation import FindDictation
+
         self.demo = demo
         # yt-dlp runs in a worker process (ytworker): never in this one, where it held Qt's thread
         self.worker = None if demo else ytworker.Client()
         self.yt = youtube.Demo(profile if profile is not None else "demo1:") if demo else youtube.YouTube(client=youtube.TV_CLIENT)
         self.yt.on_event = lambda name, data: self.event.emit(name, json.dumps(data))
         self.pool = ThreadPoolExecutor(max_workers=6)
+        self.trailer_lookup = None  # belongs to one open menu; a worker cannot authorize a later menu
         self.reports = ThreadPoolExecutor(max_workers=1)  # keep play, progress and stop in playback order
         if demo:  # a made-up TV's settings, fresh each time
             import tempfile
@@ -117,8 +127,21 @@ class Backend(QObject):
             self.settings = ytextras.Settings(tempfile.mkdtemp(prefix="couchbox-yt-demo-"))
         else:
             self.settings = ytextras.Settings(self.yt.dir)
+        runtime = Path(self.settings.path).parent if demo else appctl.sock_path(SITE).parent
+        self.find_dictation = FindDictation(self, runtime / "yt-find-editor")
         self.extras = ytextras.Extras()
-        self.yt.restricted = bool(self.settings.get().get("restricted"))  # Restricted mode, from the start
+        self.viewing = ytextras.ViewingPreferences(os.path.dirname(self.settings.path))
+        self.viewer_lock = threading.RLock()
+        self.local_pool = ThreadPoolExecutor(max_workers=1)  # preserve the order of selections and edits
+        self.viewer_epoch = 0
+        self.outgoing_viewer = None  # consumed by the TV when it removes the previous viewer's players
+        self.feed_epoch = 0
+        try:
+            self.effective = self.settings.get()
+        except ValueError:
+            # Leave selection at the picker until the TV settings can be read safely.
+            self.effective = dict(ytextras.DEFAULTS, restricted=True, cast=False)
+        self.yt.restricted = self.effective["restricted"]
         Backend.current = self
         self.home_lock = threading.Lock()
         self.shown = {}  # the last page the app asked for (the control socket's "screen")
@@ -127,7 +150,7 @@ class Backend(QObject):
             lambda on: self.event.emit("network", json.dumps({"online": on})),
             reach=(lambda: not os.path.exists(DEMO_OFFLINE)) if demo else None,
         )
-        if not demo and self.settings.get()["cast"]:
+        if not demo and self.effective["cast"]:
             start_cast()  # phones can cast to the TV (and launch the app) from now on
         if not demo:
             self.warmed = False  # the worker warms up once Home shows (not while the QML loads)
@@ -201,25 +224,170 @@ class Backend(QObject):
 
         return hashlib.sha256(("couchbox-yt-parent:" + code).encode()).hexdigest()
 
-    def shown_settings(self, st=None):
-        st = dict(st or self.settings.get())
-        st["parent_lock"] = bool(st.pop("parent_code", ""))  # (the code's hash stays here)
-        self.yt.restricted = bool(st.get("restricted"))
+    def shown_settings(self, tv, overrides):
+        st = dict(tv, **overrides)
+        st["viewing_defaults"] = {key: tv[key] for key in ytextras.VIEWING_KEYS}
+        st["parent_lock"] = bool(st.pop("parent_code", ""))
+        st["viewer_epoch"] = self.viewer_epoch
+        if any(st[key] != self.effective[key] for key in ("restricted", "hide_shorts", "dearrow")):
+            self.feed_epoch += 1
+            self.shown = {}
+        st["feed_epoch"] = self.feed_epoch
+        self.effective = st
+        self.yt.restricted = st["restricted"]
         return st
 
+    # The trailer menu uses dedicated slots. Neither a generic control-socket call nor a
+    # supplied movie ID can open a movie here. The receiver confirms this menu's own match.
+    def trailer_context(self):
+        if self.demo or self.yt.restricted or self.settings.get().get("restricted") is not False:
+            return None
+        config = settings.load()
+        if not config["media.seerr.url"] or {"movies", "seerr"}.intersection(config["apps.disabled"]):
+            return None
+        return (config["media.seerr.url"], self.yt.profile.get("id", ""))
+
+    @Slot(str, str, result=bool)
+    def offersTrailerLookup(self, title, video_id):
+        return bool(ytmovie.search_title(title, video_id) and self.trailer_context())
+
+    @Slot()
+    def cancelTrailerLookup(self):
+        self.trailer_lookup = None
+
+    @Slot(int, str, str)
+    def findTrailerMovie(self, serial, title, video_id):
+        query = ytmovie.search_title(title, video_id)
+        context = self.trailer_context()
+        request = {"serial": serial, "context": context, "movie": None}
+        self.trailer_lookup = request
+        deadline = time.monotonic() + ytmovie.DEADLINE
+
+        def current():
+            return self.trailer_lookup is request and self.trailer_context() == context
+
+        def find():
+            try:
+                if not query or context is None:
+                    raise ValueError
+                movie = ytmovie.match(query, video_id, current, deadline)
+                request["movie"] = movie
+                result = {"title": movie["title"], "year": movie["year"]} if movie else {"error": ytmovie.UNVERIFIED}
+            except Exception:  # raw proxy errors can include private server or catalog information
+                result = {"error": ytmovie.UNAVAILABLE}
+            if self.trailer_lookup is request:
+                self.trailerResult.emit(serial, result)
+
+        self.pool.submit(find)
+
+    @Slot(int)
+    def openTrailerMovie(self, serial):
+        from couchbox import ontv
+
+        request = self.trailer_lookup
+        if not request or request["serial"] != serial or not request["movie"]:
+            self.trailerResult.emit(serial, {"error": ytmovie.UNVERIFIED})
+            return
+        movie_id = request["movie"]["id"]
+        request["movie"] = None  # one confirmation, even if OK repeats
+
+        def launch():
+            try:
+                if self.trailer_lookup is not request:
+                    return
+                if self.trailer_context() != request["context"]:
+                    raise ValueError
+                ontv.open_target(f"movies:movie:{movie_id}")
+                result = {"opened": True}
+            except Exception:
+                result = {"error": "Couldn't open Movies & TV."}
+            if self.trailer_lookup is request:
+                self.trailerResult.emit(serial, result)
+
+        self.pool.submit(launch)
+
+    def select_viewer(self, pid):
+        # Read the requested viewer's choices before committing a switch, including the last-viewer file.
+        profiles = self.yt.profiles()["profiles"]
+        wanted = pid + ":" if pid and pid != "guest" and ":" not in pid else pid
+        prof = next((p for p in profiles if p["id"] == wanted), None)
+        if wanted and wanted != "guest" and not prof:
+            raise ValueError("That viewer is no longer on this TV. Choose another viewer.")
+        tv = self.settings.get()
+        overrides = self.viewing.get(prof)
+        previous = self.yt.profile
+        result = self.yt.use(prof["id"] if prof else "")
+        self.outgoing_viewer = previous if previous.get("id") != self.yt.profile.get("id") else None
+        if prof:
+            self.viewing.guest = {}
+        self.viewer_epoch += 1
+        self.feed_epoch += 1
+        self.shown = {}
+        return dict(result, settings=self.shown_settings(tv, overrides), homeCopy=self.home_cached().get("page"))
+
+    @Slot(int, str)
+    def finishViewerHistory(self, epoch, snapshots):
+        # Only the confirmed switch may close its outgoing players. Ordinary reports
+        # always go through the current-viewer check, even on this same worker.
+        with self.viewer_lock:
+            if epoch != self.viewer_epoch:
+                return
+            previous, self.outgoing_viewer = self.outgoing_viewer, None
+        if not previous or not self.net.online or (self.demo and os.path.exists(DEMO_OFFLINE)):
+            return
+        for item in json.loads(snapshots):
+            if item["profile"] == previous["id"] and item["event"] in ("stop", "end"):
+                self.reports.submit(
+                    self.yt.send_watch_report, previous, item["id"], item["cpn"], item["event"], item["position"], item["duration"]
+                )
+
+    def sign_out(self, account):
+        active = self.yt.profile.get("account") == account
+        tv = self.settings.get()
+        if not any(p["account"] == account for p in self.yt.profiles()["profiles"]):
+            raise ValueError("That account is no longer on this TV.")
+        if self.demo:
+            self.viewing.forget(account)
+            self.yt.removed_accounts.add(account)
+        else:
+            self.yt.auth.remove(account)
+        if not active:
+            return {"ok": True}
+        # The selected account is gone. A stale last-profile file also resolves to Guest at startup.
+        try:
+            self.yt.use("")
+        except OSError:
+            with self.yt.lock:
+                self.yt.profile = {}
+                self.yt.cache.clear()
+        self.viewing.guest = {}
+        self.outgoing_viewer = None
+        self.viewer_epoch += 1
+        self.feed_epoch += 1
+        self.shown = {}
+        return {"ok": True, "profile": None, "settings": self.shown_settings(tv, {})}
+
     def set_setting(self, key, value, code=""):
-        st = self.settings.get()
-        if key in ("restricted", "parent_code") and st.get("parent_code") and self.code_hash(code) != st["parent_code"]:
+        tv = self.settings.get()
+        overrides = self.viewing.get(self.yt.profile)
+        if key in ytextras.VIEWING_KEYS or key == "viewing.reset":
+            overrides = self.viewing.set(self.yt.profile, key, value)
+            return self.shown_settings(tv, overrides)
+        if key.startswith("default."):
+            key = key.removeprefix("default.")
+            if key not in ytextras.VIEWING_KEYS or not isinstance(value, bool):
+                raise ValueError("Unknown viewing default.")
+        if key in ("restricted", "parent_code") and tv.get("parent_code") and self.code_hash(code) != tv["parent_code"]:
             raise ValueError("That isn't the parent code.")
         if key == "parent_code":
             digits = str(value or "")
             if digits and not (len(digits) == 4 and digits.isdigit()):
                 raise ValueError("A parent code is four digits.")
             value = self.code_hash(digits) if digits else ""
-        out = self.settings.set(key, value)
+        tv = self.settings.set(key, value)
         if key == "restricted" and hasattr(self.yt, "cache"):
-            self.yt.cache.clear()  # (pages asked for before: not restricted)
-        return self.shown_settings(out)
+            self.yt.cache.clear()
+        return self.shown_settings(tv, overrides)
 
     def stream_args(self, max_height=None, audio=""):
         st = self.settings.get()
@@ -390,46 +558,45 @@ class Backend(QObject):
 
     def home(self, token=""):
         """Home; with token (its Refresh button's): Home again, with new videos."""
-        with self.home_lock:  # Search's landing shelf asks too: once, then from the cache
-            out = self.page(self.yt.more(token) if token else self.yt.home())
-        if not self.demo and out.get("shelves"):
-            try:
-                path = self.home_file()
-                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    json.dump(out, f)
-                os.replace(path + ".tmp", path)
-            except OSError:
-                pass
-        return out
+        with self.home_lock:
+            epoch = self.feed_epoch
+            raw = self.yt.more(token) if token else self.yt.home()
+            with self.viewer_lock:
+                if epoch != self.feed_epoch:
+                    raise ValueError("The viewer or viewing preferences changed.")
+                if not self.demo and raw.get("shelves"):
+                    try:
+                        # Keep the unfiltered page so both personal choices can reuse it.
+                        self.yt._write(
+                            os.path.basename(self.home_file()),
+                            {
+                                "viewer": self.yt.profile.get("id", ""),
+                                "restricted": self.yt.restricted,
+                                "page": raw,
+                            },
+                        )
+                    except OSError:
+                        pass
+                return self.page(raw)
 
     def warm_once(self):
         if not self.demo and not getattr(self, "warmed", True):
             self.warmed = True
             self.pool.submit(self.warm)
 
-    def home_copy_of_last(self):
-        """Home's copy for the profile the app starts as (the last one): in "status", so Home shows
-        with the first answer (no round trips more while the QML is busy starting)."""
-        if self.demo:
-            return None
-        last = self.yt.auth.last_profile() or "guest"
-        prof = self.yt.find_profile(last)
-        name = (prof.get("id") if prof else "") or "guest"
-        try:
-            with open(os.path.join(self.yt.dir, "home-" + "".join(ch if ch.isalnum() else "_" for ch in name) + ".json")) as f:
-                return {"profile": name, "page": json.load(f)}
-        except (OSError, ValueError):
-            return None
-
     def home_cached(self):
         if self.demo:
             return {}
-        try:
-            with open(self.home_file()) as f:
-                return {"page": json.load(f)}
-        except (OSError, ValueError):
-            return {}
+        with self.viewer_lock:
+            cached = self.yt._read(os.path.basename(self.home_file()))
+            if (
+                isinstance(cached, dict)
+                and cached.get("viewer") == self.yt.profile.get("id", "")
+                and cached.get("restricted") is self.yt.restricted
+                and isinstance(cached.get("page"), dict)
+            ):
+                return {"page": self.page(cached["page"])}
+            return {}  # Legacy copies have neither a verified viewer nor a full unfiltered page.
 
     def card_stats(self, vid):
         """A card's "views • age" when YouTube's card left it out (a part-watched one on Home):
@@ -458,7 +625,17 @@ class Backend(QObject):
         path = os.path.join(tempfile.gettempdir(), f"couchbox-yt-share-{os.getuid()}.png")
         return {"url": url, "qr": qr_png(url, path) if re.fullmatch(r"[\w-]{1,20}", vid or "") else ""}
 
-    def captions(self, url):
+    @Slot(result=QObject)
+    def newMomentLookup(self):
+        from couchbox.ytmomentpanel import MomentLookup
+
+        return MomentLookup(self)
+
+    @Slot(result=QObject)
+    def momentDictation(self):
+        return self.find_dictation
+
+    def captions(self, url, scope=""):
         """A caption track (WebVTT) as a local file for mpv: fetched here, again after 1 and 3 s when
         YouTube says 429 (too many requests), kept for the session."""
         import hashlib
@@ -483,6 +660,8 @@ class Backend(QObject):
                 last = str(err)
                 continue
             if r.status_code == 200 and r.text.lstrip().startswith("WEBVTT"):
+                if scope and len(r.content) <= 4 * 1024 * 1024:
+                    self.captionSource.emit(scope, url, r.text)
                 with open(path + ".tmp", "w") as f:
                     f.write(ytstream.rolling_vtt(r.text))  # word by word as spoken; QML draws each line's box
                 os.replace(path + ".tmp", path)
@@ -598,7 +777,7 @@ class Backend(QObject):
 
     def page(self, out):
         """A page as the settings want it: without Shorts if they're hidden."""
-        return ytextras.hide_shorts(out) if self.settings.get()["hide_shorts"] else out
+        return ytextras.hide_shorts(out) if self.effective["hide_shorts"] else out
 
     def about(self):
         a = {"ytdlp": "demo", "ytdlpPath": "", "js": "demo"} if self.demo else self.worker.call("about", timeout=30)
@@ -606,32 +785,38 @@ class Backend(QObject):
 
     def run(self, op, a):
         y = self.yt
+        if "feed_epoch" in a and a["feed_epoch"] != self.feed_epoch:
+            raise ValueError("The viewer or viewing preferences changed.")
         if self.demo and op not in LOCAL and os.path.exists(DEMO_OFFLINE):
             raise ConnectionError("the demo is offline")
+        if op in VIEWER_OPS:
+            with self.viewer_lock:
+                if a.get("viewer_epoch", self.viewer_epoch) != self.viewer_epoch:
+                    raise ValueError("The viewer changed. Try again.")
+                if op == "use":
+                    return self.select_viewer(a.get("id", ""))
+                if op == "signOut":
+                    return self.sign_out(a["account"])
+                if op == "setting":
+                    return self.set_setting(a["key"], a["value"], str(a.get("code") or ""))
+                return self.shown_settings(self.settings.get(), self.viewing.get(y.profile))
         ops = {
             "status": lambda: dict(
                 y.profiles(),
                 guide=[{"key": k, "label": label, "browse": b} for k, label, b in youtube.GUIDE],
                 demo=self.demo,
-                settings=self.shown_settings(),
-                homeCopy=self.home_copy_of_last(),
+                # Home is issued with the confirmed selection. Keep the status fields for socket readers.
+                settings={k: v for k, v in self.effective.items() if k != "parent_code"},
+                homeCopy=None,
             ),
-            "settings": lambda: self.shown_settings(),
-            "setting": lambda: self.set_setting(a["key"], a["value"], str(a.get("code") or "")),
             "segments": lambda: self.segments(a["id"]),
             "branding": lambda: self.branding(a["id"]),
             "votes": lambda: self.votes(a["id"]),
             "castCode": lambda: cast_code(self.demo),
             "profiles": lambda: y.profiles(),
-            "use": lambda: y.use(a.get("id", "")),
             "signInStart": lambda: self.sign_in("start"),
             "signInState": lambda: self.sign_in("state"),
             "signInCancel": lambda: (None if self.demo else y.auth.cancel(), {"ok": True})[1],
-            "signOut": lambda: (
-                None if self.demo else y.auth.remove(a["account"]),
-                y.use("") if y.profile.get("account") == a["account"] else None,
-                {"ok": True},
-            )[2],
             "subscriptions": lambda: (lambda r: dict(r, page=self.page(r["page"])))(y.subscriptions()),
             "library": lambda: self.page(y.library()),
             "like": lambda: y.like(a["id"], a["status"]),
@@ -663,7 +848,7 @@ class Backend(QObject):
             "watch": lambda: self.watch(a["id"]),
             "stream": lambda: self.stream(a["id"], a.get("max_height"), a.get("audio") or ""),
             "prefetch": lambda: self.prefetch(a["id"]),
-            "captions": lambda: self.captions(a["url"]),
+            "captions": lambda: self.captions(a["url"], a.get("scope", "")),
             "mark": lambda: (started(a.get("step", "")), self.warm_once() if a.get("step") == "home-shown" else None, {"ok": True})[2],
             "playerProbe": lambda: self.probe(a["id"], a.get("profile")),  # measuring (the control socket's call)
             "historyRemove": lambda: self.history_remove(a.get("ids") or [], bool(a.get("dryRun", True)), a.get("profile")),
@@ -679,6 +864,7 @@ class Backend(QObject):
 
     @Slot(int, str, str)
     def call(self, rid, op, args):
+        epoch = self.feed_epoch
         asked = yttiming.now()
         if (
             op == "stream" and '"max_height"' not in (args or "") and '"audio"' not in (args or "")
@@ -713,7 +899,9 @@ class Backend(QObject):
                 a = json.loads(args or "{}")
                 out = self.run(op, a)
                 if op in SHOWN and isinstance(out, dict) and "error" not in out:
-                    self.shown = {"op": op, "args": a, "page": out}
+                    with self.viewer_lock:
+                        if epoch == self.feed_epoch:
+                            self.shown = {"op": op, "args": a, "page": out}
             except ytstream.NotReady as err:  # yt-dlp still coming (a new box): the app waits
                 out = {"error": str(err), "notReady": True}
             except (ytstream.Unavailable, youtube.YouTubeError) as err:
@@ -732,7 +920,13 @@ class Backend(QObject):
                 watch.play["stream"] = yttiming.ms(watch.play["t0"])
             answer(out)
 
-        (self.reports if op == "report" else self.pool).submit(work)
+        if op in VIEWER_OPS:
+            pool = self.local_pool
+        elif op == "report":
+            pool = self.reports
+        else:
+            pool = self.pool
+        pool.submit(work)
 
 
 def start_cast():
@@ -783,6 +977,7 @@ class Control(QObject):
     screen: the last page asked for) and use the app's own sign-in (call)."""
 
     command = Signal(str)
+    queueRequest = Signal(object, object, float)
 
     def __init__(self, backend):
         super().__init__()
@@ -790,12 +985,53 @@ class Control(QObject):
         self.state = {"page": "starting"}
         self.focus = {}
         self.server = None
+        self.window = None
+        self.resetQueueSession()
+        self.queueRequest.connect(self.processQueue)
+
+    @Slot()
+    def resetQueueSession(self):
+        self.queue_session = uuid.uuid4().hex
+        self.added = {}
+
+    @Slot(object, object, float)
+    def processQueue(self, req, reply, deadline):
+        """On the UI thread, in order with the TV remote's card-menu actions."""
+        if not reply.set_running_or_notify_cancel():
+            return
+        try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            reply.set_result(self.apply_queue(req))
+        except Exception as err:
+            reply.set_exception(err)
+
+    def apply_queue(self, req):
+        if not self.window or self.window.property("queueViewerId") != self.backend.yt.profile.get("id", ""):
+            return {"ok": False, "result": "Choose a viewer on the TV, then play a video."}
+        if req["op"] == "queueAppend":
+            if req.get("session") != self.queue_session:
+                return {"ok": False, "result": "The viewing session changed. Check the TV before adding again."}
+            key = req["requestId"]
+            item = (req["id"], req["start"])
+            if key in self.added and self.added[key] != item:
+                return {"ok": False, "result": "This request was already used for another video."}
+            if key in self.added:
+                return {"ok": True, "result": "Added to the YouTube queue."}
+        problem = self.window.property("phoneQueueProblem")
+        if problem:
+            return {"ok": False, "result": problem}
+        if req["op"] == "queueSession":
+            return {"ok": True, "session": self.queue_session}
+        self.window.appendPhoneVideo(*item)
+        self.added[key] = item
+        return {"ok": True, "result": "Added to the YouTube queue."}
 
     def start(self):
         from couchbox import appctl
 
         try:
-            self.server = appctl.Server(SITE, self.handle)
+            self.server = appctl.Server(SITE, self.handle, with_peer=True)
             self.server.start()
         except OSError as err:
             print(f"control socket: {err}", flush=True)
@@ -815,14 +1051,24 @@ class Control(QObject):
         except ValueError:
             pass
 
-    def handle(self, req):
+    def handle(self, req, peer=None):
         op = req.get("op")
         if op == "ping":
             return {"ok": True, "site": SITE}
+        if op == "submitDictation":
+            return {"accepted": self.backend.find_dictation.submit(req, peer)}
         if op == "state":
             return dict(self.state, site="YouTube")
         if op == "focus":
             return dict(self.focus, page=self.state.get("page", ""), timing=yttiming.recent(40))
+        if op in ("queueSession", "queueAppend"):
+            reply = Future()
+            self.queueRequest.emit(req, reply, time.monotonic() + 2)
+            try:
+                return reply.result(timeout=2)
+            except TimeoutError:
+                reply.cancel()
+                return {"ok": False, "unavailable": True, "result": "The TV didn't confirm. Try Add to queue again."}
         if op == "timing":
             return {"timing": yttiming.recent()}
         if op == "memory":  # where the memory goes (the box check's perf mode)
@@ -1193,6 +1439,7 @@ def main():
         sys.exit("Main.qml didn't load")
     started("qml")
     shooter.window = Shooter.window = engine.rootObjects()[0]  # (the class's too: the memory report's census)
+    control.window = shooter.window
     from couchbox import frameclock
 
     frameclock.attach(shooter.window)  # animations in step with the screen's frames (the basic render loop)
@@ -1212,8 +1459,10 @@ def main():
     player.TIMING = watch.frame
     playback.ON_SWITCH = lambda took, mode: yttiming.note("rate", ms=took, mode=mode)
     code = app.exec()
+    backend.find_dictation.close()
     if control.server:
         control.server.close()
+    backend.local_pool.shutdown()  # finish confirmed local edits before quitting
     backend.pool.shutdown(wait=False, cancel_futures=True)
     if backend.worker:
         backend.worker.close()

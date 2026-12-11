@@ -16,7 +16,8 @@ FocusScope {
     property string area: "list"              // list | rows
     property int row: 0
     readonly property var groups: [
-        {header: "Account", items: [{key: "accounts", label: "Accounts"}, {key: "premium", label: "Your Premium benefits"}, {key: "purchases", label: "Purchases and memberships"}]},
+        {header: "Account", items: [{key: "accounts", label: "Accounts"}, {key: "viewing", label: "Viewing preferences"}, {key: "premium", label: "Your Premium benefits"}, {key: "purchases", label: "Purchases and memberships"}]},
+        {header: "This TV", items: [{key: "defaults", label: "Viewing defaults"}]},
         {header: "Family", items: [{key: "restricted", label: "Restricted mode"}, {key: "parent", label: "Parent code"}]},
         {header: "Playback", items: [{key: "video", label: "Video"}, {key: "player", label: "Player"}, {key: "captions", label: "Captions"}, {key: "ads", label: "Ads"}]},
         {header: "Appearance", items: [{key: "guide", label: "Guide tabs"}]},
@@ -26,10 +27,10 @@ FocusScope {
     ]
     readonly property var items: groups.reduce((a, g) => a.concat(g.items), [])
     readonly property var item: items[cur] || ({})
-    function focusDetail() { return {item: item.key || "", area: area, row: (rows[row] || {}).key || "", on: !!(rows[row] || {}).on, code: codeFor, locked: !!Y.settings.parent_lock}; }
+    function focusDetail() { return {item: item.key || "", area: area, row: (rows[row] || {}).key || "", on: !!(rows[row] || {}).on, confirm: confirmation ? confirmation.key : "", code: codeFor, locked: !!Y.settings.parent_lock}; }
     function load() {
         Y.call("about", {}, a => page.about = a, () => {});
-        Y.call("settings", {}, st => Y.settings = st, () => {});
+        Y.call("settings", {}, st => Y.settings = st, e => Y.toast(e));
     }
     onCurChanged: { area = "list"; row = 0; pane.contentY = 0; if (item.key === "tvcode" && !tvCode) newCode(); }
     onRowChanged: pane.follow()
@@ -43,8 +44,20 @@ FocusScope {
     }
 
     // the chosen category: a title, a line, facts, and rows (switches: key; a button: press)
+    readonly property string viewerLabel: Y.profile ? "For " + Y.profile.name + " on this TV" : "For this guest session"
     readonly property var detail: {
         const a = page.about, st = Y.settings, sk = st.skip || {};
+        if (item.key === "viewing" || item.key === "defaults") {
+            const defaults = item.key === "defaults";
+            const values = defaults ? st.viewing_defaults || {} : st;
+            const prefix = defaults ? "default." : "";
+            const viewingRows = [
+                {key: prefix + "hide_shorts", label: "Hide Shorts", on: !!values.hide_shorts},
+                {key: prefix + "autoplay", label: "Autoplay next video", on: values.autoplay !== false}
+            ];
+            if (!defaults) viewingRows.push({key: "viewing.reset", label: "Use TV defaults", action: true});
+            return {title: item.label, body: defaults ? "For viewers using TV defaults" : page.viewerLabel, rows: viewingRows};
+        }
         if (item.key === "accounts")
             return {title: "Accounts", body: "Each person on this TV can sign in with their own account, or watch as a guest.",
                     facts: [["Watching as", Y.profile ? Y.profile.name : "a guest"]], rows: [{key: "who", label: "Who's watching", button: true}]};
@@ -62,7 +75,7 @@ FocusScope {
         if (item.key === "player")
             return {title: "Player", body: "Keys on a keyboard: P and D faster and slower, A normal speed, C captions, M sound.", facts: [], rows: [
                 {key: "remaining_time", label: "Show remaining time", on: !!st.remaining_time, desc: "The time left in place of the video's length", group: "On screen"},
-                {key: "autoplay", label: "Autoplay next video", on: st.autoplay !== false, desc: "When a video ends, the next one plays after a few seconds", group: "Playback"},
+                {key: "autoplay", label: "Autoplay next video", on: st.autoplay !== false, desc: page.viewerLabel, group: "Playback"},
                 {key: "previews", label: "Previews", on: false, off: true, desc: "Playing a card's video, muted, while it has the focus: not on this TV yet", group: "Playback"},
                 {key: "pause_on_blur", label: "Pause on blur", on: !!st.pause_on_blur, desc: "Pause when another window comes in front", group: "Playback"},
                 {key: "block_continue", label: "Block \"Continue watching?\"", on: !!st.block_continue, group: "Playback",
@@ -129,7 +142,7 @@ FocusScope {
             return {title: "DeArrow and more", body: "Extras from the community, and what the pages leave out.", facts: [], rows: [
                 {key: "dearrow", label: "DeArrow", on: !!st.dearrow, desc: "Clearer titles and pictures, written by viewers, in place of clickbait", group: "From other viewers"},
                 {key: "dislikes", label: "Return YouTube Dislike", on: !!st.dislikes, desc: "How many people disliked a video, shown in its Description", group: "From other viewers"},
-                {key: "hide_shorts", label: "Hide Shorts", on: !!st.hide_shorts, desc: "Leave Shorts out of Home, the tabs, search and channels", group: "On the pages"}]};
+                {key: "hide_shorts", label: "Hide Shorts", on: !!st.hide_shorts, desc: page.viewerLabel, group: "On the pages"}]};
         return {title: "About", body: "", rows: [],
                 facts: [["yt-dlp", a.ytdlp ? a.ytdlp + (a.ytdlpPath ? "  (" + a.ytdlpPath + ")" : "") : "missing: run  sudo couchbox-yt-dlp"],
                         ["JavaScript", a.js || "none: fewer formats (install nodejs)"], ["TV client", a.client || ""]]};
@@ -138,7 +151,11 @@ FocusScope {
     function press() {
         const r = rows[row];
         if (!r) return;
-        if (r.key === "who") Y.whoIsWatching();
+        if (r.key === "viewing.reset" || r.key.indexOf("default.") === 0) {
+            confirmation = r;
+            confirmChange = false;
+            confirmPane.forceActiveFocus();
+        } else if (r.key === "who") Y.whoIsWatching();
         else if (r.key === "parent_code") askCode(Y.settings.parent_lock ? "remove" : "set");
         else if (r.key === "restricted" && r.locked) askCode("restricted");
         else if (r.key === "newcode") newCode();
@@ -148,6 +165,16 @@ FocusScope {
             Y.setting(r.key, keys[(i + 1) % keys.length]);
         } else if (!r.off) Y.setting(r.key, !r.on);
     }
+    property var confirmation: null
+    property bool confirmChange: false
+    function finishConfirm(apply) {
+        const r = confirmation;
+        confirmPane.focus = false;
+        confirmation = null;
+        page.forceActiveFocus();
+        if (apply && r) Y.setting(r.key, r.key === "viewing.reset" || !r.on);
+    }
+    onVisibleChanged: if (!visible) confirmation = null
     // the parent code: four digits on the remote (Up / Down a digit, Left / Right, or the number keys)
     property string codeFor: ""               // "" | set | remove | restricted
     property var digits: [0, 0, 0, 0]
@@ -305,6 +332,50 @@ FocusScope {
             }
         }
     }
+    }
+    Rectangle {
+        id: confirmPane
+        anchors.fill: parent
+        z: 20
+        visible: !!page.confirmation
+        enabled: visible
+        color: "#f00f0f0f"
+        Keys.onPressed: e => {
+            const k = e.key;
+            if (k === Qt.Key_Up || k === Qt.Key_Down) page.confirmChange = !page.confirmChange;
+            else if (k === Qt.Key_Escape || k === Qt.Key_Back) page.finishConfirm(false);
+            else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !e.isAutoRepeat) page.finishConfirm(page.confirmChange);
+            e.accepted = true;
+        }
+        Column {
+            anchors.centerIn: parent
+            width: 840 * Y.u; spacing: 18 * Y.u
+            Text {
+                width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                text: !page.confirmation ? "" : page.confirmation.key === "viewing.reset" ? "Use TV defaults?" :
+                      "Turn " + page.confirmation.label + (page.confirmation.on ? " off" : " on") + " by default?"
+                font.family: Y.font; font.pixelSize: 42 * Y.u; font.weight: Font.Bold; color: Y.text
+            }
+            Text {
+                width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                text: page.confirmation && page.confirmation.key === "viewing.reset" ? page.viewerLabel : "For viewers using TV defaults"
+                font.family: Y.font; font.pixelSize: 28 * Y.u; color: Y.dim
+            }
+            Repeater {
+                model: ["Cancel", page.confirmation && page.confirmation.key === "viewing.reset" ? "Use TV defaults" : "Change default"]
+                Rectangle {
+                    required property string modelData
+                    required property int index
+                    readonly property bool on: page.confirmChange === (index === 1)
+                    width: parent.width; height: 78 * Y.u; radius: 16 * Y.u
+                    color: on ? Y.text : Y.raised
+                    Text {
+                        anchors.centerIn: parent; text: parent.modelData; color: parent.on ? Y.ink : Y.text
+                        font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
+                    }
+                }
+            }
+        }
     }
     // Pinned live preview above the scrolling caption options so changes stay visible down to Window opacity
     Column {

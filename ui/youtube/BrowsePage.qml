@@ -24,6 +24,13 @@ FocusScope {
     onVisibleChanged: if (visible && !activeFocus) showFresh()
     // Home's Refresh button (its last row; a tab's, if it has one): the page again from YouTube,
     // with new videos, from its first shelf once it comes
+    function reset() {
+        ++gen;
+        asking = ""; loaded = false; problem = "";
+        fromCopy = false; copy = null; fresh = null;
+        feed.loading = false;
+        feed.setPage({});
+    }
     function reload(token) {
         asking = ""; copy = null;
         load(token);
@@ -67,7 +74,6 @@ FocusScope {
         id: header
         x: Y.left
         width: parent.width - Y.left
-        onSearchAsked: Y.search("")
         onDown: if (feed.count) feed.forceActiveFocus()
     }
     Feed {

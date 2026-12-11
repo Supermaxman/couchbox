@@ -6,6 +6,7 @@ Rectangle {
     color: "#2a2a2a"
     property real position: 0
     property real duration: 0
+    readonly property bool seekable: duration > 0 && hasFrame
     property bool paused: false
     property bool buffering: false
     property bool ended: false
@@ -25,6 +26,7 @@ Rectangle {
     property bool muted: false
     function toggleMute() { muted = !muted; return muted; }
     function seek(d) { position = Math.max(0, Math.min(duration, position + d)); if (position < duration) ended = false; }
+    function seekToCue(p) { if (!seekable || p < 0 || p >= duration) return false; seekTo(p); return true; }
     function seekTo(p) { position = p; if (position < duration) ended = false; }
     function setSubtitle(s) { subtitle = s; }
     function stop() { hasFrame = false; firstFrame.stop(); position = 0; duration = 0; ended = false; }   // (nothing plays on)

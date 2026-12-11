@@ -14,8 +14,11 @@ QtObject {
 
     property real u: 1
     property var video: null                  // the one MpvVideo (Main): it lives as long as the app
+    property Item playbackOwner: null         // only this page controls or observes the shared mpv stream
     property var profile: null                // who's watching: {id, account, name, handle, photo, premium}, null: a guest
     readonly property bool signedIn: !!profile
+    readonly property string viewerId: profile ? profile.id : ""
+    onViewerIdChanged: clearViewerQueues()
     property bool videoSide: false            // the player's side panel is open: the video sits to its left
     property real openedW: bigW               // the width of the card a video was opened from (its picture's size)
     readonly property rect sideRect: Qt.rect(54 * u, 219 * u, 1146 * u, 1146 * u * 9 / 16)   // ... there
@@ -27,12 +30,14 @@ QtObject {
     readonly property int tOut: 140           // anything closing (faster than it opened)
     readonly property var curve: [0.2, 0, 0, 1, 1, 1]   // YouTube TV's deceleration bezier
     property rect videoRect: Qt.rect(0, 0, 0, 0)   // somewhere else entirely (Shorts: upright, mid-screen)
-    property var queue: []                    // cards to play next (a card's menu: Play next, Add to queue)
-    property bool queueAuto: false            // the queue is a playlist's rest (it ends with the player)
+    property var queue: []                    // the viewer's manual additions, kept when a playlist closes
+    property var playlist: null               // remaining playlist videos; [] while its last video plays
+    readonly property bool queueAuto: playlist !== null
+    signal clearViewerQueues()
+    onClearViewerQueues: { queue = []; playlist = null; }
     // a video from a playlist: the playlist's next videos play after it, in order
     function playList(after, it) {
-        queue = (after || []).filter(x => x.type === "video" || x.type === "live");
-        queueAuto = true;
+        playlist = (after || []).filter(x => x.type === "video" || x.type === "live");
         open(it);
     }
     property bool shot: false                 // --shot: still (no blinking caret)
@@ -97,6 +102,8 @@ QtObject {
     readonly property string serifFont: pickFont(["Noto Serif", "DejaVu Serif", "Liberation Serif", "Roboto"])
     readonly property string monoSerifFont: pickFont(["DejaVu Sans Mono", "Noto Mono", "Ubuntu Mono", "Roboto"])
     readonly property string casualFont: pickFont(["Ubuntu", "Inter", "Roboto"])
+    readonly property int viewerEpoch: settings.viewer_epoch || 0
+    readonly property int feedEpoch: settings.feed_epoch || 0
     function setting(key, value, code, done) {
         call("setting", {key: key, value: value, code: code || ""}, s => { y.settings = s; if (done) done(true); },
              e => { y.toast(e); if (done) done(false); });
@@ -216,7 +223,11 @@ QtObject {
                                    stream: 1, shorts: 1, short: 1, mix: 1, comments: 1})
     function call(op, args, done, fail) {
         const id = nextId++;
-        waiting[id] = [done, fail, op, Date.now(), !!(args && args.quiet)];
+        if (op === "setting" || op === "settings" || op === "signOut" || op === "use")
+            args = Object.assign({}, args, {viewer_epoch: viewerEpoch});
+        const feedCall = ["home", "homeCached", "browse", "more", "channel", "search", "suggest", "subscriptions", "library"].includes(op);
+        if (feedCall) args = Object.assign({}, args, {feed_epoch: feedEpoch});
+        waiting[id] = [done, fail, op, Date.now(), !!(args && args.quiet), viewerEpoch, feedCall ? feedEpoch : -1];
         backend.call(id, op, JSON.stringify(args || {}));
     }
     property Connections replies: Connections {
@@ -224,7 +235,7 @@ QtObject {
         function onReply(id, json) {
             const cb = y.waiting[id];
             delete y.waiting[id];
-            if (!cb) return;
+            if (!cb || cb[5] !== viewerEpoch || (cb[6] >= 0 && cb[6] !== feedEpoch)) return;
             let r = null;
             try { r = JSON.parse(json); } catch (e) { r = {error: "Something unexpected came back."}; }
             if (r && r.offline) { y.online = false; if (y.asked[cb[2]] && !cb[4]) y.offline(cb[3]); }
@@ -241,7 +252,8 @@ QtObject {
     signal open(var item)                     // a card: {type: video | short | live | channel | playlist | browse | search, id, ...}
     signal toast(string text)
     signal toGuide()                          // Left off a page's first column, Back from a page
-    signal search(string query)               // the search pill, a chip, a cluster's search pill
+    signal search(string query)               // a shortcut, a chip, or a cluster's search pill
+    signal searchFromHeader(Item button)
     signal whoIsWatching()                    // the guide's picture: the profiles
     signal signIn()                           // Add account, a "Sign in" button
     signal openList(string title, string browseId)   // Library's tiles: History, Watch later, a playlist

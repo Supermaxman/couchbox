@@ -24,6 +24,8 @@ def box(tmp_path, monkeypatch):
     monkeypatch.delenv("COUCHBOX_SHARE", raising=False)
     monkeypatch.setenv("COUCHBOX_SOCKET", str(tmp_path / "couchboxd.sock"))
     monkeypatch.setenv("COUCHBOX_TV_HOME", str(root / "home/tv"))
+    # Native launchers enable the phone URL file before Qt caches this on its first read.
+    monkeypatch.setenv("QML_XHR_ALLOW_FILE_READ", "1")
     from couchbox import settings
 
     settings._schema_cache.clear()

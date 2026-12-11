@@ -519,7 +519,7 @@ def settings_to(item, row=None):
     """In Settings: Down the list to `item` (by its id), then Right and Down its rows to `row`."""
     if d(focus()).get("area") == "rows":
         remote("left")
-    for _ in range(14):
+    for _ in range(20):
         if d(focus()).get("item") == item:
             break
         remote("down", gap=0.3)
@@ -534,20 +534,34 @@ def settings_to(item, row=None):
 
 def settings_walk(r):
     """Settings (the guide folded to its rail once the focus is in the list); Extras' Hide Shorts
-    flipped and flipped back (this TV's own setting, not the account's); About."""
+    visited as a shortcut for this viewer; About."""
     to_entry("settings")
     r.step("settings", lambda f: (f.get("section") == "settings" and "settings" in f["focus"] and not f.get("guideOpen"),
                                   f"guide open {f.get('guideOpen')}, on {d(f).get('item')}"), settle=2)
     settings_to("extras", "hide_shorts")  # by the focus report's ids (groups come and go: Link TV & phone)
     f = r.step("settings-row", lambda f: (d(f).get("row") == "hide_shorts", f"on row {d(f).get('row')}"), settle=1)
-    was = d(f).get("on")
-    if d(f).get("row") == "hide_shorts":
-        remote("ok")
-        r.step("settings-flip", lambda f: (d(f).get("on") == (not was), f"Hide Shorts {was} -> {d(f).get('on')}"), settle=1.5)
-        remote("ok")
-        r.step("settings-flip-back", lambda f: (d(f).get("on") == was, f"Hide Shorts back to {d(f).get('on')}"), settle=1.5)
-    settings_to("about")
-    r.step("settings-about", lambda f: (d(f).get("item") == "about", f"on {d(f).get('item')}"), settle=1)
+    # Flipping an inherited value twice would leave a named viewer with a personal override.
+    # Exercise the switch in Guest, then restore the selected channel.
+    viewer = f.get("profile")
+    try:
+        if viewer:
+            anchor("as:guest")
+            to_entry("settings")
+            settings_to("extras", "hide_shorts")
+            f = r.step("settings-guest-row", lambda f: (not f.get("signedIn") and d(f).get("row") == "hide_shorts",
+                                                        "Guest's Hide Shorts switch"), settle=1)
+        was = d(f).get("on")
+        if not f.get("signedIn") and d(f).get("row") == "hide_shorts":
+            remote("ok")
+            r.step("settings-flip", lambda f: (d(f).get("on") == (not was), f"Hide Shorts {was} -> {d(f).get('on')}"), settle=1.5)
+            remote("ok")
+            r.step("settings-flip-back", lambda f: (d(f).get("on") == was, f"Hide Shorts back to {d(f).get('on')}"), settle=1.5)
+        settings_to("about")
+        r.step("settings-about", lambda f: (d(f).get("item") == "about", f"on {d(f).get('item')}"), settle=1)
+    finally:
+        if viewer:
+            anchor(f"as:{viewer}")
+
 
 
 def guest(r):
@@ -655,7 +669,7 @@ def card_to(match, keys=("right",), tries=8):
 def button_to(name):
     """The player's control `name`, one Left / Right at a time (controls showing: else they seek)."""
     show_controls()
-    order = ["channel", "description", "bell", "prev", "play", "next", "like", "dislike", "comments", "ask", "save", "thanks", "cc", "settings"]
+    order = ["channel", "description", "bell", "prev", "play", "next", "cc", "captionSize", "like", "dislike", "comments", "save", "settings"]
     for _ in range(16):
         f = focus()
         b = d(f).get("button")

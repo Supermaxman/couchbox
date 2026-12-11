@@ -45,7 +45,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from couchbox import secrets, settings
-from couchbox.voice import commands
+from couchbox.voice import commands, find_dictation
 
 PORT = 8790
 SETUP_HINT = "Voice isn't set up. Open Settings → Voice to add a speech-to-text server."
@@ -90,7 +90,7 @@ class Service:
         }
         self.logs = []
         self.cancel = agent.Cancel()
-        self.dropped_listen = False
+        self.pressed = None
         self.typing_until = 0.0                 # one of our apps' keyboard pop-ups is open (POST /typing)
         self.agent = agent.Agent(c["voice.llm.url"], c["voice.llm.model"], key, self.log)
 
@@ -156,7 +156,7 @@ class Service:
             was = self.showing() and self.state["phase"] != "notice"   # a notice hides, and Back still goes to the app
             old = self.cancel
             self.cancel = agent.Cancel()
-            self.dropped_listen = self.state["phase"] == "listening"
+            self.pressed = None
             self.agent.asked = False
             self.state.update(
                 phase="idle", status="", heard="", reply="", note="", question=False,
@@ -174,37 +174,36 @@ class Service:
         from couchbox.voice import agent
         with self.lock:
             old = self.cancel
-            self.cancel = agent.Cancel()        # a new request interrupts the running one
-            self.dropped_listen = False
+            capture = find_dictation.at_press() if self.mode != "off" else None
+            self.cancel = cancel = capture or agent.Cancel()
+            self.pressed = None if self.mode == "off" else cancel
         old.set()
         if self.mode == "off":
-            self.set(
+            self.set_for(cancel,
                 "done", "", heard="", reply=SETUP_HINT, note="", question=False,
                 source="", slow=False, hint="", dispatch_ms=None, response_ms=None,
             )
             return
-        self.set(
+        self.set_for(cancel,
             "listening", "Listening", heard="", reply="", note="", question=False,
             source="", slow=False, hint="", dispatch_ms=None, response_ms=None,
         )
         self.log("mic on")
 
     def on_release(self, pcm):
-        from couchbox.voice import agent
         self.log(f"mic off: {len(pcm) / 32000:.1f}s of audio")
-        if self.dropped_listen or self.mode == "off":   # Back was pressed while listening
-            return
-        if len(pcm) < 16000:                    # under half a second: a stray press
-            self.set("idle", "", source="", slow=False, hint="", dispatch_ms=None, response_ms=None)
-            return
         with self.lock:
-            old = self.cancel
-            cancel = agent.Cancel()
-            self.cancel = cancel
-        old.set()
+            cancel, self.pressed = self.pressed, None
+            if self.cancel is not cancel:
+                return
+        if cancel is None or cancel.is_set():
+            return
+        if len(pcm) < 16000:
+            self.set_for(cancel, "idle", "", source="", slow=False, hint="", dispatch_ms=None, response_ms=None)
+            return
         threading.Thread(target=self.handle, args=(pcm, None, cancel), daemon=True).start()
 
-    def transcribe(self, pcm, cancel=None):
+    def transcribe(self, pcm, cancel=None, *, find=None):
         from couchbox.voice import agent
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
@@ -213,7 +212,7 @@ class Service:
             w.setframerate(16000)
             w.writeframes(pcm)
         import requests
-        for delay in (0, 1, 3):
+        for delay in ((0,) if find is not None else (0, 1, 3)):
             if cancel is not None and cancel.is_set():
                 raise agent.Cancelled
             if delay:
@@ -222,8 +221,11 @@ class Service:
                         raise agent.Cancelled
                 else:
                     time.sleep(delay)
+            remaining = 45.0 if find is None else find.expires - time.monotonic()
+            if remaining <= 0:
+                return ""
             try:
-                r = requests.post(f"{self.stt_url}/audio/transcriptions", timeout=(3.0, 45.0),
+                r = requests.post(f"{self.stt_url}/audio/transcriptions", timeout=(min(3.0, remaining), remaining),
                                   headers={"Authorization": f"Bearer {self.stt_key}"} if self.stt_key else {},
                                   files={"file": ("voice.wav", buf.getvalue(), "audio/wav")},
                                   data={"model": self.stt_model, "language": self.language, "prompt": STT_PROMPT})
@@ -233,7 +235,8 @@ class Service:
                     r.raise_for_status()
                     return r.json().get("text", "").strip()
             except requests.RequestException as err:
-                self.log(f"speech-to-text: {err}")
+                if find is None:
+                    self.log(f"speech-to-text: {err}")
         raise RuntimeError("The speech-to-text server isn't answering.")
 
     def _run_local(self, text, cmd, t_route, *, source="local", strict=False):
@@ -254,6 +257,17 @@ class Service:
                 cancel = agent.Cancel()
                 self.cancel = cancel
         if cancel.is_set():
+            return
+        if isinstance(cancel, find_dictation.FindCapture):
+            # Consume every outcome before the ordinary transcript log, dictation and command routes.
+            try:
+                if cancel.session and time.monotonic() < cancel.expires:
+                    self.set_for(cancel, "transcribing", "Understanding")
+                    cancel.submit(self.transcribe(pcm, cancel, find=cancel))
+            except Exception:
+                pass  # a decoder, STT or transport error may itself contain the words
+            finally:
+                self.set_for(cancel, "idle", "")
             return
         slow_timer = None
         try:
@@ -524,11 +538,13 @@ class Service:
                 if self.path.startswith("/state"):
                     from couchbox.voice import moments
                     with svc.lock:
-                        return self.send(dict(svc.state, now=time.time(), dark=moments.dark()))
+                        state = dict(svc.state)
+                    return self.send(dict(state, now=time.time(), dark=moments.dark()))
                 if self.path.startswith("/log"):
                     after = int(self.path.partition("after=")[2] or 0)
                     with svc.lock:
-                        return self.send([l for l in svc.logs if l[0] > after])
+                        lines = [l for l in svc.logs if l[0] > after]
+                    return self.send(lines)
                 if self.path.startswith("/seerr/"):
                     if not self.guarded():
                         return

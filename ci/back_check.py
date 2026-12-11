@@ -8,12 +8,15 @@ the app ("quits"), never do nothing.
   python3 ci/back_check.py [OUT]     (ci/screenshots.sh runs it, after its shots)
 """
 
+import json
 import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 ROUTE = 'to:{"place":{"name":"Ferry Building","lat":37.7955,"lon":-122.3937}}'
+
+YT_SETTINGS = "right,right,right,right,right,right,right,right,ok"
 
 # name, app, arguments, keys before Back, what Back must do
 CASES = [
@@ -103,13 +106,13 @@ CASES = [
     ("yt-shorts-comments", "couchbox-yt", ["--open", "shorts:"], "right,down,right,right,ok", "moves"),
     ("yt-player-chapters", "couchbox-yt", ["--open", "video:demo0000003"], "up,up", "moves"),
     ("yt-player-description", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok", "moves"),
-    ("yt-player-comments", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok,down,down,down,ok", "moves"),
-    ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], "right,right,right,right,right,right,right,ok,ok", "moves"),
+    ("yt-player-comments", "couchbox-yt", ["--open", "video:demo0000003"], "left,left,left,ok,down,down,down,down,ok", "moves"),
+    ("yt-player-quality", "couchbox-yt", ["--open", "video:demo0000003"], YT_SETTINGS + ",ok", "moves"),
     (
         "yt-player-caption-style",
         "couchbox-yt",
         ["--open", "video:demo0000003"],
-        "right,right,right,right,right,right,right,ok,down,down,ok,up,up,ok",
+        YT_SETTINGS + ",down,down,ok,up,up,ok",
         "moves",
     ),
     ("yt-player-end", "couchbox-yt", ["--open", "video:demo0000003@3598"], "wait:3", "moves"),  # (Back on Up next: after the end)
@@ -129,6 +132,57 @@ CASES = [
 ]
 STEP = 8  # compare every 8th pixel
 MIN_CHANGED = 50  # samples: a moved focus ring alone changes a few hundred
+
+# A changed picture can still be the wrong page. Check both ends of Back,
+# including the selected card when two results are on the same shelf.
+ORBIT = "UCdemo0000000000000orbit"
+SHORT_HEADER = "right,down,right,right,right,ok,wait:0.5,up"
+PLAYER_HEADER = "left,left,left,left,ok,down,ok,wait:0.5,up"
+SEARCH_SKY = ",ok,t:sky,enter,wait:0.8"  # let the asynchronous result shelf appear before activating a card
+QUERY = {"focus": "search/keys", "query": "sky"}
+CHANNEL_RESULT = {"focus": "search/results", "card": ORBIT}
+VIDEO_RESULT = {"focus": "search/results", "card": "demo0000000"}
+for name, target, keys, before, after in [
+    ("home", "home", "up,ok", {"focus": "search/keys"}, {"focus": "home/searchButton"}),
+    ("music", "music", "up,ok", {"focus": "search/keys"}, {"focus": "tab/searchButton", "section": "music"}),
+    ("channel", "channel:" + ORBIT, "up,ok", {"focus": "search/keys"}, {"focus": "channel/searchButton", "channelId": ORBIT}),
+    ("card", "music", "up" + SEARCH_SKY + ",right,ok", {"focus": "channel", "channelId": ORBIT}, CHANNEL_RESULT),
+    ("query", "music", "up" + SEARCH_SKY + ",right,ok,back", CHANNEL_RESULT, QUERY),
+    ("short-video", "shorts:", SHORT_HEADER + SEARCH_SKY + ",ok", {"videoId": "demo0000000"}, VIDEO_RESULT),
+    ("short-query", "shorts:", SHORT_HEADER + SEARCH_SKY + ",ok,back", VIDEO_RESULT, QUERY),
+    ("short-origin", "shorts:", SHORT_HEADER + SEARCH_SKY + ",ok,back,back", QUERY, {"focus": "channel/searchButton"}),
+    (
+        "same-short",
+        "shorts:",
+        SHORT_HEADER + SEARCH_SKY + ",ok,back,back,back",
+        {"focus": "channel/searchButton"},
+        {"focus": "shorts", "videoId": "demo0000100", "paused": False, "area": "side", "side": 4},
+    ),
+    (
+        "paused-short",
+        "shorts:",
+        "down,ok," + SHORT_HEADER + SEARCH_SKY + ",right,ok,back,back,back",
+        {"focus": "channel/searchButton"},
+        {"focus": "shorts", "videoId": "demo0000101", "paused": True, "index": 1, "side": 4},
+    ),
+    (
+        "paused-video",
+        "video:demo0000003@70",
+        "play," + PLAYER_HEADER + SEARCH_SKY + ",ok,back,back,back",
+        {"focus": "channel/searchButton"},
+        {"focus": "player/controls", "videoId": "demo0000003", "button": "channel", "paused": True},
+    ),
+    # Play the channel's six-video mix. Add a result to the viewer's manual queue.
+    # Leaving the original player discards its five automatic entries only.
+    (
+        "playlist-manual",
+        "channel:" + ORBIT,
+        "ok," + PLAYER_HEADER + SEARCH_SKY + ",menu,down,ok,back,back,back,back",
+        {"focus": "player/controls", "videoId": "demo0000000", "queue": 6},
+        {"focus": "channel", "channelId": ORBIT, "queue": 1},
+    ),
+]:
+    CASES.append(("yt-header-" + name, "couchbox-yt", ["--open", target], keys, (before, after)))
 
 
 def shoot(out, name, app, args, keys):
@@ -158,6 +212,16 @@ def check(out, case):
         return f"ok {name}: Back closes the app" if not after else f"!! {name}: Back should close the app"
     if not after:
         return f"!! {name}: Back closed the app instead of going back"
+    if isinstance(want, tuple):
+        for step, expected in zip(("before", "after"), want, strict=True):
+            with open(f"{out}/{name}-{step}.png.focus.json") as f:
+                state = json.load(f)
+            actual = state | (state.get("detail") or {})
+            actual["card"] = (state.get("card") or {}).get("id")
+            actual["focus"] = state["focus"].split("/ApplicationWindow/")[-1]
+            if not state["shown"] or any(actual.get(k) != v for k, v in expected.items()):
+                return f"!! {name} {step} Back: wanted visible {expected}, got {state}"
+        return f"ok {name}: Back restored visible focus"
     n = changed(f"{out}/{name}-before.png", f"{out}/{name}-after.png")
     return f"ok {name}: Back moved ({n})" if n >= MIN_CHANGED else f"!! {name}: Back did nothing"
 

@@ -77,7 +77,12 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             try:
                 if not isinstance(params, dict):
                     raise TypeError("params must be an object")
-                if inspect.iscoroutinefunction(m.fn):
+                if name == "assistant.findMoment":
+                    # The panel owns a single-use connection. Closing it cancels the HTTP POST.
+                    result = await _while_connected(reader, m.fn(**params))
+                    if result is None:
+                        return
+                elif inspect.iscoroutinefunction(m.fn):
                     result = await m.fn(**params)
                 else:
                     result = await asyncio.get_running_loop().run_in_executor(None, lambda: m.fn(**params))
@@ -93,6 +98,18 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
         pass
     finally:
         writer.close()
+
+
+async def _while_connected(reader, work):
+    request = asyncio.create_task(work)
+    disconnected = asyncio.create_task(reader.read(1))
+    try:
+        await asyncio.wait((request, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        return None if disconnected.done() else request.result()
+    finally:
+        for task in (request, disconnected):
+            task.cancel()
+        await asyncio.gather(request, disconnected, return_exceptions=True)
 
 
 async def _stream_events(topics: list[str], send) -> None:
