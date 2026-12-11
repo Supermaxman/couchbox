@@ -59,6 +59,28 @@ def playback_status(name: str) -> str:
     return m.group(1) if m else ""
 
 
+def set_paused(name: str, paused: bool) -> str:
+    """Set one active MPRIS player's state and return the state it actually reports."""
+    wanted = "Paused" if paused else "Playing"
+    status = playback_status(name)
+    if status not in ("Playing", "Paused") or status == wanted:
+        return status
+
+    method = "Pause" if paused else "Play"
+    try:
+        _gdbus("--dest", name, "--object-path", "/org/mpris/MediaPlayer2", "--method", f"org.mpris.MediaPlayer2.Player.{method}")
+    except (OSError, subprocess.TimeoutExpired):
+        # A lost reply doesn't tell us whether the command was applied.
+        pass
+    # Qt applies the command asynchronously. Read back from this same player without resending.
+    deadline = time.monotonic() + 1
+    while True:
+        status = playback_status(name)
+        if status in (wanted, "Stopped", "") or time.monotonic() >= deadline:
+            return status
+        time.sleep(0.05)
+
+
 def anything_playing() -> bool:
     if any(playback_status(p) == "Playing" for p in players()):
         return True
