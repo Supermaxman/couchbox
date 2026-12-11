@@ -202,8 +202,7 @@ FocusScope {
     function start(id, at) {
         playbackGeneration++;
         returnPlayback = null;
-        playbackProfile = Y.viewerId;
-        if (s && reported) report(video.ended ? "end" : "pause");
+        if (s && reported) report(video.ended ? "end" : "stop");
         if (s) video.stop();
         pictured = false;
         watchKnown = false; beginWaiting = false; beginLater.stop();
@@ -214,6 +213,7 @@ FocusScope {
         quickAccum = 0; quickPillTimer.stop();
         repeatVideo = false; savedHere = false;
         if (video.setLoop) video.setLoop(false);
+        playbackProfile = Y.viewerId;
         cpn = "";
         const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         for (let i = 0; i < 16; i++) cpn += abc[Math.floor(Math.random() * 64)];
@@ -303,13 +303,13 @@ FocusScope {
     }
     Component.onCompleted: { Y.playbackOwner = player; video.setRateHold(true); start(videoId, startAt); }
     function noteSeen() {
-        if (videoId && s && !s.live && duration > 0 && pos > 0) Y.noteSeen(videoId, video.ended ? 1 : pos / duration);
+        if (playbackProfile === Y.viewerId && videoId && s && !s.live && duration > 0 && pos > 0) Y.noteSeen(videoId, video.ended ? 1 : pos / duration);
     }
     function releasePlayback() {
         // A profile change clears the stack after selecting the new viewer.
         if (playbackProfile === Y.viewerId) {
             noteSeen();
-            if (s && reported) report(video.ended ? "end" : "pause");
+            if (s && reported) report(video.ended ? "end" : (returnPlayback ? "pause" : "stop"));
         }
         Y.playbackOwner = null;
         video.setRateHold(false);
@@ -398,15 +398,16 @@ FocusScope {
 
     // ------------------------------------------------------------------ history (signed in)
     function report(event) {
-        if (!Y.signedIn || !s || s.live) return;
-        Y.call("report", {id: videoId, cpn: cpn, event: event, position: video.position, duration: player.duration}, () => {}, () => {});
+        if (!playbackProfile || !s || s.live) return;
+        Y.reportWatch({id: videoId, profile: playbackProfile, cpn: cpn, event: event,
+                       position: video.ended ? player.duration : video.position, duration: player.duration});
     }
     Connections {
         target: video
         enabled: player.ownsPlayback
         function onPositionChanged() {
             if (!player.s) return;
-            if (!player.reported && video.position > Math.max(1, player.startAt)) { player.reported = true; player.lastReport = video.position; player.report("start"); }
+            if (!player.reported && !video.paused && video.position > Math.max(1, player.startAt)) { player.reported = true; player.lastReport = video.position; player.report("start"); }
             else if (player.reported && !video.paused && Math.abs(video.position - player.lastReport) >= 10) { player.lastReport = video.position; player.report("progress"); }
         }
         function onPausedChanged() { if (player.reported) player.report(video.paused ? "pause" : "progress"); }

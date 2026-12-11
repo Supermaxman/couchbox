@@ -1397,7 +1397,8 @@ class YouTube:
         self.auth = ytauth.Auth(self.dir, session=requests.Session(), on_event=lambda n, d: self.on_event(n, d))
         self.auth.channels_for = self.accounts_list
         self.profile: dict[str, Any] = {}  # {} : the guest
-        self.sessions: dict[str, dict[str, Any]] = {}  # playback reports in progress, by cpn
+        self.playback_urls: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+        self.sessions: dict[tuple[str, str, str], dict[str, Any]] = {}  # profile, video, playback nonce
 
     def set_client(self, client: dict[str, str]) -> None:
         """The TV client's context as yt-dlp keeps it current (from ytworker: no yt-dlp here)."""
@@ -1507,7 +1508,9 @@ class YouTube:
             self._write("visitor.json", {"visitorData": vd})
         return data
 
-    def call(self, ep: str, body: dict[str, Any], cache: bool = True, as_client: dict | None = None) -> dict[str, Any]:
+    def call(
+        self, ep: str, body: dict[str, Any], cache: bool = True, as_client: dict | None = None, *, keep_tracking: bool = False
+    ) -> dict[str, Any]:
         prof = self.profile
         key = json.dumps([prof.get("id", ""), self.restricted, ep, body, as_client], sort_keys=True)
         hit = self.cache.get(key)
@@ -1522,6 +1525,13 @@ class YouTube:
                     raise
                 self.auth.expire(prof["account"])  # refused: renew it once
                 data = self._post(ep, body, self.auth.token(prof["account"]), prof.get("pageId", ""), as_client)
+            if keep_tracking:
+                urls = tracking(data)
+                if urls["playback"]:
+                    with self.lock:
+                        now = time.monotonic()
+                        self.playback_urls = {k: v for k, v in self.playback_urls.items() if v[0] > now}
+                        self.playback_urls[prof["id"], body["videoId"]] = (now + 6 * 3600, urls)
             if ep == "browse" and not prof.get("premium") and is_premium(data):
                 prof["premium"] = True
                 self.auth.set_premium(prof["account"], True)
@@ -1548,7 +1558,7 @@ class YouTube:
         body = {"browseId": browse_id}
         if params:
             body["params"] = params
-        return parse_page(self.call("browse", body))
+        return parse_page(self.call("browse", body, cache=browse_id not in ("FEhistory", "FElibrary")))
 
     def more(self, token: str) -> dict[str, Any]:
         """More of a page (shelves) or of a shelf (items), from a continuation token; Home's Refresh
@@ -1983,42 +1993,61 @@ class YouTube:
         return {"saved": add, "ok": True, "status": status}
 
     # ---------------------------------------------------------------- history and resume
-    def report(self, video_id: str, cpn: str, event: str, position: float, duration: float) -> dict[str, Any]:
-        """Tell YouTube what's watched, as its TV player does, so History, "resume where you left
-        off" and recommendations follow on every device. event: start (the player's reporting
-        addresses are fetched), progress (every few seconds), pause, end. Guests report nothing."""
-        if not self.profile:
+    def report(
+        self, video_id: str, cpn: str, event: str, position: float, duration: float, profile_id: str | None = None
+    ) -> dict[str, Any]:
+        """Record actual playback using the reporting URLs issued to the profile watching."""
+        prof = self.profile
+        if not prof or (profile_id is not None and prof["id"] != profile_id):
             return {"ok": False}
-        sess = self.sessions.get(cpn)
-        if event == "start" or sess is None:
-            resp = self.call("player", {"videoId": video_id, "racyCheckOk": True, "contentCheckOk": True}, cache=False)
-            sess = {"urls": tracking(resp), "last": position, "t0": time.time(), "started": False}
-            self.sessions = {k: v for k, v in self.sessions.items() if time.time() - v["t0"] < 6 * 3600}
-            self.sessions[cpn] = sess
-        token = self.auth.token(self.profile["account"])
+        key = (prof["id"], video_id, cpn)
+        sess = self.sessions.get(key)
+        token = self.auth.token(prof["account"])
+        if sess is None:
+            now = time.monotonic()
+            expiry, urls = self.playback_urls.get(key[:2], (0, {}))
+            if expiry <= now:
+                # An older caller or a stream without signed-in metadata: ask as this viewer.
+                body = {"videoId": video_id, "racyCheckOk": True, "contentCheckOk": True}
+                urls = tracking(self._post("player", body, token, prof.get("pageId", "")))
+            if not urls.get("playback"):
+                return {"ok": False}
+            sess = {"urls": urls, "last": position, "t0": now, "started": False}
+            self.sessions = {k: v for k, v in self.sessions.items() if now - v["t0"] < 6 * 3600}
+            self.sessions[key] = sess
         base = {"ver": "2", "cpn": cpn, "cmt": f"{position:.3f}", "len": f"{duration:.3f}"}
-        if not sess["started"] and sess["urls"]["playback"]:
-            self._ping(sess["urls"]["playback"], base, token)  # into History
+        headers = {"Authorization": f"Bearer {token}"}
+        if prof.get("pageId"):
+            # The stats requests are GETs: the selected channel goes in the headers.
+            headers.update({"X-Goog-PageId": prof["pageId"], "X-Goog-AuthUser": "0"})
+        if not sess["started"]:
+            if not self._ping(sess["urls"]["playback"], base, headers):
+                return {"ok": False}
             sess["started"] = True
-        if event != "start" and sess["urls"]["watchtime"]:
+        if event != "start":
             q = dict(
                 base,
                 st=f"{min(sess['last'], position):.3f}",
                 et=f"{position:.3f}",
-                rt=f"{time.time() - sess['t0']:.3f}",
-                state="paused" if event in ("pause", "end") else "playing",
+                rt=f"{time.monotonic() - sess['t0']:.3f}",
+                state="paused" if event in ("pause", "stop", "end") else "playing",
             )
-            if event == "end":
+            if event in ("stop", "end"):
                 q["final"] = "1"
-            self._ping(sess["urls"]["watchtime"], q, token)  # the resume point and watch time
-        sess["last"] = position
+            if not sess["urls"]["watchtime"] or not self._ping(sess["urls"]["watchtime"], q, headers):
+                return {"ok": False}
+            sess["last"] = position
         return {"ok": True}
 
-    def _ping(self, url: str, query: dict[str, str], token: str) -> None:
-        try:
-            self.s.get(url, params=query, headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
-        except requests.RequestException:
-            pass  # the next report tries again
+    def _ping(self, url: str, query: dict[str, str], headers: dict[str, str]) -> bool:
+        for _ in range(2):
+            try:
+                r = self.s.get(url, params=query, headers=headers, timeout=TIMEOUT)
+                if r.status_code < 500:
+                    return 200 <= r.status_code < 300
+            except requests.RequestException:
+                pass
+        return False
 
     # ---------------------------------------------------------------- the guest's searches
     def _searches_file(self) -> str:
@@ -2539,8 +2568,8 @@ class Demo(YouTube):
         self.state["saved"].pop(playlist_id, None)
         return {"ok": True}
 
-    def report(self, video_id, cpn, event, position, duration):
-        return {"ok": bool(self.profile)}
+    def report(self, video_id, cpn, event, position, duration, profile_id=None):
+        return {"ok": bool(self.profile) and profile_id in (None, self.profile["id"])}
 
     def searches(self):
         return list(self.recent)
