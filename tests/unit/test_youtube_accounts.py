@@ -285,8 +285,61 @@ def test_history_reports(tmp_path):
     assert urls[0][1]["cpn"] == "cpn1" and urls[0][1]["ver"] == "2" and urls[0][1]["cmt"] == "12.000"
     assert (urls[1][1]["st"], urls[1][1]["et"], urls[1][1]["state"]) == ("12.000", "22.000", "playing")
     assert urls[2][1]["final"] == "1" and urls[2][1]["state"] == "paused"
-    assert all(h["Authorization"] == "Bearer acc-1" for _, _, h in y.s.gets)
+    assert all(h == {"Authorization": "Bearer acc-1"} for _, _, h in y.s.gets)
     assert [u.split("/v1/")[1].split("?")[0] for u, _, _ in y.s.posts] == ["player"]  # asked once
+
+
+def test_signed_player_keeps_history_urls_without_recording_a_preload(tmp_path, monkeypatch):
+    player = {
+        "playbackTracking": {
+            "videostatsPlaybackUrl": {"baseUrl": "https://s.youtube.com/api/stats/playback"},
+            "videostatsWatchtimeUrl": {"baseUrl": "https://s.youtube.com/api/stats/watchtime"},
+        }
+    }
+    y, acct = client(tmp_path, {"player": [player, {"playabilityStatus": {"status": "UNPLAYABLE"}}]})
+    profile = acct["id"] + ":"
+    y.use(profile)
+    y.call("player", {"videoId": "v"}, cache=False, as_client=Y.TV_CLIENT, keep_tracking=True)
+    assert not y.s.gets
+
+    statuses = iter([503, 503, 204, 204, 503, 503, 204])
+    calls = []
+
+    def get(url, params, headers, timeout):
+        calls.append((url.rsplit("/", 1)[1], params))
+        return Resp({}, next(statuses))
+
+    monkeypatch.setattr(y.s, "get", get)
+    assert not y.report("v", "session", "start", 2, 300, profile)["ok"]
+    assert y.report("v", "session", "progress", 12, 300, profile)["ok"]
+    assert not y.report("v", "session", "progress", 22, 300, profile)["ok"]
+    assert y.report("v", "session", "pause", 27, 300, profile)["ok"]
+    assert [name for name, _ in calls] == ["playback"] * 3 + ["watchtime"] * 4
+    assert calls[-1][1]["st"] == "12.000" and calls[-1][1]["et"] == "27.000"
+    assert len(y.s.posts) == 1  # preloading and watching used the same signed-in answer
+
+    y.use(profile + "page-9")
+    assert not y.report("v", "session", "end", 28, 300, profile)["ok"]  # queued before the switch
+    assert not y.report("v", "session", "start", 2, 300)["ok"]  # new profile has no reporting URLs
+    assert len(calls) == 7
+
+    monkeypatch.undo()
+    y.s.answers["player"] = [player]
+    y.call("player", {"videoId": "v"}, cache=False, keep_tracking=True)
+    assert y.report("v", "brand-session", "start", 2, 300)["ok"]
+    assert y.report("v", "brand-session", "stop", 12, 300)["ok"]
+    assert y.s.gets[-1][1]["final"] == "1" and y.s.gets[-1][1]["cmt"] == "12.000"
+    assert all(h.get("X-Goog-PageId") == "page-9" and h.get("X-Goog-AuthUser") == "0" for _, _, h in y.s.gets)
+
+
+def test_history_and_library_are_fresh_when_reopened(tmp_path):
+    y, acct = client(tmp_path, {"browse": [{}]})
+    y.use(acct["id"] + ":")
+    for _ in range(2):
+        y.browse("FEhistory")
+        y.library()
+        y.browse("FEtopics")
+    assert [body["browseId"] for _, body, _ in y.s.posts] == ["FEhistory", "FElibrary", "FEtopics", "FEhistory", "FElibrary"]
 
 
 # ------------------------------------------------------------------ signed-in pages

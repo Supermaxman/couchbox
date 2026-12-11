@@ -118,6 +118,13 @@ QtObject {
         const m = Object.assign({}, stats); m[id] = null; stats = m;
         call("cardStats", {id: id}, r => { const n = Object.assign({}, y.stats); n[id] = r; y.stats = n; }, () => {});
     }
+    property int historyRevision: 0
+    function reportWatch(args) {
+        call("report", args, r => {
+            if (r.ok && y.profile && y.profile.id === args.profile)
+                y.historyRevision++;
+        }, () => {});
+    }
     function noteSeen(id, frac) { if (id && frac >= 0) { const m = Object.assign({}, seen); m[id] = Math.min(1, frac); seen = m; } }
     function progressOf(it) { return it ? (seen[it.id] !== undefined ? seen[it.id] : it.progress || 0) : 0; }
     // where a part-watched card starts: a few seconds before its red bar ends (0: from the start)
@@ -263,5 +270,5 @@ QtObject {
         };
         call("cardFeedback", {params: it.menuPanel}, r => settle(r.feedback || []), () => settle([]));   // (didn't come: the menu without them)
     }
-    onProfileChanged: { menuFeedback = {}; menuWaiting = {}; }
+    onProfileChanged: { seen = {}; menuFeedback = {}; menuWaiting = {}; }
 }

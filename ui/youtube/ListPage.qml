@@ -12,13 +12,22 @@ FocusScope {
     readonly property string label: title
     function focusDetail() { return {browseId: browseId, loaded: loaded, rows: feed.count, problem: problem}; }
     signal closed()
-    Component.onCompleted: Y.call("browse", {id: browseId}, r => {
-        loaded = true;
-        for (const s of r.shelves || []) if (s.title === page.title) s.title = "";     // said once, above
-        feed.setPage(r);
-        if (!feed.count) problem = "Nothing here yet.";
-        feed.forceActiveFocus();
-    }, e => { loaded = true; problem = e; })
+    property int requestedRevision: -1
+    readonly property int visibleRevision: visible && browseId === "FEhistory" ? Y.historyRevision : -1
+    onVisibleRevisionChanged: if (requestedRevision >= 0 && visibleRevision >= 0 && requestedRevision !== visibleRevision) load()
+    Component.onCompleted: load()
+    function load() {
+        const revision = Y.historyRevision;
+        requestedRevision = revision;
+        Y.call("browse", {id: browseId}, r => {
+            if (revision !== requestedRevision) return;
+            loaded = true;
+            for (const s of r.shelves || []) if (s.title === page.title) s.title = "";
+            feed.setPage(r);
+            problem = feed.count ? "" : "Nothing here yet.";
+            if (page.activeFocus) feed.forceActiveFocus();
+        }, e => { if (revision === requestedRevision) { loaded = true; problem = e; } });
+    }
     Keys.onEscapePressed: closed()
     Keys.onBackPressed: closed()
     Text {                                     // the page's name, level with the guide's picture
