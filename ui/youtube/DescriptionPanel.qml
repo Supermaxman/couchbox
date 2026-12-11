@@ -10,10 +10,14 @@ FocusScope {
     property var d: ({})                       // its details (description())
     property var chapters: []                  // [{title, start, thumb}]
     property int index: 0                      // 0 channel, 1 description, 2 summary, 3 comments, 4 chapters
+    property bool findAvailable: false
+    readonly property int findIndex: 5
+    onFindAvailableChanged: if (!findAvailable && index === findIndex) index = 0
     property int chapter: 0
     property bool expanded: false
     signal openChannel()
     signal openComments()
+    signal findMoment()
     signal seekTo(real seconds)
     signal closed()
     x: 1254 * Y.u
@@ -31,20 +35,20 @@ FocusScope {
     }
     readonly property var cards: [true, !!d.text, !!d.summary, !!(d.teaser || d.comments), chapters.length > 0]
     function step(dir) {
-        let i = index + dir;
-        while (i >= 0 && i < cards.length && !cards[i]) i += dir;
-        if (i >= 0 && i < cards.length) index = i;
+        const order = [0].concat(findAvailable ? [findIndex] : [], [1, 2, 3, 4].filter(i => cards[i]));
+        index = order[Math.max(0, Math.min(order.length - 1, order.indexOf(index) + dir))];
     }
     Keys.onUpPressed: step(-1)
     Keys.onDownPressed: step(1)
     Keys.onLeftPressed: if (index === 4) chapter = Math.max(0, chapter - 1)
     Keys.onRightPressed: if (index === 4) chapter = Math.min(chapters.length - 1, chapter + 1)
-    Keys.onReturnPressed: activate()
-    Keys.onEnterPressed: activate()
+    Keys.onReturnPressed: e => { if (!e.isAutoRepeat) activate(); }
+    Keys.onEnterPressed: e => { if (!e.isAutoRepeat) activate(); }
     Keys.onEscapePressed: { if (expanded) expanded = false; else closed(); }
     Keys.onBackPressed: { if (expanded) expanded = false; else closed(); }
     function activate() {
-        if (index === 0) openChannel();
+        if (index === findIndex && findAvailable) findMoment();
+        else if (index === 0) openChannel();
         else if (index === 1 || index === 2) expanded = !expanded;
         else if (index === 3) openComments();
         else if (index === 4 && chapters[chapter]) seekTo(chapters[chapter].start);
@@ -60,7 +64,7 @@ FocusScope {
         clip: false
         // keep the focused card in view (both directions)
         function follow() {
-            const c = [chanCard, descCard, sumCard, comCard, chapCard][panel.index];
+            const c = [chanCard, descCard, sumCard, comCard, chapCard, findCard][panel.index];
             if (!c) return;
             const top = col.y + c.y - 24 * Y.u;
             const bottom = col.y + c.y + c.height + 40 * Y.u;
@@ -115,6 +119,19 @@ FocusScope {
                     anchors { right: parent.right; rightMargin: 24 * Y.u; verticalCenter: parent.verticalCenter }
                     name: "chevron"; size: 36 * Y.u; color: chanCard.on ? Y.ink : Y.text
                 }
+            }
+            Card {
+                id: findCard
+                visible: panel.findAvailable
+                on: panel.index === panel.findIndex && panel.activeFocus
+                height: 88 * Y.u
+                Icon { x: 24 * Y.u; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 32 * Y.u; color: findCard.on ? Y.ink : Y.text }
+                Text {
+                    x: 76 * Y.u; anchors.verticalCenter: parent.verticalCenter
+                    text: "Find a moment"; color: findCard.on ? Y.ink : Y.text
+                    font.family: Y.font; font.pixelSize: 28 * Y.u; font.weight: Font.DemiBold
+                }
+                Icon { anchors { right: parent.right; rightMargin: 24 * Y.u; verticalCenter: parent.verticalCenter } name: "chevron"; size: 32 * Y.u; color: findCard.on ? Y.ink : Y.text }
             }
             Card {
                 id: descCard
