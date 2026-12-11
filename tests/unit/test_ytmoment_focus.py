@@ -79,7 +79,6 @@ class Backend(QObject):
 @pytest.fixture
 def scene(monkeypatch, box):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setenv("QML_XHR_ALLOW_FILE_READ", "1")  # As in the real YouTube launcher.
     settings.update({"voice.llm.url": "http://localhost/v1", "voice.llm.model": "demo"})
     app = QGuiApplication.instance() or QGuiApplication([])
     backend = Backend(box / "run/yt-find-editor")
