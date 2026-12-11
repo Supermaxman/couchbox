@@ -95,8 +95,11 @@ def rig(monkeypatch, capfd):
                 finally:
                     r.editor_finished.set()
 
+        class EditorServer(socketserver.ThreadingTCPServer):
+            address_family = socket.AF_UNIX
+
         speech = start_server(stack, ThreadingHTTPServer(("127.0.0.1", 0), Speech))
-        start_server(stack, socketserver.ThreadingUnixStreamServer(str(sock), Editor))
+        start_server(stack, EditorServer(str(sock), Editor))
         settings.update(
             {
                 "voice.mode": "assistant",
