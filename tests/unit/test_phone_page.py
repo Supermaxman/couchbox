@@ -181,6 +181,62 @@ def test_sending_is_rate_limited(opened):
     assert len(got) == phone.SEND_LIMIT
 
 
+def test_paired_phone_queue_route_uses_only_the_native_socket(server, monkeypatch):
+    phone, base = server
+    token = secrets.ensure_token()
+    seen = []
+    session = "a" * 32
+    body = {"url": "https://youtu.be/demo0000002?t=1m30s&list=PLdemo123", "session": session, "requestId": "b" * 32}
+
+    def native(site, request, timeout):
+        assert site == "yt" and 0 < timeout < 5
+        seen.append(request)
+        if request["op"] == "queueSession":
+            return {"ok": True, "session": session}
+        return {"ok": True, "result": "Added to the YouTube queue."}
+
+    monkeypatch.setattr(phone.appctl, "call", native)
+    monkeypatch.setattr(phone, "used", lambda: pytest.fail("a queue action counted as remote input"))
+    monkeypatch.setattr(phone.links, "open_link", lambda _: pytest.fail("a queue action opened an app"))
+    req = urllib.request.Request(base + "/queue")
+    with pytest.raises(urllib.error.HTTPError, match="401"):
+        urllib.request.urlopen(req, timeout=5)
+    assert post(base + "/queue", body)[0] == 401
+    assert seen == []
+    req.add_header("X-Couchbox-Token", token)
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert json.load(r) == {"ok": True, "session": session}
+    assert post(base + "/queue", body, token) == (200, {"ok": True, "result": "Added to the YouTube queue."})
+    assert seen == [
+        {"op": "queueSession"},
+        {"op": "queueAppend", "id": "demo0000002", "start": 90, "session": session, "requestId": "b" * 32},
+    ]
+
+    for url in ("https://youtube.com/playlist?list=PLdemo123", "https://youtube.com/@someone", "https://twitch.tv/fixture"):
+        assert post(base + "/queue", dict(body, url=url), token)[0] == 422
+    assert post(base + "/queue", dict(body, requestId=""), token)[0] == 400
+    monkeypatch.setattr(phone.apps, "youtube_native", lambda config: False)
+    assert post(base + "/queue", body, token)[0] == 409
+    assert len(seen) == 2
+
+
+def test_queue_reports_an_unavailable_player_and_shares_send_limits(server, monkeypatch):
+    phone, base = server
+    token = secrets.ensure_token()
+    body = {"url": "https://youtu.be/demo0000001", "session": "a" * 32, "requestId": "b" * 32}
+
+    def unavailable(site, req, timeout):
+        raise phone.appctl.NotRunning(site)
+
+    monkeypatch.setattr(phone.appctl, "call", unavailable)
+    status, result = post(base + "/queue", body, token)
+    assert status == 503 and not result["ok"] and "play a video" in result["result"]
+    assert send(base + "/queue", b"{}", token, "text/plain")[0] == 415
+    assert send(base + "/queue", b"x" * (phone.SEND_BODY + 1), token)[0] == 413
+    monkeypatch.setattr(phone, "SEND_LIMIT", 1)
+    assert post(base + "/send", {"url": body["url"]}, token)[0] == 429
+
+
 def test_one_link_opens_at_a_time(opened):
     phone, base, _ = opened
     token = secrets.ensure_token()

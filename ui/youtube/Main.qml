@@ -29,6 +29,7 @@ ApplicationWindow {
     property string section: "home"
     property bool ready: false
     readonly property bool playing: stack.depth > 0 && stack.currentItem && stack.currentItem.videoId !== undefined
+    onPlayingChanged: if (!playing) control.resetQueueSession()
     // a player under the pages on top (its channel opened from it): its video stays loaded, paused
     function playerUnder() {
         for (let i = 0; i < stack.depth; i++) { const it = stack.get(i, StackView.DontLoad); if (it && it.videoId !== undefined) return true; }
@@ -42,6 +43,28 @@ ApplicationWindow {
                                        {title: "Podcasts", id: "FEtopics_podcasts", colors: ["#6a0f6a", "#b0209a"]}]
     property bool pickedAtStart: false         // ... as the app started (Back there leaves the app)
     property string pendingOpen: ""            // asked for (control socket) before the app was ready
+    property bool viewerReady: false
+    readonly property string queueViewerId: Y.profile ? Y.profile.id : ""
+    readonly property bool castPlaying: playing && !!stack.currentItem.castOwned
+    onCastPlayingChanged: control.resetQueueSession()
+    readonly property string phoneQueueProblem: {
+        if (picking || !viewerReady) return "Choose a viewer on the TV, then play a video.";
+        if (!active || !playing) return "Play a video in Couchbox YouTube on the TV, then try again.";
+        if (castPlaying) return "Use the casting phone to add to this queue.";
+        if (Y.queueAuto) return "A playlist is playing. Start a video outside the playlist to add to the queue.";
+        const p = stack.currentItem;
+        if (!p.start || !p.s || !video.hasFrame || p.ending || video.ended || p.message)
+            return "Play a video in the regular YouTube player on the TV, then try again.";
+        return "";
+    }
+    function appendPhoneVideo(id: string, seconds: int) {
+        Y.queue = Y.queue.concat([{type: "video", id: id, phoneStart: seconds, title: "Video from your phone"}]);
+    }
+    function clearViewerQueue() {
+        control.resetQueueSession();
+        Y.queue = [];
+        Y.queueAuto = false;
+    }
 
     Component.onCompleted: {
         Y.u = u;
@@ -64,10 +87,14 @@ ApplicationWindow {
     }
     // watch as a profile ("" a guest), then Home (or what --open asked for)
     function use(pid, then) {
+        viewerReady = false;
+        control.resetQueueSession();
         Y.call("use", {id: pid || ""}, r => started(r.profile || null, then), e => { Y.toast(e); started(null, then); });
     }
     function started(profile, then) {
+        if ((Y.profile || {}).id !== (profile || {}).id) clearViewerQueue();
         Y.profile = profile;
+        viewerReady = true;
         picking = false;
         stack.clear(StackView.Immediate);
         home.loaded = false;
@@ -75,7 +102,7 @@ ApplicationWindow {
         if (searchL.item) searchL.item.reset();                // (a guest sees nothing of the account's)
         if (tabL.item) tabL.item.loaded = false;
         if (subscriptionsL.item) subscriptionsL.item.loaded = false;
-        homeLater = !!then && then.indexOf("video:") === 0;   // straight into a video: Home when it's left
+        homeLater = !!then && /^(video|cast):/.test(then);    // straight into a video: Home when it's left
         const id = profile ? profile.id : "guest";              // Home's copy from last time, if it's this profile's
         home.copy = homeCopy && homeCopy.profile === id ? homeCopy.page : null;
         homeCopy = null;
@@ -88,6 +115,7 @@ ApplicationWindow {
     property string afterPick: ""              // what Who's watching opens once a profile is picked
     property var homeCopy: null                // (status: Home as it was, for the profile the app starts as)
     function showProfiles() {
+        control.resetQueueSession();
         picking = true;
         profilesPage.load(Y.profile ? Y.profile.id : "");
         profilesPage.forceActiveFocus();
@@ -144,8 +172,11 @@ ApplicationWindow {
         stack.currentItem.forceActiveFocus();
         updateState();
     }
+    function endPlaylist() {
+        if (Y.queueAuto) { Y.queue = []; Y.queueAuto = false; }
+    }
     function pop() {
-        if (win.playing && Y.queueAuto) { Y.queue = []; Y.queueAuto = false; }   // a playlist's rest ends with its player
+        if (win.playing) endPlaylist();
         if (stack.depth > 1) stack.pop(win.shot ? StackView.Immediate : StackView.Transition);
         else stack.clear(StackView.Immediate);            // pop() never takes the last page off
         if (!stack.depth && homeLater) { homeLater = false; if (section === "home" && !home.loaded) home.load(); }
@@ -157,7 +188,7 @@ ApplicationWindow {
         else focusPage();
         updateState();
     }
-    function play(id, at, seed) {
+    function play(id, at, seed, castOwned) {
         // one player at a time: a new video replaces what's playing (and what was opened over it).
         // With no player under them, the pages stay (Back from the video returns to them). (pop()
         // never takes the last page off: looping on it with no player in the stack never ended.)
@@ -165,8 +196,15 @@ ApplicationWindow {
         for (let i = 0; i < stack.depth; i++) if (stack.get(i, StackView.DontLoad).videoId !== undefined) player = i;
         while (player >= 0 && stack.depth > player + 1) stack.pop(StackView.Immediate);
         if (win.playing && !stack.currentItem.start) stack.pop(StackView.Immediate);       // Shorts: a video replaces it
-        if (win.playing) { stack.currentItem.seed = seed || {}; stack.currentItem.start(id, at || 0); stack.currentItem.forceActiveFocus(); updateState(); return; }
-        push(playerC, {videoId: id, startAt: at || 0, seed: seed || {}});
+        if (win.playing) {
+            stack.currentItem.castOwned = !!castOwned;
+            stack.currentItem.seed = seed || {};
+            stack.currentItem.start(id, at || 0);
+            stack.currentItem.forceActiveFocus();
+            updateState();
+            return;
+        }
+        push(playerC, {videoId: id, startAt: at || 0, seed: seed || {}, castOwned: !!castOwned});
     }
     function back() {
         if (picking) {
@@ -200,6 +238,7 @@ ApplicationWindow {
     }
     Connections {
         target: Y
+        function onQueueAutoChanged() { control.resetQueueSession(); }
         function onOpen(it) {
             if (!it || !it.id) return;
             if (it.type === "short" || it.type === "shorts") win.push(shortsC, {startId: it.type === "short" ? it.id : ""});
@@ -244,9 +283,12 @@ ApplicationWindow {
             return;
         }
         const i = o.indexOf(":"), k = i < 0 ? o : o.slice(0, i), rest = i < 0 ? "" : o.slice(i + 1);
-        if (k === "video") {
+        if (k === "video" || k === "cast") {
             const m = rest.match(/^([\w-]{1,20})(?:@(\d+(?:\.\d+)?))?$/);
-            if (m) play(m[1], m[2] ? parseFloat(m[2]) : 0, {});
+            if (m) {
+                endPlaylist();
+                play(m[1], m[2] ? parseFloat(m[2]) : 0, {}, k === "cast");
+            }
         } else if (k === "search") { stack.clear(StackView.Immediate); Y.search(rest); }
         else if (k === "typing") { stack.clear(StackView.Immediate); choose("search"); pg(searchL).begin(rest); pg(searchL).forceActiveFocus(); }
         else if (k === "channel" || k === "browse") { stack.clear(StackView.Immediate); push(channelC, {channelId: rest}); }
@@ -299,6 +341,7 @@ ApplicationWindow {
             } else if (name === "signInExpired") {
                 // nothing to say unless the sign-in page is up (it shows it)
             } else if (name === "signedOut") {
+                if (Y.profile && Y.profile.account === d.account) { win.viewerReady = false; win.clearViewerQueue(); }
                 toast.show((d.name || "An account") + " was signed out of YouTube. Sign in again from Who's watching.");
             } else if (name === "network") {
                 Y.online = !!d.online;
@@ -413,6 +456,7 @@ ApplicationWindow {
             id: stack
             anchors.fill: parent
             visible: depth > 0
+            onDepthChanged: if (!depth) win.endPlaylist()
             pushEnter: Transition { PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic } }
             pushExit: Transition { PropertyAnimation { property: "opacity"; from: 1; to: 0; duration: Y.tOut; easing.type: Easing.OutCubic } }
             popEnter: Transition { PropertyAnimation { property: "opacity"; from: 0; to: 1; duration: Y.tPage; easing.type: Easing.OutCubic } }
@@ -426,7 +470,7 @@ ApplicationWindow {
             onAddAccount: win.push(signInC, {})
             onSignOut: p => Y.call("signOut", {account: p.account}, () => {
                 toast.show(p.name + " is signed out on this TV.");
-                if (Y.profile && Y.profile.account === p.account) Y.profile = null;
+                if (Y.profile && Y.profile.account === p.account) { win.viewerReady = false; win.clearViewerQueue(); Y.profile = null; }
                 profilesPage.load("");
             })
             onClosed: win.back()
@@ -504,7 +548,10 @@ ApplicationWindow {
     // Quit after half an hour without use, unless a video is playing.
     onActiveFocusItemChanged: { idle.restart(); updateState(); }
     // VacuumTube's "Pause on blur": another window in front pauses the video
-    onActiveChanged: if (!active && Y.settings.pause_on_blur && win.playing) video.setPaused(true)
+    onActiveChanged: if (!active) {
+        control.resetQueueSession();
+        if (Y.settings.pause_on_blur && win.playing) video.setPaused(true);
+    }
 
     // what has the focus, for the control socket's "focus" op (ci/yt-box-check.sh): the named
     // items from the page down to the focused one, whether it's on screen, and the page's details
