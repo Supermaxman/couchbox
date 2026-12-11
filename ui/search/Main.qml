@@ -29,7 +29,12 @@ ApplicationWindow {
 
     property string mode: "start"            // start | web
     property var status: ({ai: false, aiAnswer: false, history: [], zoom: 1.5})
-    property string query: ""                // the search on screen (results page)
+    property string query: ""                // the search on screen (results page or active TV search)
+    property string pendingQuery: ""         // the search submitted via go(), kept across consent/offline web failures
+    property bool webFailed: false           // true when the web view failed to load for pendingQuery
+    property bool autoFocusedTv: false       // focus moved to On this TV once on offline web failure
+    property int goGen: 0                    // guards out-of-order address replies
+    property int tvGen: 0                    // monotonic generation guarding in-flight "On this TV" replies
     property var answer: null                // the AI answer above the results: {text, sources} | null
     property bool answerBusy: false
     property var typed: null                 // the keyboard pop-up types for this
@@ -48,10 +53,21 @@ ApplicationWindow {
     function go(text) {
         const t = (text || "").trim();
         if (!t) return;
+        const g = ++goGen;
         S.call("address", {text: t}, r => {
+            if (g !== win.goGen) return;
             if (r.query) S.call("remember", {query: r.query}, h => win.status = Object.assign({}, win.status, {history: h.history}));
             win.mode = "web"; win.reading = false; panel.visible = false;
-            win.answer = null;
+            win.answer = null; win.consent = false; win.webFailed = false; win.autoFocusedTv = false;
+            if (r.query) {
+                win.pendingQuery = r.query;
+                win.query = r.query;
+                lookOnTv(r.query, true);
+            } else {
+                win.pendingQuery = "";
+                win.query = "";
+                clearTv();
+            }
             view.url = r.url;
             view.forceActiveFocus();
             publish();
@@ -61,13 +77,40 @@ ApplicationWindow {
         if (!target) return;
         if (target.startsWith("search:")) go(target.slice(7));
         else if (target.startsWith("url:")) go(target.slice(4));
-        else if (target === "reader") { go("eiffel tower height"); later(() => reader(), 600); }
+        else if (demo && target.startsWith("consent:")) {
+            const q = target.slice(8).trim();
+            win.mode = "web"; win.reading = false; panel.visible = false;
+            win.answer = null; win.webFailed = false; win.pendingQuery = q; win.query = q; win.consent = true;
+            lookOnTv(q, true);
+            view.url = "https://consent.google.com/m?continue=" + encodeURIComponent("https://www.google.com/search?q=" + q);
+            view.forceActiveFocus();
+            publish();
+        } else if (demo && target.startsWith("offline:")) {
+            const q = target.slice(8).trim();
+            win.mode = "web"; win.reading = false; panel.visible = false;
+            win.answer = null; win.consent = false; win.pendingQuery = q; win.query = q; win.webFailed = true; win.autoFocusedTv = false;
+            lookOnTv(q, true);
+            view.url = "chrome-error://chromewebdata/";
+            publish();
+        } else if (demo && target.startsWith("loading:")) {
+            const q = target.slice(8).trim();
+            win.mode = "web"; win.reading = false; panel.visible = false;
+            win.answer = null; win.consent = false; win.webFailed = false; win.autoFocusedTv = false; win.pendingQuery = q; win.query = q;
+            win.tvGen += 1; tvDeadline.stop();
+            win.tv = {query: q, items: [], pending: (status.tv || []).length || 5};
+            view.url = "https://www.google.com/search?q=" + encodeURIComponent(q);
+            view.forceActiveFocus();
+            publish();
+        } else if (target === "reader") { go("eiffel tower height"); later(() => reader(), 600); }
         else if (target === "summary") { go("https://example.org/eiffel-tower"); later(() => summarize(""), 600); }
         else if (target === "home") toStart();
     }
     function later(fn, ms) { const t = Qt.createQmlObject("import QtQuick; Timer {}", win); t.interval = ms; t.triggered.connect(() => { fn(); t.destroy(); }); t.start(); }
     function toStart() {
+        goGen += 1;
         mode = "start"; reading = false; panel.visible = false; answer = null;
+        consent = false; webFailed = false; autoFocusedTv = false; pendingQuery = ""; query = "";
+        clearTv();
         view.stop();
         start.idx = 0; start.forceActiveFocus();
         S.call("status", {}, st => win.status = Object.assign({}, st, {zoom: view.zoomFactor}));
@@ -110,34 +153,112 @@ ApplicationWindow {
                                  r => { panel.busy = false; panel.text = r.text || "The assistant didn't answer."; },
                                  e => { panel.busy = false; panel.problem = e; }));
     }
-    function pageLoaded() {
-        view.runJavaScript(backend.script("keynav"));
-        win.consent = /^https?:\/\/consent\./.test(view.url.toString());
-        const q = queryOf(view.url.toString());
-        win.query = q;
-        if (q && status.ai && status.aiAnswer && (!answer || answer.query !== q) && !answerBusy) {
-            answerBusy = true;
-            answer = {query: q, text: "", sources: []};
-            view.runJavaScript(backend.script("results"), js => {
-                S.call("answer", {query: q, results: typeof js === "string" ? js : "[]"},
-                       r => { win.answerBusy = false; win.answer = r.text ? {query: q, text: r.text, sources: r.sources} : null; },
-                       e => { win.answerBusy = false; win.answer = null; });
-            });
-        } else if (!q) answer = null;
-        if (q) lookOnTv(q);
+    function clearTv() {
+        tvGen += 1;
+        tvDeadline.stop();
+        tv = {query: "", items: [], pending: 0};
+    }
+    function focusTvIfOffline() {
+        if (win.webFailed && !win.autoFocusedTv && win.tvShown && win.tv.items.length > 0 && !bar.activeFocus && !keyboard.visible) {
+            win.autoFocusedTv = true;
+            tvStrip.forceActiveFocus();
+        }
+    }
+    function handleWebFailure() {
+        win.webFailed = true;
+        win.answer = null;
+        if (win.pendingQuery) {
+            win.query = win.pendingQuery;
+            lookOnTv(win.pendingQuery, false);
+        }
+        focusTvIfOffline();
         publish();
     }
+    function pageLoaded() {
+        if (win.mode !== "web") return;
+        const urlStr = view.url.toString();
+        const isConsent = /^https?:\/\/consent\./.test(urlStr);
+        const isErrorUrl = urlStr === "" || urlStr === "about:blank" || /^chrome-error:/.test(urlStr);
+        win.consent = isConsent;
+        const q = queryOf(urlStr);
+        if (!isErrorUrl) view.runJavaScript(backend.script("keynav"));
+
+        if (q) {
+            win.query = q;
+            win.pendingQuery = q;
+            win.webFailed = false;
+            view.runJavaScript("!!document.querySelector('#main-frame-error, .neterror')", failed => {
+                if (failed === true || failed === undefined || failed === null) {
+                    if (win.query === q && win.mode === "web") win.handleWebFailure();
+                    return;
+                }
+                if (win.query === q && win.mode === "web" && status.ai && status.aiAnswer && (!answer || answer.query !== q) && !answerBusy) {
+                    answerBusy = true;
+                    answer = {query: q, text: "", sources: []};
+                    view.runJavaScript(backend.script("results"), js => {
+                        S.call("answer", {query: q, results: typeof js === "string" ? js : "[]"},
+                               r => { win.answerBusy = false; win.answer = r.text ? {query: q, text: r.text, sources: r.sources} : null; },
+                               e => { win.answerBusy = false; win.answer = null; });
+                    });
+                }
+            });
+            lookOnTv(q, false);
+            publish();
+            return;
+        }
+        if (isConsent && win.pendingQuery) {
+            win.query = win.pendingQuery;
+            win.webFailed = false;
+            win.answer = null;
+            lookOnTv(win.pendingQuery, false);
+            publish();
+            return;
+        }
+        if (isErrorUrl && win.pendingQuery) {
+            win.handleWebFailure();
+            return;
+        }
+        win.query = "";
+        win.pendingQuery = "";
+        win.webFailed = false;
+        win.answer = null;
+        clearTv();
+        publish();
+    }
+    // Deadline so a single stalled remote provider never leaves the loading animation stuck forever
+    Timer {
+        id: tvDeadline
+        objectName: "tvDeadline"
+        interval: 12000
+        onTriggered: {
+            win.tvGen += 1;
+            if (win.tv.pending > 0) {
+                win.tv = {query: win.tv.query, items: win.tv.items, pending: 0};
+                win.focusTvIfOffline();
+            }
+        }
+    }
     // The search in each of the TV's apps (status.tv, in order), shown as they answer
-    function lookOnTv(q) {
-        if (tv.query === q) return;
+    function lookOnTv(q, force) {
+        if (!q) return;
+        if (!force && tv.query === q) return;
         const order = (status.tv || []).map(a => a.app);
+        const gen = ++tvGen;
         const got = {};
+        const settled = {};
         tv = {query: q, items: [], pending: order.length};
+        if (order.length === 0) { tvDeadline.stop(); return; }
+        tvDeadline.restart();
         for (const src of order) {
             const done = items => {
-                if (win.tv.query !== q) return;
-                got[src] = items || [];
-                win.tv = {query: q, items: [].concat(...order.map(s => got[s] || [])), pending: win.tv.pending - 1};
+                if (gen !== win.tvGen || win.tv.query !== q || settled[src]) return;
+                settled[src] = true;
+                got[src] = Array.isArray(items) ? items : [];
+                const left = order.length - Object.keys(settled).length;
+                if (left <= 0) tvDeadline.stop();
+                const merged = [].concat(...order.map(s => got[s] || []));
+                win.tv = {query: q, items: merged, pending: Math.max(0, left)};
+                win.focusTvIfOffline();
             };
             S.call("tv", {source: src, query: q}, r => done(r.items), () => done([]));
         }
@@ -294,6 +415,7 @@ ApplicationWindow {
     // ------------------------------------------------------------------ On this TV, above the results
     OnThisTv {
         id: tvStrip
+        objectName: "tvStrip"
         visible: win.tvShown
         anchors { left: parent.left; right: parent.right; top: answerBox.visible ? answerBox.bottom : bar.bottom; leftMargin: S.edge; rightMargin: S.edge; topMargin: 12 * S.u }
         items: win.tv.items
@@ -335,6 +457,7 @@ ApplicationWindow {
 
         WebEngineView {
             id: view
+            objectName: "webView"
             anchors.fill: parent
             focus: true
             backgroundColor: "white"

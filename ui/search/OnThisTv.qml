@@ -17,15 +17,31 @@ FocusScope {
     readonly property bool any: items.length > 0
     readonly property real cardW: 272 * S.u
     readonly property real cardH: 153 * S.u
-    height: head.height + 14 * S.u + (any ? cardH + 70 * S.u : 0) + 10 * S.u
+    readonly property real headH: 28 * S.u
+    readonly property real listH: cardH + 70 * S.u
+    height: headH + 14 * S.u + listH + 10 * S.u
 
-    // the same card stays in focus as more apps answer
+    // the same card stays in focus as more apps answer (set list.model imperatively while syncing
+    // so Qt Quick resetting currentIndex to 0 on model swap never overwrites focusedKey)
     property string focusedKey: ""
-    onItemsChanged: {
-        const i = items.findIndex(x => x.key === focusedKey);
-        list.currentIndex = i >= 0 ? i : 0;
+    property bool syncing: false
+    function syncModel() {
+        syncing = true;
+        const i = focusedKey ? items.findIndex(x => x.key === focusedKey) : -1;
+        const target = i >= 0 ? i : (items.length > 0 ? 0 : -1);
+        list.model = items;
+        list.currentIndex = target;
+        if (target >= 0 && target < items.length) {
+            focusedKey = items[target].key;
+            list.positionViewAtIndex(target, ListView.Contain);
+        } else {
+            focusedKey = "";
+        }
+        syncing = false;
         if (!any && activeFocus) down();
     }
+    onItemsChanged: syncModel()
+    Component.onCompleted: if (items.length > 0 && list.count === 0) syncModel()
 
     Keys.onUpPressed: up()
     Keys.onDownPressed: down()
@@ -34,24 +50,109 @@ FocusScope {
 
     Row {
         id: head
+        height: strip.headH
         spacing: 14 * S.u
         Text {
+            anchors.verticalCenter: parent.verticalCenter
             text: "On this TV"
             color: strip.activeFocus ? S.focus : S.dim
             font.family: S.font; font.pixelSize: S.tMeta; font.weight: Font.Bold
             font.capitalization: Font.AllUppercase; font.letterSpacing: 2 * S.u
         }
+        Row {
+            id: dots
+            visible: strip.pending > 0
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6 * S.u
+            Repeater {
+                model: 3
+                Rectangle {
+                    required property int index
+                    width: 7 * S.u; height: width; radius: width / 2
+                    color: S.accent
+                    opacity: 0.25
+                    SequentialAnimation on opacity {
+                        running: strip.visible && strip.pending > 0
+                        loops: Animation.Infinite
+                        PauseAnimation { duration: index * 180 }
+                        NumberAnimation { to: 1.0; duration: 360; easing.type: Easing.InOutQuad }
+                        NumberAnimation { to: 0.25; duration: 360; easing.type: Easing.InOutQuad }
+                        PauseAnimation { duration: (2 - index) * 180 + 160 }
+                    }
+                }
+            }
+        }
         Text {
+            anchors.verticalCenter: parent.verticalCenter
             text: strip.pending > 0 ? "Looking in your apps…" : strip.any ? "" : "Nothing in your apps"
             color: S.faint; font.family: S.font; font.pixelSize: S.tMeta
         }
     }
 
+    Item {
+        id: loadingRow
+        visible: !strip.any && strip.pending > 0
+        anchors { top: head.bottom; topMargin: 14 * S.u; left: parent.left; right: parent.right }
+        height: strip.listH
+        clip: true
+        Row {
+            x: 8 * S.u
+            spacing: 20 * S.u
+            Repeater {
+                model: 6
+                Item {
+                    width: strip.cardW
+                    height: strip.cardH + 62 * S.u
+                    Rectangle {
+                        id: skelFrame
+                        y: 6 * S.u
+                        width: strip.cardW; height: strip.cardH
+                        radius: S.radius
+                        color: S.panel
+                        border.color: S.line; border.width: 1 * S.u
+                    }
+                    Rectangle {
+                        y: skelFrame.y + skelFrame.height + 12 * S.u
+                        width: strip.cardW * 0.72; height: 18 * S.u; radius: 6 * S.u
+                        color: S.panel2
+                    }
+                    Rectangle {
+                        y: skelFrame.y + skelFrame.height + 38 * S.u
+                        width: strip.cardW * 0.45; height: 14 * S.u; radius: 5 * S.u
+                        color: S.panel
+                    }
+                }
+            }
+        }
+        Rectangle {
+            id: sheen
+            y: 0
+            width: 240 * S.u
+            height: parent.height
+            x: -width
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop { position: 0.5; color: Qt.rgba(0.18, 0.83, 0.75, 0.10) }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+            NumberAnimation on x {
+                running: loadingRow.visible && strip.visible
+                loops: Animation.Infinite
+                from: -sheen.width
+                to: loadingRow.width + sheen.width
+                duration: 1400
+                easing.type: Easing.InOutSine
+            }
+        }
+    }
+
     ListView {
         id: list
+        objectName: "tvList"
         visible: strip.any
         anchors { top: head.bottom; topMargin: 14 * S.u; left: parent.left; right: parent.right }
-        height: strip.cardH + 70 * S.u
+        height: strip.listH
         orientation: ListView.Horizontal
         spacing: 20 * S.u
         focus: true
@@ -63,12 +164,11 @@ FocusScope {
         preferredHighlightBegin: 8 * S.u
         preferredHighlightEnd: width - 8 * S.u
         boundsBehavior: Flickable.StopAtBounds
-        model: strip.items
-        onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < strip.items.length) strip.focusedKey = strip.items[currentIndex].key
+        onCurrentIndexChanged: if (!strip.syncing && currentIndex >= 0 && currentIndex < strip.items.length) strip.focusedKey = strip.items[currentIndex].key
         Keys.onLeftPressed: decrementCurrentIndex()
         Keys.onRightPressed: incrementCurrentIndex()
-        Keys.onReturnPressed: if (currentIndex >= 0) strip.opened(strip.items[currentIndex])
-        Keys.onEnterPressed: if (currentIndex >= 0) strip.opened(strip.items[currentIndex])
+        Keys.onReturnPressed: if (currentIndex >= 0 && currentIndex < strip.items.length) strip.opened(strip.items[currentIndex])
+        Keys.onEnterPressed: if (currentIndex >= 0 && currentIndex < strip.items.length) strip.opened(strip.items[currentIndex])
 
         delegate: Item {
             id: card
