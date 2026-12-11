@@ -4,7 +4,7 @@
 FROM ubuntu:26.10
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-      python3 python3-pytest python3-pytest-cov python3-dbus-fast python3-evdev python3-requests python3-websocket \
+      python3 python3-pytest python3-pytest-cov python3-dbus-fast python3-evdev python3-requests python3-aiohttp python3-websocket \
       python3-pyside6.qtquick python3-pyside6.qtdbus python3-mpv python3-dbus python3-gi \
       qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
       qml6-module-qtqml-workerscript qml6-module-qtquick-templates qml6-module-qtcore qml6-module-qtquick-shapes \

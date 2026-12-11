@@ -79,9 +79,10 @@ def running(site: str) -> bool:
 class Server(threading.Thread):
     """In the app: answers requests with handler(req) -> reply (from this thread)."""
 
-    def __init__(self, site: str, handler: Callable[[dict[str, Any]], Any]):
+    def __init__(self, site: str, handler: Callable[..., Any], *, with_peer: bool = False):
         super().__init__(name=f"appctl-{site}", daemon=True)
         self.handler = handler
+        self.with_peer = with_peer
         self.path = sock_path(site)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.unlink(missing_ok=True)
@@ -112,7 +113,8 @@ class Server(threading.Thread):
                         break
                     buf += chunk
                 try:
-                    reply = self.handler(json.loads(buf))
+                    request = json.loads(buf)
+                    reply = self.handler(request, conn) if self.with_peer else self.handler(request)
                 except Exception as err:  # noqa: BLE001 - the caller gets the reason
                     log.exception("appctl request")
                     reply = {"error": str(err) or err.__class__.__name__}
