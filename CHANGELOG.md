@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.1](https://github.com/Supermaxman/couchbox/compare/v0.37.0...v0.37.1) (2026-12-11)
+
+
+### Fixed
+
+* **youtube:** reuse signed playback lookup when opening a focused video ([#220](https://github.com/Supermaxman/couchbox/issues/220)) ([7564f97](https://github.com/Supermaxman/couchbox/commit/7564f97b7f4f11167757903bad411d817fcaea9f))
+* **youtube:** update watch history and resume on signed-in playback ([#219](https://github.com/Supermaxman/couchbox/issues/219)) ([76e4a80](https://github.com/Supermaxman/couchbox/commit/76e4a80f041f3dcb11403459b44d191a094a25fe))
+
 ## [0.37.0](https://github.com/Supermaxman/couchbox/compare/v0.36.0...v0.37.0) (2026-12-11)
 
 
