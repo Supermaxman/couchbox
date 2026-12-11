@@ -105,6 +105,11 @@ class Backend(QObject):
 
     def __init__(self, demo, profile=None):
         super().__init__()
+        from pathlib import Path
+
+        from couchbox import appctl
+        from couchbox.ytmomentdictation import FindDictation
+
         self.demo = demo
         # yt-dlp runs in a worker process (ytworker): never in this one, where it held Qt's thread
         self.worker = None if demo else ytworker.Client()
@@ -117,6 +122,8 @@ class Backend(QObject):
             self.settings = ytextras.Settings(tempfile.mkdtemp(prefix="couchbox-yt-demo-"))
         else:
             self.settings = ytextras.Settings(self.yt.dir)
+        runtime = Path(self.settings.path).parent if demo else appctl.sock_path(SITE).parent
+        self.find_dictation = FindDictation(self, runtime / "yt-find-editor")
         self.extras = ytextras.Extras()
         self.yt.restricted = bool(self.settings.get().get("restricted"))  # Restricted mode, from the start
         self.kept = {}  # "video|profile": until when the worker keeps its signed-in stream
@@ -447,6 +454,10 @@ class Backend(QObject):
         from couchbox.ytmomentpanel import MomentLookup
 
         return MomentLookup(self)
+
+    @Slot(result=QObject)
+    def momentDictation(self):
+        return self.find_dictation
 
     def captions(self, url, scope=""):
         """A caption track (WebVTT) as a local file for mpv: fetched here, again after 1 and 3 s when
@@ -805,7 +816,7 @@ class Control(QObject):
         from couchbox import appctl
 
         try:
-            self.server = appctl.Server(SITE, self.handle)
+            self.server = appctl.Server(SITE, self.handle, with_peer=True)
             self.server.start()
         except OSError as err:
             print(f"control socket: {err}", flush=True)
@@ -825,10 +836,12 @@ class Control(QObject):
         except ValueError:
             pass
 
-    def handle(self, req):
+    def handle(self, req, peer=None):
         op = req.get("op")
         if op == "ping":
             return {"ok": True, "site": SITE}
+        if op == "submitDictation":
+            return {"accepted": self.backend.find_dictation.submit(req, peer)}
         if op == "state":
             return dict(self.state, site="YouTube")
         if op == "focus":
@@ -1222,6 +1235,7 @@ def main():
     player.TIMING = watch.frame
     playback.ON_SWITCH = lambda took, mode: yttiming.note("rate", ms=took, mode=mode)
     code = app.exec()
+    backend.find_dictation.close()
     if control.server:
         control.server.close()
     backend.pool.shutdown(wait=False, cancel_futures=True)

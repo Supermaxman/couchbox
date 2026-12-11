@@ -15,6 +15,7 @@ FocusScope {
     property string trackName: ""
     property bool hasChapters: false
     property var lookup: null
+    readonly property var dictation: backend.momentDictation()
     property string query: ""
     property string host: ""
     property var rows: []
@@ -48,7 +49,9 @@ FocusScope {
         lookup.search(query, home);
     }
     function edit() {
+        if (!open || !currentScope || !Window.active) return;
         lookup.cancelSearch(); running = false; rows = []; notice = ""; zone = 0;
+        if (!dictation.begin(entry)) { notice = "Couldn't open the keyboard. Try again."; return; }
         entry.open(query, pane);
     }
     function activate() {
@@ -155,10 +158,25 @@ FocusScope {
     }
     TextEntry {
         id: entry
+        objectName: "momentEditor"
         parent: pane.parent
-        anchors.fill: parent; z: 20; remoteOnly: true; maxLength: 160
-        title: "Find a moment"; doneLabel: "Search"; placeholder: "Enter a word or phrase"
+        anchors.fill: parent; z: 20; focusedKeyScale: 1; maxLength: 160; sharedVoiceTyping: false
+        title: "Find a moment"; doneLabel: "Search"; placeholder: "Type a word or phrase, or hold the mic and speak"
         accent: Y.text; bg: Y.bg; panel: Y.bg; keyColor: Y.raised; line: Y.raised2; ink: Y.text; dim: Y.dim
+        function acceptDictation(words: string): bool {
+            if (!visible || !activeFocus || !Window.active || !pane.open || !pane.currentScope) return false;
+            text = words; done(); return true;
+        }
+        function lostFocus() {
+            if (visible && (!activeFocus || !Window.active)) {
+                visible = false;
+                if (pane.open) pane.closed();
+            }
+        }
+        onActiveFocusChanged: lostFocus()
+        Window.onActiveChanged: lostFocus()
+        onVisibleChanged: if (!visible && pane.dictation) pane.dictation.end(entry)
+        Component.onDestruction: if (pane.dictation) pane.dictation.end(entry)
         onAccepted: t => {
             if (!pane.open || !pane.currentScope) return;
             pane.query = t.trim(); pane.zone = pane.query && pane.ready ? 1 : 0; actions.last = 1; pane.search(false);
