@@ -20,6 +20,7 @@ import CouchKit
 
 FocusScope {
     id: player
+    property bool castOwned: false
     objectName: "player"
     // the controls' keys land here (the player handles them): the focus comes back to it, not
     // to whichever panel or row had it last
@@ -139,6 +140,7 @@ FocusScope {
             if (!player || player.videoId !== id) return;
             preparing = false;
             s = r;
+            if (r.live && player.seed.phoneStart !== undefined) player.startAt = 0;
             if (!player.startAt && !r.live) player.startAt = Y.resumeAt(Y.progressOf(player.seed), r.duration || player.seed.duration);
             waitLeft = r.wait || 0;
             if (waitLeft <= 0) beginSoon();
@@ -180,7 +182,7 @@ FocusScope {
             if (!player || player.videoId !== id) return;
             meta = r;
             watchKnown = true;
-            if (r.start > 0 && !player.startAt) {
+            if (r.start > 0 && !player.startAt && !(player.live && player.seed.phoneStart !== undefined)) {
                 player.startAt = r.start;
                 if (player.s && !player.beginWaiting && video.position < r.start - 5) video.seekTo(r.start);
             }
@@ -233,7 +235,7 @@ FocusScope {
         if (typeof mpris !== "undefined" && mpris) mpris.update(false, false, "", "", 0, 0);
     }
     function upNext() {
-        if (Y.queue.length) return {item: Y.queue[0], queued: true};
+        if (!castOwned && Y.queue.length) return {item: Y.queue[0], queued: true};
         const rel = meta.related || [];
         const n = rel.find(x => x.id === meta.next) || rel[0];
         return n ? {item: n, queued: false} : null;
@@ -245,7 +247,7 @@ FocusScope {
         if (n.queued) Y.queue = Y.queue.slice(1);
         seed = n.item;
         askContinue = !Y.settings.block_continue && Date.now() - Y.lastKey > 2 * 3600 * 1000;
-        start(n.item.id, 0);
+        start(n.item.id, n.item.phoneStart || 0);
     }
     property bool askContinue: false
     function begin2() { if (askContinue) video.setPaused(true); }

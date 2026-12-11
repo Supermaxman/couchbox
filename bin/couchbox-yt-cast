@@ -158,7 +158,8 @@ class Receiver:
             return
         self.playing = vid
         log.info("cast: video %s at %d s", vid, int(start))
-        app_open(f"video:{vid}@{int(start)}" if start >= 1 else f"video:{vid}")
+        # This target keeps Lounge ownership through both the control socket and a cold launch.
+        app_open(f"cast:{vid}@{int(start)}" if start >= 1 else f"cast:{vid}")
         self.last = None
         self.report(force=True)
 
