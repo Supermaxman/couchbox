@@ -1221,6 +1221,7 @@ from . import (  # noqa: E402,F401
     api_encryption,
     api_extra,
     api_moments,
+    api_notifications,
     api_remote,
     api_setup,
     api_updates,

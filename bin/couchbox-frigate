@@ -61,6 +61,7 @@ class Backend(QObject):
         self.f = frigate.Frigate(settings.get("media.frigate.url"), demo=demo)
         self.pool = ThreadPoolExecutor(max_workers=6)
         self.demo_popup = {}                          # --demo: the Pop-ups page's changes, kept here
+        self.demo_snooze = {"active": False, "until": 0.0, "label": ""}
         self.demo_timelapses = []                     # --demo: the Timelapse page's list
         if demo:
             from couchbox import timelapse
@@ -107,11 +108,29 @@ class Backend(QObject):
 
     # ------------------------------------------------------------------ the Pop-ups page
     def popup(self):
-        """The pop-up's settings (media.frigate.popup.*, short keys) and whether its service runs."""
-        from couchbox import appctl, frigate_popup
+        """The pop-up's settings (media.frigate.popup.*), live snooze state, and whether its
+        service runs."""
+        import time
 
-        s = dict(frigate_popup.prefs(settings.load()), **self.demo_popup)
-        return {"settings": s, "running": self.demo or appctl.running(frigate_popup.SITE)}
+        from couchbox import appctl, frigate_popup, notifications
+
+        vals = settings.load()
+        s = dict(frigate_popup.prefs(vals), **self.demo_popup)
+        if self.demo:
+            return {"settings": s, "snooze": self.demo_snooze, "running": True}
+        running = False
+        snooze = None
+        try:
+            st = appctl.call(frigate_popup.SITE, {"op": "status"}, timeout=5)
+            running = True
+            snooze = st.get("snooze") if isinstance(st, dict) else None
+        except (appctl.NotRunning, OSError, RuntimeError, ValueError):
+            pass
+        if not isinstance(snooze, dict):
+            until = float(notifications.load_state().get("snooze_until") or 0.0)
+            d = settings.derived(vals)
+            snooze = notifications.snooze_info(until, time.time(), vals.get("time.timezone") or None, bool(d.get("clock24")))
+        return {"settings": s, "snooze": snooze, "running": running}
 
     def popup_set(self, changes):
         """Save the Pop-ups page's changes through couchboxd (the pop-up follows them)."""
@@ -125,6 +144,23 @@ class Backend(QObject):
             except ipc.IpcError as err:
                 raise RuntimeError(str(err)) from None
         return self.popup()
+
+    def popup_snooze(self, duration):
+        """Set or clear timed pop-up snooze through couchboxd / couchbox-frigate-popup."""
+        import time
+
+        from couchbox import ipc, notifications
+
+        if self.demo:
+            until = notifications.compute_snooze_until(duration, time.time())
+            self.demo_snooze = dict(notifications.snooze_info(until, time.time()), preset=str(duration))
+            return {"snooze": self.demo_snooze}
+        try:
+            r = ipc.call("notifications.snooze", timeout=10, duration=str(duration))
+        except ipc.IpcError as err:
+            raise RuntimeError(str(err)) from None
+        sn = dict(r.get("snooze") or {}, preset=str(duration))
+        return {"snooze": sn}
 
     def popup_test(self, camera):
         """Ask the pop-up to show a camera now, labelled as a test."""
@@ -171,6 +207,7 @@ class Backend(QObject):
         ops = {
             "popup": lambda: self.popup(),
             "popupSet": lambda: self.popup_set(a["changes"]),
+            "popupSnooze": lambda: self.popup_snooze(a.get("duration", "off")),
             "popupTest": lambda: self.popup_test(a.get("camera", "")),
             "status": lambda: f.status(),
             "login": lambda: f.login(a["user"], a["password"]),
