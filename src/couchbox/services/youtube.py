@@ -2572,6 +2572,7 @@ def demo_stream(video_id: str, audio: str = "") -> dict[str, Any]:
         raise ytstream.Unavailable(ytstream.friendly("Sign in to confirm you’re not a bot"))
     n = int(video_id[4:]) if video_id.startswith("demo") and video_id[4:].isdigit() else 0
     names = ["Intro", "The question", "First try", "What went wrong", "Second try", "The answer", "Wrapping up"]
+    has_captions = video_id != "demonocaps1"
     return {
         "id": video_id,
         "url": "demo://" + video_id,
@@ -2594,8 +2595,10 @@ def demo_stream(video_id: str, audio: str = "") -> dict[str, Any]:
         "captions": [
             {"lang": "en", "name": "English", "url": "demo://captions/en", "auto": False},
             {"lang": "en", "name": "English (auto-generated)", "url": "demo://captions/en-auto", "auto": True},
-        ],
-        "translateBase": "demo://captions/base",
+        ]
+        if has_captions
+        else [],
+        "translateBase": "demo://captions/base" if has_captions else "",
         "heights": [1080, 720, 480, 360, 240, 144],
         "maxHeight": 1080,
         "audio": (audio or "en-US") if n == 3 else "",

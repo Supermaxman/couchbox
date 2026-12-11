@@ -669,7 +669,7 @@ def card_to(match, keys=("right",), tries=8):
 def button_to(name):
     """The player's control `name`, one Left / Right at a time (controls showing: else they seek)."""
     show_controls()
-    order = ["channel", "description", "bell", "prev", "play", "next", "like", "dislike", "comments", "ask", "save", "thanks", "cc", "settings"]
+    order = ["channel", "description", "bell", "prev", "play", "next", "cc", "captionSize", "like", "dislike", "comments", "save", "settings"]
     for _ in range(16):
         f = focus()
         b = d(f).get("button")

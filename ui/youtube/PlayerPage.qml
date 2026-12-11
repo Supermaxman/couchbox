@@ -1,7 +1,7 @@
 // The player, laid out as YouTube's TV app's: the title (up to 2 lines) and channel top left; the
 // time and chapter, the progress bar (cut into the video's chapters, with SponsorBlock markers)
 // and the length; the controls (channel, Description, bell/Subscribe | prev, play/pause, next |
-// like, dislike, comments, save | captions, settings) with focused button tooltips; and the
+// captions, caption size | like, dislike, comments, save | settings) with focused button tooltips; and the
 // related videos under them, rows of three.
 // The remote:
 //   OK            with the controls hidden: show them (it doesn't pause); on them: the focused one
@@ -20,12 +20,14 @@ import CouchKit
 
 FocusScope {
     id: player
+    property bool castOwned: false
     objectName: "player"
     // the controls' keys land here (the player handles them): the focus comes back to it, not
     // to whichever panel or row had it last
     Item { id: ctl; objectName: "controls"; focus: true }
     function focusDetail() { return {mode: mode, button: (controls[button] || {}).key || "", panel: panel, position: Math.round(pos), scrub: Math.round(scrub), dvrBehind: Math.round(dvrBehind), liveTarget: Math.round(liveTarget), paused: !!video.paused, row: related.index, rows: related.count,
-                                          captions: captionsOn, speed: speed, live: live, ending: ending, end: ending ? endScreen.focusDetail() : null, videoId: videoId,
+                                          captions: captionsOn, captionSize: sizePicker.savedSize, previewSize: sizePicker.open ? sizePicker.previewSize : "",
+                                          speed: speed, live: live, ending: ending, end: ending ? endScreen.focusDetail() : null, videoId: videoId,
                                           repeat: repeatVideo, stats: statsOn,
                                           card: panel === "description" ? description.index : -1,
                                           subscribed: !!v.subscribed, startAt: Math.round(startAt), duration: Math.round(video.duration || 0),
@@ -75,7 +77,7 @@ FocusScope {
     property var s: null                       // stream: {url, live, duration, chapters, ...}
     property string message: ""
     readonly property bool signInOffer: !Y.signedIn && /\bbot\b|sign in|signed in|login/i.test(message)
-    property string mode: "controls"           // hidden | bar | chapters | controls | related
+    property string mode: "controls"           // hidden | bar | chapters | controls | captionSize | related
     property int button: 4                     // the focused control (index into controls: 4 = play)
     readonly property var video: Y.video
     readonly property var v: meta.video || {}
@@ -139,6 +141,7 @@ FocusScope {
             if (!player || player.videoId !== id) return;
             preparing = false;
             s = r;
+            if (r.live && player.seed.phoneStart !== undefined) player.startAt = 0;
             if (!player.startAt && !r.live) player.startAt = Y.resumeAt(Y.progressOf(player.seed), r.duration || player.seed.duration);
             waitLeft = r.wait || 0;
             if (waitLeft <= 0) beginSoon();
@@ -180,7 +183,7 @@ FocusScope {
             if (!player || player.videoId !== id) return;
             meta = r;
             watchKnown = true;
-            if (r.start > 0 && !player.startAt) {
+            if (r.start > 0 && !player.startAt && !(player.live && player.seed.phoneStart !== undefined)) {
                 player.startAt = r.start;
                 if (player.s && !player.beginWaiting && video.position < r.start - 5) video.seekTo(r.start);
             }
@@ -233,7 +236,7 @@ FocusScope {
         if (typeof mpris !== "undefined" && mpris) mpris.update(false, false, "", "", 0, 0);
     }
     function upNext() {
-        if (Y.queue.length) return {item: Y.queue[0], queued: true};
+        if (!castOwned && Y.queue.length) return {item: Y.queue[0], queued: true};
         const rel = meta.related || [];
         const n = rel.find(x => x.id === meta.next) || rel[0];
         return n ? {item: n, queued: false} : null;
@@ -245,7 +248,7 @@ FocusScope {
         if (n.queued) Y.queue = Y.queue.slice(1);
         seed = n.item;
         askContinue = !Y.settings.block_continue && Date.now() - Y.lastKey > 2 * 3600 * 1000;
-        start(n.item.id, 0);
+        start(n.item.id, n.item.phoneStart || 0);
     }
     property bool askContinue: false
     function begin2() { if (askContinue) video.setPaused(true); }
@@ -572,7 +575,7 @@ FocusScope {
         if (mode === "hidden") { mode = "controls"; }
         hide.restart();
     }
-    Timer { id: hide; interval: 5000; onTriggered: if (!video.paused && player.mode !== "related" && player.mode !== "chapters" && !!player.s && !player.ending && !player.panel) player.mode = "hidden" }
+    Timer { id: hide; interval: 5000; onTriggered: if (!video.paused && player.mode !== "related" && player.mode !== "chapters" && !sizePicker.open && !!player.s && !player.ending && !player.panel) player.mode = "hidden" }
 
     // live stream DVR
     property real dvrBehind: -1
@@ -623,6 +626,7 @@ FocusScope {
         hide.restart();
     }
     function back() {
+        if (sizePicker.open) { sizePicker.closed(); return; }
         if (csPanels[panel]) { switchPanel("caption_style", -1); return; }
         if (panel === "caption_style" || panel === "captions_translate") { switchPanel("captions", -1); return; }
         if (panel === "quality" || panel === "speed" || panel === "captions" || panel === "audio") { switchPanel("settings", -1); return; }
@@ -635,7 +639,7 @@ FocusScope {
     }
     // captions smoothly lift above the controls while they're up, and sit inside the inset video
     // when a panel is open (or previewing Caption style)
-    readonly property bool captionPreview: panel === "captions" || panel === "caption_style" || panel === "captions_translate" || !!csPanels[panel]
+    readonly property bool captionPreview: sizePicker.open || panel === "captions" || panel === "caption_style" || panel === "captions_translate" || !!csPanels[panel]
     readonly property bool captionsHigh: mode !== "hidden" && !panel
     onCaptionsHighChanged: video.setSubtitlePosition(captionsHigh ? 58 : 100)
     readonly property bool captionsShown: (mode !== "related" && !seeking) || captionPreview
@@ -643,6 +647,7 @@ FocusScope {
     onModeChanged: {
         if (mode === "hidden") { quickSeek = false; cancelScrub(); }
         if (mode === "related") related.forceActiveFocus();
+        else if (mode === "captionSize") sizePicker.forceActiveFocus();
         else { if (!panel && !ending) ctl.forceActiveFocus(); related.index = 0; }
     }
     Connections {
@@ -654,8 +659,9 @@ FocusScope {
     readonly property var controls: [
         {key: "channel"}, {key: "description", label: "Description"}, {key: "bell", icon: "bell"},
         {key: "prev", icon: "prev"}, {key: "play"}, {key: "next", icon: "next"},
+        {key: "cc", icon: "cc"}, {key: "captionSize"},
         {key: "like", icon: "like"}, {key: "dislike", icon: "dislike"}, {key: "comments", icon: "comments-round"},
-        {key: "save", icon: "save"}, {key: "cc", icon: "cc"}, {key: "settings", icon: "settings"}
+        {key: "save", icon: "save"}, {key: "settings", icon: "settings"}
     ]
     function tipFor(key) {
         if (key === "channel") return v.channel || (s ? s.channel : "") || "Channel";
@@ -667,6 +673,7 @@ FocusScope {
         if (key === "comments") return "Comments";
         if (key === "save") return savedHere ? "Saved" : "Save";
         if (key === "cc") return captionsOn ? "Captions on" : "Captions";
+        if (key === "captionSize") return "Caption size";
         if (key === "settings") return "Settings";
         return "";
     }
@@ -682,6 +689,10 @@ FocusScope {
         else if (key === "description") openPanel("description");
         else if (key === "comments") openPanel("comments");
         else if (key === "cc") toggleCaptions();
+        else if (key === "captionSize" && !sizePicker.saving) {
+            sizePicker.selectSaved();
+            mode = "captionSize";
+        }
     }
 
     Keys.onReleased: e => {
@@ -839,6 +850,17 @@ FocusScope {
         onPicked: i => player.panelPick(i)
         onClosed: player.back()
     }
+    CaptionSizePicker {
+        id: sizePicker
+        z: 10
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 56 * Y.u }
+        open: player.mode === "captionSize" && !player.ending
+        status: {
+            if (player.captionsOn || !player.s) return "";
+            return (player.s.captions || []).length || player.s.translateBase ? "Captions off" : "No captions for this video";
+        }
+        onClosed: { player.mode = "controls"; hide.restart(); }
+    }
 
     // Video-aligned overlay layer above the controls scrim (so captions, Stats for nerds, and
     // quick-seek feedback stay crisp and un-dimmed, while still scaling with the inset video)
@@ -854,11 +876,13 @@ FocusScope {
             id: captionsOverlay
             anchors.fill: parent
             scaleBase: Y.u
-            style: Y.captionStyle()
+            style: sizePicker.open ? Object.assign({}, Y.captionStyle(), {size: sizePicker.previewSize}) : Y.captionStyle()
+            maxWidth: sizePicker.open ? sizePicker.width : width * 0.84
             text: player.captionPreview ? "Subtitles/CC look like this"
                 : (player.captionsOn && video && video.subTextValue ? video.subTextValue : "")
             opacity: player.captionsShown && !player.ending ? 1 : 0
-            bottomMargin: player.captionPreview || player.panel ? 44 * Y.u : (player.captionsHigh ? 430 * Y.u : 54 * Y.u)
+            bottomMargin: sizePicker.open ? sizePicker.height + 76 * Y.u
+                        : player.captionPreview || player.panel ? 44 * Y.u : (player.captionsHigh ? 430 * Y.u : 54 * Y.u)
         }
 
         Rectangle {
@@ -931,7 +955,7 @@ FocusScope {
     Item {
         id: overlay
         anchors.fill: parent
-        opacity: player.shown && !player.panel && !player.ending ? 1 : 0
+        opacity: player.shown && !player.panel && !sizePicker.open && !player.ending ? 1 : 0
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
 
@@ -1275,38 +1299,47 @@ FocusScope {
                     }
                     CtlButton { id: btn5; icon: "next"; on: row.on(5); anchors.verticalCenter: parent.verticalCenter }
                 }
-                Row {                          // like, dislike, comments, save | captions, settings
+                Row {                          // captions, caption size | like, dislike, comments, save | settings
                     id: rightGroup
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     spacing: 14 * Y.u
+                    Rectangle {
+                        width: captionButtons.implicitWidth; height: 72 * Y.u; radius: height / 2
+                        color: "#1fffffff"
+                        Row {
+                            id: captionButtons
+                            CtlButton { id: ccButton; icon: player.captionsOn ? "cc-filled" : "cc"; on: row.on(6); plain: true; marked: !!player.captionsOn }
+                            CtlButton {
+                                id: sizeButton
+                                on: row.on(7); plain: true
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "Aa"; color: sizeButton.on ? Y.ink : Y.text
+                                    font.family: Y.font; font.pixelSize: 32 * Y.u; font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+                    }
                     Rectangle {
                         id: actionsPill
                         width: actions.implicitWidth; height: 72 * Y.u; radius: height / 2
                         color: "#1fffffff"
                         Row {
                             id: actions
-                            CtlButton { id: btn6; icon: player.v.like === "like" ? "like-filled" : "like"; on: row.on(6); plain: true }
-                            CtlButton { id: btn7; icon: player.v.like === "dislike" ? "dislike-filled" : "dislike"; on: row.on(7); plain: true }
-                            CtlButton { id: btn8; icon: "comments"; on: row.on(8); plain: true }
-                            CtlButton { id: btn9; icon: player.savedHere ? "save-filled" : "save"; on: row.on(9); plain: true }
+                            CtlButton { id: likeButton; icon: player.v.like === "like" ? "like-filled" : "like"; on: row.on(8); plain: true }
+                            CtlButton { id: dislikeButton; icon: player.v.like === "dislike" ? "dislike-filled" : "dislike"; on: row.on(9); plain: true }
+                            CtlButton { id: commentsButton; icon: "comments"; on: row.on(10); plain: true }
+                            CtlButton { id: saveButton; icon: player.savedHere ? "save-filled" : "save"; on: row.on(11); plain: true }
                         }
                     }
-                    Rectangle {
-                        id: toolsPill
-                        width: tools.implicitWidth; height: 72 * Y.u; radius: height / 2
-                        color: "#1fffffff"
-                        Row {
-                            id: tools
-                            CtlButton { id: btn10; icon: player.captionsOn ? "cc-filled" : "cc"; on: row.on(10); plain: true; marked: !!player.captionsOn }
-                            CtlButton { id: btn11; icon: "settings"; on: row.on(11); plain: true }
-                        }
-                    }
+                    CtlButton { id: settingsButton; icon: "settings"; on: row.on(12) }
                 }
 
                 // Focused button tooltip directly below the active button (as YouTube TV shows it)
                 Text {
                     id: ctlTip
-                    readonly property var targets: [btn0, btn1, btn2Bell.visible ? btn2Bell : btn2Sub, btn3, btn4, btn5, btn6, btn7, btn8, btn9, btn10, btn11]
+                    readonly property var targets: [btn0, btn1, btn2Bell.visible ? btn2Bell : btn2Sub, btn3, btn4, btn5,
+                                                    ccButton, sizeButton, likeButton, dislikeButton, commentsButton, saveButton, settingsButton]
                     readonly property Item activeBtn: targets[player.button] || null
                     readonly property string said: row.live ? player.tipFor((player.controls[player.button] || {}).key || "") : ""
                     property string last: ""

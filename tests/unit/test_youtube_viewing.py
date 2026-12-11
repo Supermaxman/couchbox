@@ -327,6 +327,8 @@ def test_retry_keeps_focus_on_the_viewer_whose_selection_failed(demo_window, mon
             raise ValueError("Couldn’t read viewing preferences.")
         return real_get(profile)
 
+    win.appendPhoneVideo("demo0000002", 0)
+    previous_session = control.queue_session
     win.openTarget("profiles")
     wait_for(lambda: picker.property("loaded") and picker.property("count") > 1)
     if guest:
@@ -341,11 +343,13 @@ def test_retry_keeps_focus_on_the_viewer_whose_selection_failed(demo_window, mon
         wait_for(lambda: refreshed.is_set() and "Couldn’t read" in win.focusState().toVariant()["toast"])
         state = win.focusState().toVariant()
         assert state["profile"] == "demo1:" and control.state["page"] == "profiles"
+        assert state["queue"] == 1 and control.queue_session != previous_session
         assert state["detail"]["area"] == area
         if not guest:
             assert state["detail"]["id"] == requested
     press(Qt.Key_Return)
     wait_for(lambda: control.state["page"] == "home" and win.focusState().toVariant()["profile"] == requested)
+    assert win.focusState().toVariant()["queue"] == 0
 
 
 def test_guest_player_shortcut_and_picker_cancel(demo_window):

@@ -36,6 +36,7 @@ import html
 import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -47,7 +48,7 @@ from urllib.parse import parse_qs, urlparse
 
 from evdev import UInput, ecodes as e
 
-from couchbox import appctl, ipc, links, mediakeys, moments, paths, secrets, settings  # noqa: E402
+from couchbox import appctl, apps, ipc, links, mediakeys, moments, paths, secrets, settings  # noqa: E402
 from couchbox.voice import cdp, tools  # noqa: E402
 
 PORT = 8791
@@ -407,7 +408,12 @@ PAGE = r"""<!doctype html>
   .moments button.on small { color: var(--accent2); }
   #momentmsg { margin: 0; color: var(--dim); font-size: 15px; }
   #momentmsg:empty { display: none; }
-  #sendmsg { margin: 0; color: var(--dim); font-size: 15px; min-height: 20px; }
+  #sendmsg { margin: 0; color: var(--dim); font-size: 15px; height: 3lh; overflow: auto; }
+  #queuebtn { background: var(--card2); }
+  #sendtv button[aria-busy="true"] { position: relative; color: transparent; }
+  #sendtv button[aria-busy="true"]::after { content: ""; position: absolute; width: 18px; height: 18px;
+    border: 2px solid var(--dim); border-top-color: var(--text); border-radius: 50%; animation: send-spin .8s linear infinite; }
+  @keyframes send-spin { to { transform: rotate(1turn); } }
   #sendmsg.ok { color: var(--accent2); }
   #sendmsg.bad { color: #ff9b9b; }
   button:disabled { opacity: .55; }
@@ -474,8 +480,11 @@ PAGE = r"""<!doctype html>
            enterkeyhint="send" placeholder="Paste a link">
     <button class="paste" id="paste" type="button" hidden>Paste</button>
   </div>
-  <button class="primary" id="sendbtn" type="submit">Send</button>
-  <p id="sendmsg">YouTube, Twitch, Nebula, Dropout and Jellyfin links play in their apps. Other pages open in Search.</p>
+  <div class="grid2">
+    <button class="primary" id="sendbtn" type="submit">Send</button>
+    <button id="queuebtn" type="button" onclick="sendLink(true)">Add to queue</button>
+  </div>
+  <p id="sendmsg" role="status">YouTube, Twitch, Nebula, Dropout and Jellyfin links play in their apps. Other pages open in Search.</p>
   <details class="howto">
     <summary>Send from the Share button (iPhone)</summary>
     <ol>
@@ -597,19 +606,54 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) load
 // Send to TV: a link opens in its app on the TV (it can take a while if the app has to start)
 const link = document.getElementById("link"), sendBtn = document.getElementById("sendbtn"),
       sendMsg = document.getElementById("sendmsg"), paste = document.getElementById("paste");
-async function sendLink() {
-  if (!link.value.trim()) { link.focus(); return; }
+const queueBtn = document.getElementById("queuebtn");
+let queueAttempt = null;
+async function sendLink(queue = false) {
+  if (sendBtn.disabled) return;
+  const url = link.value.trim();
+  if (!url) { link.focus(); return; }
   if (!window.TOKEN) { needPairing("Pair this phone first."); return; }
-  sendBtn.disabled = true; sendMsg.className = ""; sendMsg.textContent = "Sending…";
+  sendBtn.disabled = queueBtn.disabled = paste.disabled = link.readOnly = true;
+  const button = queue ? queueBtn : sendBtn;
+  button.setAttribute("aria-busy", "true");
+  sendMsg.className = ""; sendMsg.textContent = queue ? "Adding to queue…" : "Sending…";
+  const headers = {"Content-Type": "application/json", "X-Couchbox-Token": window.TOKEN};
+  const controller = new AbortController();
+  const timeout = queue ? setTimeout(() => controller.abort(), 10000) : null;
   try {
-    const r = await fetch("/send", {method: "POST", headers: {"Content-Type": "application/json", "X-Couchbox-Token": window.TOKEN},
-                                    body: JSON.stringify({url: link.value.trim()})});
-    if (r.status === 401) { sendMsg.textContent = ""; needPairing("This phone isn't paired any more. Scan the QR code or type the code from the TV."); return; }
+    let body = {url};
+    if (queue) {
+      if (!queueAttempt || queueAttempt.url !== url) {
+        const r = await fetch("/queue", {headers, signal: controller.signal});
+        const target = await r.json();
+        if (!r.ok) {
+          if (r.status === 401) needPairing();
+          sendMsg.textContent = r.status === 401 ? "Pair this phone again using the code on the TV." : target.result;
+          sendMsg.className = "bad";
+          return;
+        }
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        const requestId = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+        queueAttempt = {url, requestId, session: target.session};
+      }
+      body = queueAttempt;
+    }
+    const options = {method: "POST", headers, body: JSON.stringify(body), signal: controller.signal};
+    const r = queue ? await fetch("/queue", options) : await fetch("/send", options);
     const res = await r.json();
-    sendMsg.textContent = res.result; sendMsg.className = res.ok ? "ok" : "bad";
-    if (res.ok) { link.value = ""; link.blur(); }
-  } catch (err) { sendMsg.textContent = "The TV isn't answering."; sendMsg.className = "bad"; }
-  finally { sendBtn.disabled = false; }
+    if (r.status === 401) needPairing();
+    if (queue && r.status === 409) queueAttempt = null;
+    sendMsg.textContent = r.status === 401 ? "Pair this phone again using the code on the TV." : res.result;
+    sendMsg.className = res.ok ? "ok" : "bad";
+    if (res.ok) { link.value = ""; link.blur(); queueAttempt = null; }
+  } catch (err) {
+    sendMsg.textContent = queue ? "Couldn't reach the TV. Reconnect and try Add to queue again." : "The TV isn't answering.";
+    sendMsg.className = "bad";
+  } finally {
+    clearTimeout(timeout);
+    sendBtn.disabled = queueBtn.disabled = paste.disabled = link.readOnly = false;
+    button.removeAttribute("aria-busy");
+  }
 }
 if (navigator.clipboard && navigator.clipboard.readText && window.isSecureContext) {
   paste.hidden = false;
@@ -873,6 +917,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = self.path.split("?", 1)[0]
+        if path == "/queue":
+            if self.paired():
+                self.youtube_queue({"op": "queueSession"})
+            return
         if path == "/status":
             if not self.paired():
                 return
@@ -1030,16 +1078,16 @@ class Handler(BaseHTTPRequestHandler):
         print(f"{self.client_address[0]} /pair paired", flush=True)
         self.reply(200, {"result": "Paired.", "token": token})
 
-    def send_link(self):
-        """POST /send {"url": ...} ("text" also works: Android shares text): open a link on the
-        TV in its app (couchbox.links). The page's Send to TV box and the iPhone Shortcut use it.
-        Like every call it needs the token in the X-Couchbox-Token header (checked before this):
-        a header, never a cookie, so another web page can't send for a phone that has the page
-        open (a browser only adds headers across sites after asking us, and we never agree).
-        At most SEND_LIMIT links a minute and one at a time; each is logged."""
+    def link_body(self):
+        """The two paired link actions share the same size and rate limits."""
         if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
             return self.reply(415, {"ok": False, "result": 'Send JSON: {"url": "https://..."}.'})
-        size = int(self.headers.get("Content-Length") or 0)
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = -1
+        if size < 0:
+            return self.reply(400, {"ok": False, "result": "Send a valid link request."})
         if size > SEND_BODY:
             return self.reply(413, {"ok": False, "result": "That's too long for a link."})
         with _send_lock:
@@ -1052,7 +1100,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size) or b"{}")
         except ValueError:
             body = None
-        text = (body.get("url") or body.get("text")) if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            return self.reply(400, {"ok": False, "result": "Paste a link first."})
+        return body
+
+    def send_link(self):
+        """POST /send: the paired page and the iPhone Shortcut open links immediately."""
+        body = self.link_body()
+        if body is None:
+            return
+        text = body.get("url") or body.get("text")
         if isinstance(text, list):          # a Shortcut can hand over a list
             text = next((x for x in text if isinstance(x, str)), None)
         if not isinstance(text, str) or not text.strip():
@@ -1072,6 +1129,37 @@ class Handler(BaseHTTPRequestHandler):
         if not res.ok:
             print(f"  {res.message}", flush=True)
         self.reply(200 if res.ok else 400 if not res.app else 502, {"ok": res.ok, "result": res.message})
+
+    def queue_link(self):
+        body = self.link_body()
+        if body is None:
+            return
+        if not all(isinstance(body.get(k), str) and re.fullmatch(r"[0-9a-f]{32}", body[k]) for k in ("session", "requestId")):
+            return self.reply(400, {"ok": False, "result": "Start Add to queue again from the paired phone."})
+        if not isinstance(body.get("url"), str):
+            return self.reply(400, {"ok": False, "result": "Paste a YouTube video link first."})
+        try:
+            link = links.parse(body["url"])
+        except links.BadLink as err:
+            return self.reply(422, {"ok": False, "result": str(err)})
+        if (link.app, link.kind) != ("youtube", "video"):
+            return self.reply(422, {"ok": False, "result": "Paste a link to one YouTube video."})
+        self.youtube_queue({"op": "queueAppend", "session": body["session"], "requestId": body["requestId"], "id": link.id, "start": link.start})
+
+    def youtube_queue(self, req):
+        config = settings.load()
+        if not apps.youtube_native(config) or not any(a.id == "youtube" for a in apps.home_row(config)):
+            return self.reply(409, {"ok": False, "result": "Add to queue needs Couchbox YouTube on the TV."})
+        try:
+            res = appctl.call("yt", req, timeout=3)
+            if not isinstance(res, dict) or not isinstance(res.get("ok"), bool):
+                raise ValueError("no queue acknowledgement")
+        except appctl.NotRunning:
+            return self.reply(503, {"ok": False, "result": "Open Couchbox YouTube and play a video, then try again."})
+        except (OSError, ValueError, RuntimeError):
+            return self.reply(503, {"ok": False, "result": "The TV didn't confirm. Try Add to queue again."})
+        status = 200 if res["ok"] else 503 if res.pop("unavailable", False) else 409
+        self.reply(status, res)
 
     def moments(self):
         """POST /moments: the Moments and the one playing; /moments/start {"id"}, /moments/stop:
@@ -1108,6 +1196,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/send":
             return self.send_link()
+        if self.path == "/queue":
+            return self.queue_link()
         if self.path in ("/moments", "/moments/start", "/moments/stop"):
             return self.moments()
         try:
