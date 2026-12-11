@@ -23,6 +23,8 @@ FocusScope {
     property string doneLabel: "Search"
     property string placeholder: "Use the keys below, type on your phone, or press the mic and say it"
     property string text: ""
+    property bool remoteOnly: false
+    property int maxLength: 0
     property bool password: false         // show dots instead of the text
     // colours: each app passes its own
     property color accent: "#8f7cf8"
@@ -70,6 +72,7 @@ FocusScope {
 
     // tell couchbox-voice the pop-up is open (it expires after 2 minutes, so keep saying it)
     function voiceTyping(on) {
+        if (remoteOnly) return;
         const x = new XMLHttpRequest();
         x.open("POST", "http://127.0.0.1:8790/typing");
         x.setRequestHeader("Content-Type", "application/json");
@@ -85,6 +88,7 @@ FocusScope {
         returnFocus = focusAfter || null;
         row = 0; col = 0; caps = false; symbols = false; reveal = false; allSelected = false;
         qr.source = "";
+        if (remoteOnly) { visible = true; forceActiveFocus(); return; }
         if (phoneLink) {
             phoneUrl = phoneLink;
             qr.source = phoneQr;
@@ -116,7 +120,7 @@ FocusScope {
 
     function type(s) {
         if (allSelected) { text = ""; allSelected = false; }
-        text += s;
+        text += maxLength ? s.slice(0, Math.max(0, maxLength - text.length)) : s;
         if (password) { reveal = true; revealTimer.restart(); }
     }
     Timer { id: revealTimer; interval: 1500; onTriggered: entry.reveal = false }
@@ -224,6 +228,7 @@ FocusScope {
                         spacing: 2 * u
                         Text {
                             id: shown
+                            textFormat: Text.PlainText
                             text: !entry.text ? "" : !entry.password ? entry.text
                                   : "•".repeat(entry.text.length - (entry.reveal ? 1 : 0)) + (entry.reveal ? entry.text.slice(-1) : "")
                             color: entry.allSelected ? entry.bg : entry.ink
@@ -275,7 +280,7 @@ FocusScope {
                                     height: entry.unit
                                     radius: 14 * entry.u
                                     color: current ? entry.accent : on ? entry.line : entry.keyColor
-                                    scale: current ? 1.06 : 1
+                                    scale: current && !entry.remoteOnly ? 1.06 : 1
                                     Behavior on scale { NumberAnimation { duration: 90 } }
                                     Text {
                                         anchors.centerIn: parent
@@ -293,6 +298,7 @@ FocusScope {
 
             // the phone page, for typing more than a word or two
             Column {
+                visible: !entry.remoteOnly
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 18 * u
                 width: 360 * u

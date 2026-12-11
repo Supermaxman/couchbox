@@ -64,6 +64,7 @@ ApplicationWindow {
     }
     // watch as a profile ("" a guest), then Home (or what --open asked for)
     function use(pid, then) {
+        if (stack.currentItem && stack.currentItem.closeMoment) stack.currentItem.closeMoment();
         Y.call("use", {id: pid || ""}, r => started(r.profile || null, then), e => { Y.toast(e); started(null, then); });
     }
     function started(profile, then) {
@@ -88,6 +89,7 @@ ApplicationWindow {
     property string afterPick: ""              // what Who's watching opens once a profile is picked
     property var homeCopy: null                // (status: Home as it was, for the profile the app starts as)
     function showProfiles() {
+        if (stack.currentItem && stack.currentItem.closeMoment) stack.currentItem.closeMoment();
         picking = true;
         profilesPage.load(Y.profile ? Y.profile.id : "");
         profilesPage.forceActiveFocus();

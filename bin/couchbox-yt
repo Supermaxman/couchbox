@@ -101,6 +101,7 @@ class Backend(QObject):
     reply(id, json); event(name, json) tells it what happened meanwhile (a code was used)."""
     reply = Signal(int, str)
     event = Signal(str, str)
+    captionSource = Signal(str, str, str)  # playback scope, authorized track URL, original WebVTT
 
     def __init__(self, demo, profile=None):
         super().__init__()
@@ -441,7 +442,13 @@ class Backend(QObject):
         path = os.path.join(tempfile.gettempdir(), f"couchbox-yt-share-{os.getuid()}.png")
         return {"url": url, "qr": qr_png(url, path) if re.fullmatch(r"[\w-]{1,20}", vid or "") else ""}
 
-    def captions(self, url):
+    @Slot(result=QObject)
+    def newMomentLookup(self):
+        from couchbox.ytmomentpanel import MomentLookup
+
+        return MomentLookup(self)
+
+    def captions(self, url, scope=""):
         """A caption track (WebVTT) as a local file for mpv: fetched here, again after 1 and 3 s when
         YouTube says 429 (too many requests), kept for the session."""
         import hashlib
@@ -466,6 +473,8 @@ class Backend(QObject):
                 last = str(err)
                 continue
             if r.status_code == 200 and r.text.lstrip().startswith("WEBVTT"):
+                if scope and len(r.content) <= 4 * 1024 * 1024:
+                    self.captionSource.emit(scope, url, r.text)
                 with open(path + ".tmp", "w") as f:
                     f.write(ytstream.rolling_vtt(r.text))  # word by word as spoken; QML draws each line's box
                 os.replace(path + ".tmp", path)
@@ -664,7 +673,7 @@ class Backend(QObject):
             "watch": lambda: self.watch(a["id"]),
             "stream": lambda: self.stream(a["id"], a.get("max_height"), a.get("audio") or ""),
             "prefetch": lambda: self.prefetch(a["id"]),
-            "captions": lambda: self.captions(a["url"]),
+            "captions": lambda: self.captions(a["url"], a.get("scope", "")),
             "mark": lambda: (started(a.get("step", "")), self.warm_once() if a.get("step") == "home-shown" else None, {"ok": True})[2],
             "playerProbe": lambda: self.probe(a["id"], a.get("profile")),  # measuring (the control socket's call)
             "historyRemove": lambda: self.history_remove(a.get("ids") or [], bool(a.get("dryRun", True)), a.get("profile")),

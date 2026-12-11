@@ -208,6 +208,7 @@ class MpvVideo(QQuickFramebufferObject):
     frameReady = Signal()
     positionChanged = Signal()
     durationChanged = Signal()
+    seekableChanged = Signal()
     pausedChanged = Signal()
     bufferingChanged = Signal()
     endedChanged = Signal()
@@ -311,6 +312,7 @@ class MpvVideo(QQuickFramebufferObject):
         self._pos_pending = False  # a position update is due (they're passed on 10 times a second)
         self._pos = 0.0
         self._dur = 0.0
+        self._seekable = False
         self._paused = False
         self._buffering = False
         self._ended = False
@@ -343,7 +345,7 @@ class MpvVideo(QQuickFramebufferObject):
         threading.Thread(target=_follow_rate, args=(weakref.ref(self),), daemon=True).start()
         self.frameReady.connect(self.update, Qt.QueuedConnection)
         self._prop.connect(self._on_prop, Qt.QueuedConnection)
-        for name in ("time-pos", "duration", "pause", "paused-for-cache", "eof-reached", "track-list", "sid", "sub-text"):
+        for name in ("time-pos", "duration", "seekable", "pause", "paused-for-cache", "eof-reached", "track-list", "sid", "sub-text"):
             self.mpv.observe_property(name, lambda n, v: self._prop.emit(n, v))
 
         @self.mpv.event_callback("file-loaded")
@@ -393,6 +395,9 @@ class MpvVideo(QQuickFramebufferObject):
         elif name == "duration":
             self._dur = float(value or 0)
             self.durationChanged.emit()
+        elif name == "seekable":
+            self._seekable = bool(value)
+            self.seekableChanged.emit()
         elif name == "pause":
             self._paused = bool(value)
             self.pausedChanged.emit()
@@ -578,6 +583,18 @@ class MpvVideo(QQuickFramebufferObject):
         except Exception:
             pass
         self._after_seek(f"seek to {pos:.1f} from {self._pos:.1f}")
+
+    @Slot(float, result=bool)
+    def seekToCue(self, seconds):
+        """Seek a confirmed caption to its source time without changing playback state."""
+        try:
+            if not self._has_frame or not self.mpv.seekable or not 0 <= seconds < self._dur:
+                return False
+            self.mpv.command("seek", seconds, "absolute+exact")
+        except Exception:  # noqa: BLE001 - the stream may have ended or been replaced
+            return False
+        self._after_seek(f"seek to caption at {seconds:.3f}")
+        return True
 
     def _after_seek(self, what):
         """Paused, nothing plays on to draw the new picture: ask Qt to draw it again a few times
@@ -800,6 +817,7 @@ class MpvVideo(QQuickFramebufferObject):
         self.mpv.terminate()
 
     position = Property(float, lambda s: s._pos, notify=positionChanged)
+    seekable = Property(bool, lambda s: s._seekable, notify=seekableChanged)
     duration = Property(float, lambda s: s._dur, notify=durationChanged)
     paused = Property(bool, lambda s: s._paused, notify=pausedChanged)
     buffering = Property(bool, lambda s: s._buffering, notify=bufferingChanged)
