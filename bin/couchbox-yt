@@ -427,10 +427,16 @@ class Backend(QObject):
             self._stats = {}
         if vid not in self._stats:
             v = (self.yt.watch(vid) or {}).get("video") or {}
-            self._stats[vid] = " • ".join(x for x in (v.get("views", ""), v.get("date", "")) if x)
+            views, date = v.get("views", ""), v.get("date", "")
+            self._stats[vid] = {
+                "channel": v.get("channel", ""),
+                "views": views,
+                "date": date,
+                "line": " • ".join(x for x in (views, date) if x),
+            }
             if len(self._stats) > 500:
                 self._stats.pop(next(iter(self._stats)))
-        return {"id": vid, "line": self._stats[vid]}
+        return {"id": vid, **self._stats[vid]}
 
     def share(self, vid):
         """A video's link and its QR code (a phone's camera opens it), for a card menu's Share."""
