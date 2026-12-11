@@ -32,7 +32,7 @@ def load_voice():
     return mod
 
 
-class FakeLlmServer:
+class StubModelServer:
     """Real local HTTP server speaking OpenAI /v1/chat/completions for deterministic tests."""
 
     def __init__(self, handler_fn):
@@ -213,7 +213,7 @@ def test_assistant_warm_fastpath_uses_zero_llm_calls_and_reports_timings(stubs):
     def ok_handler(h, body, outer):
         send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": "LLM answered."}}], "usage": {}})
 
-    llm = FakeLlmServer(ok_handler)
+    llm = StubModelServer(ok_handler)
     try:
         voice = load_voice()
         configure("assistant", llm_url=llm.url)
@@ -255,7 +255,7 @@ def test_local_media_reply_reports_nothing_playing_truthfully(stubs, monkeypatch
 
 
 def test_stop_stops_active_moment_locally_in_assistant_mode(stubs, monkeypatch):
-    llm = FakeLlmServer(lambda h, b, o: send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": "no"}}]}))
+    llm = StubModelServer(lambda h, b, o: send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": "no"}}]}))
     try:
         voice = load_voice()
         configure("assistant", llm_url=llm.url)
@@ -279,7 +279,7 @@ def test_compound_queries_and_active_followups_stay_on_assistant_path(stubs):
         reply = "Pause or open Jellyfin?" if "ambiguous" in user_msg else f"AI handled: {user_msg}"
         send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": reply}}], "usage": {}})
 
-    llm = FakeLlmServer(ok_handler)
+    llm = StubModelServer(ok_handler)
     try:
         voice = load_voice()
         configure("assistant", llm_url=llm.url)
@@ -322,7 +322,7 @@ def test_real_slow_http_endpoint_cancellation_via_post_cancel(stubs, monkeypatch
             return
         send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": "too late"}}]})
 
-    llm = FakeLlmServer(slow_handler)
+    llm = StubModelServer(slow_handler)
     voice = load_voice()
     monkeypatch.setattr(voice, "SLOW_AFTER", 0.08)
     configure("assistant", llm_url=llm.url)
@@ -373,7 +373,7 @@ def test_new_mic_press_cancels_slow_wait_and_runs_local_pause(stubs):
     def slow_handler(h, body, outer):
         hold_until_disconnect(h, outer, seconds=15.0)
 
-    llm = FakeLlmServer(slow_handler)
+    llm = StubModelServer(slow_handler)
     try:
         voice = load_voice()
         configure("assistant", llm_url=llm.url)
@@ -400,7 +400,7 @@ def test_bounded_read_timeout_fails_cleanly_without_retry_storm(stubs, monkeypat
     def hung_handler(h, body, outer):
         hold_until_disconnect(h, outer, seconds=10.0)
 
-    llm = FakeLlmServer(hung_handler)
+    llm = StubModelServer(hung_handler)
     try:
         voice = load_voice()
         monkeypatch.setattr(agent, "READ_TIMEOUT", 0.25)
@@ -465,7 +465,7 @@ def test_offline_cooldown_and_safe_local_fallback_and_recovery(stubs, monkeypatc
     assert svc.state["reply"] == voice.OFFLINE_REPLY
 
     # 5. Once cooldown expires and server is reachable again, assistant auto-recovers
-    llm = FakeLlmServer(lambda h, b, o: send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": "Back online."}}]}))
+    llm = StubModelServer(lambda h, b, o: send_json(h, 200, {"choices": [{"message": {"role": "assistant", "content": "Back online."}}]}))
     try:
         svc.agent.url = llm.url
         svc.agent.cooldown_until = time.monotonic() - 1.0
@@ -478,7 +478,7 @@ def test_offline_cooldown_and_safe_local_fallback_and_recovery(stubs, monkeypatc
 
 
 def test_http_503_retries_at_most_once_then_enters_cooldown(stubs, monkeypatch):
-    llm = FakeLlmServer(lambda h, b, o: send_json(h, 503, {"error": "loading model"}))
+    llm = StubModelServer(lambda h, b, o: send_json(h, 503, {"error": "loading model"}))
     try:
         voice = load_voice()
         monkeypatch.setattr(agent, "TRANSIENT_RETRY_DELAY", 0.05)
@@ -523,7 +523,7 @@ def test_no_action_replay_after_mid_turn_cancel_or_post_tool_failure(stubs, monk
         cancel_tok.set()  # user pressed Back while tool #1 ran
         return "paused"
 
-    llm = FakeLlmServer(two_tool_llm)
+    llm = StubModelServer(two_tool_llm)
     try:
         monkeypatch.setattr(tools, "run_tool", fake_run_tool_cancel)
         a = agent.Agent(llm.url, "demo-model", "", lambda *_: None)
@@ -556,7 +556,7 @@ def test_no_action_replay_after_mid_turn_cancel_or_post_tool_failure(stubs, monk
         else:
             send_json(h, 502, {"error": "bad gateway"})
 
-    llm2 = FakeLlmServer(fail_after_tool)
+    llm2 = StubModelServer(fail_after_tool)
     try:
         voice = load_voice()
         configure("assistant", llm_url=llm2.url)
@@ -577,7 +577,7 @@ def test_warming_state_shows_truthful_warming_status(stubs, monkeypatch):
     def slow_handler(h, body, outer):
         hold_until_disconnect(h, outer, seconds=10.0)
 
-    llm = FakeLlmServer(slow_handler)
+    llm = StubModelServer(slow_handler)
     try:
         voice = load_voice()
         monkeypatch.setattr(voice, "SLOW_AFTER", 0.05)
