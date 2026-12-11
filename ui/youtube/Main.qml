@@ -109,7 +109,16 @@ ApplicationWindow {
         for (const loader of [tabL, libraryL, subscriptionsL, searchL]) loader.active = false;
     }
     function started(r, then) {
-        if ((Y.profile || {}).id !== (r.profile || {}).id) clearViewerQueue();
+        if ((Y.profile || {}).id !== (r.profile || {}).id) {
+            const finals = [];
+            for (let i = 0; i < stack.depth; i++) {
+                const page = stack.get(i, StackView.DontLoad);
+                const report = page instanceof PlayerPage ? page.takeFinalReport() : null;
+                if (report) finals.push(report);
+            }
+            backend.finishViewerHistory(r.settings.viewer_epoch, JSON.stringify(finals));
+            clearViewerQueue();
+        }
         Y.settings = r.settings;
         Y.profile = r.profile || null;
         viewerReady = true;

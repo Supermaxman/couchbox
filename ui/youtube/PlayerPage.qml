@@ -201,8 +201,8 @@ FocusScope {
 
     function start(id, at) {
         playbackGeneration++;
+        finishHistory();
         returnPlayback = null;
-        if (s && reported) report(video.ended ? "end" : "stop");
         if (s) video.stop();
         pictured = false;
         watchKnown = false; beginWaiting = false; beginLater.stop();
@@ -276,12 +276,14 @@ FocusScope {
     function leaveFor() { resumeOnReturn = !video.paused && !video.ended; video.setPaused(true); }
     function suspendPlayback() {
         returnPlayback = {position: s && video.duration > 0 ? video.position : startAt,
+                          duration: duration, ended: video.ended,
                           paused: !!s && video.paused && !resumeOnReturn, playlist: Y.playlist};
         resumeOnReturn = false;
         playbackGeneration++;
         retryStream.stop(); beginLater.stop(); liveGo.stop(); autoCaptionsLater.stop(); hide.stop(); endScreen.stopCount();
         Y.playlist = null;
-        releasePlayback();
+        if (reported) report("pause");
+        releaseSurface();
     }
     Connections {
         target: Y
@@ -306,11 +308,11 @@ FocusScope {
         if (playbackProfile === Y.viewerId && videoId && s && !s.live && duration > 0 && pos > 0) Y.noteSeen(videoId, video.ended ? 1 : pos / duration);
     }
     function releasePlayback() {
-        // A profile change clears the stack after selecting the new viewer.
-        if (playbackProfile === Y.viewerId) {
-            noteSeen();
-            if (s && reported) report(video.ended ? "end" : (returnPlayback ? "pause" : "stop"));
-        }
+        finishHistory();
+        if (ownsPlayback) releaseSurface();
+    }
+    function releaseSurface() {
+        noteSeen();
         Y.playbackOwner = null;
         video.setRateHold(false);
         if (video.setLoop) video.setLoop(false);
@@ -320,8 +322,8 @@ FocusScope {
         video.stop();
         if (typeof mpris !== "undefined" && mpris) mpris.update(false, false, "", "", 0, 0);
     }
-    Component.onDestruction: if (ownsPlayback) releasePlayback()
-    StackView.onRemoved: if (ownsPlayback) releasePlayback()
+    Component.onDestruction: releasePlayback()
+    StackView.onRemoved: releasePlayback()
     function upNext() {
         if (!castOwned && Y.queueAuto && Y.playlist.length) return {item: Y.playlist[0], queued: true, playlist: true};
         if (!castOwned && Y.queue.length) return {item: Y.queue[0], queued: true};
@@ -397,10 +399,25 @@ FocusScope {
     }
 
     // ------------------------------------------------------------------ history (signed in)
+    function historyReport(event) {
+        if (!reported || !playbackProfile || playbackProfile !== Y.viewerId || !s || s.live) return null;
+        const ended = returnPlayback ? returnPlayback.ended : video.ended;
+        const length = returnPlayback ? returnPlayback.duration : duration;
+        return {id: videoId, profile: playbackProfile, cpn: cpn, event: event || (ended ? "end" : "stop"),
+                position: ended ? length : returnPlayback ? returnPlayback.position : video.position, duration: length};
+    }
     function report(event) {
-        if (!playbackProfile || !s || s.live) return;
-        Y.reportWatch({id: videoId, profile: playbackProfile, cpn: cpn, event: event,
-                       position: video.ended ? player.duration : video.position, duration: player.duration});
+        const args = historyReport(event);
+        if (args) Y.reportWatch(args);
+    }
+    function takeFinalReport() {
+        const args = historyReport("");
+        reported = false;
+        return args;
+    }
+    function finishHistory() {
+        const args = takeFinalReport();
+        if (args) Y.reportWatch(args);
     }
     Connections {
         target: video

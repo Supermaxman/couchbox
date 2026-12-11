@@ -2000,6 +2000,12 @@ class YouTube:
         prof = self.profile
         if not prof or (profile_id is not None and prof["id"] != profile_id):
             return {"ok": False}
+        return self.send_watch_report(prof, video_id, cpn, event, position, duration)
+
+    def send_watch_report(
+        self, prof: dict[str, Any], video_id: str, cpn: str, event: str, position: float, duration: float
+    ) -> dict[str, Any]:
+        """Send a report with the account and channel that owned the playback."""
         key = (prof["id"], video_id, cpn)
         sess = self.sessions.get(key)
         token = self.auth.token(prof["account"])
@@ -2568,8 +2574,8 @@ class Demo(YouTube):
         self.state["saved"].pop(playlist_id, None)
         return {"ok": True}
 
-    def report(self, video_id, cpn, event, position, duration, profile_id=None):
-        return {"ok": bool(self.profile) and profile_id in (None, self.profile["id"])}
+    def send_watch_report(self, prof, video_id, cpn, event, position, duration):
+        return {"ok": True}
 
     def searches(self):
         return list(self.recent)
