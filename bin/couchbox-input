@@ -266,13 +266,37 @@ def popup_flag():
     return _popup["flag"]
 
 
+def popup_flag_data(flag):
+    """Read the pop-up flag JSON if present; None when missing, {} when empty or legacy."""
+    try:
+        with open(flag) as f:
+            raw = f.read().strip()
+    except OSError:
+        return None
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
 def popup_key(key):
     """Hand OK ("ok") or Back ("back") to the Frigate pop-up if it's showing: what it did (true)
-    if it took the key (opened the camera, or dismissed itself), else False. Only a stat while
-    there's no pop-up; a flag the pop-up doesn't answer for is a leftover: it goes, and the key
-    goes on."""
+    if it took the key (opened the camera, or dismissed itself), else False. Only a stat/small read
+    while there's a pop-up; when the flag says ok is False (compact banner during video playback),
+    OK passes straight to the app without unlinking the flag so Back dismissal stays active. A flag
+    the pop-up doesn't answer for is a leftover: it goes, and the key goes on."""
     flag = popup_flag()
-    if not flag or not os.path.exists(flag):
+    if not flag:
+        return False
+    meta = popup_flag_data(flag)
+    if meta is None:
+        return False
+    if key == "ok" and meta.get("ok") is False:
+        return False
+    if key == "back" and meta.get("back") is False:
         return False
     try:
         from couchbox import appctl, frigate_popup
@@ -282,11 +306,34 @@ def popup_key(key):
         r = None
     if isinstance(r, dict) and r.get("handled"):
         return r.get("did") or True
+    if isinstance(r, dict) and r.get("shown"):
+        return False
     try:
         os.unlink(flag)
     except OSError:
         pass
     return False
+
+
+def handle_dark_popup(target, value, swallowed):
+    """While a Moment has the picture dark (DARK_FLAG), let Back dismiss an active warning pop-up
+    without waking the dark screen, and let OK wake and open it. Returns (handled, did)."""
+    if not os.path.exists(DARK_FLAG) or not isinstance(target, tuple) or target[0] not in ("voice", "popup"):
+        return False, None
+    code = target[1]
+    key = "back" if target[0] == "voice" else "ok"
+    if value == 1:
+        did = popup_key(key)
+        if did:
+            if key == "ok":
+                moment_wake()
+            swallowed.add(code)
+            return True, did
+    if code in swallowed:
+        if value == 0:
+            swallowed.discard(code)
+        return True, None
+    return False, None
 
 
 def media_key(action):
@@ -387,6 +434,11 @@ def run(sections):
                 os.utime(LAST_KEY)
             except OSError:
                 pass
+        handled_dark, dark_did = handle_dark_popup(target, value, swallowed)
+        if handled_dark:
+            if dark_did:
+                print(f"key {label} -> frigate pop-up (dark): {dark_did}", flush=True)
+            return
         if value == 1 and moment_wake():
             woke.add(label)
             print(f"key {label} -> the picture back (a Moment had it dark)", flush=True)

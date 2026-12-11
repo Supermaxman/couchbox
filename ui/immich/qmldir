@@ -1,0 +1,11 @@
+singleton I 1.0 I.qml
+BrandMark 1.0 BrandMark.qml
+IButton 1.0 IButton.qml
+Rail 1.0 Rail.qml
+MemoryCard 1.0 MemoryCard.qml
+PhotoTile 1.0 PhotoTile.qml
+SignInPage 1.0 SignInPage.qml
+MemoriesPage 1.0 MemoriesPage.qml
+MemoryDetailPage 1.0 MemoryDetailPage.qml
+RecentPage 1.0 RecentPage.qml
+ViewerPage 1.0 ViewerPage.qml

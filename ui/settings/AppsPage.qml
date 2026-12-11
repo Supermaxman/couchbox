@@ -5,6 +5,31 @@ SettingsPage {
     id: p
     title: "Apps and media"
     property bool finding: false
+    property var snooze: ({active: false, until: 0, label: ""})
+    function refreshSnooze() {
+        T.call("notifications.status", {}, r => {
+            const sn = (r && r.snooze) || {active: false, until: 0, label: ""};
+            if (JSON.stringify(sn) !== JSON.stringify(p.snooze)) p.snooze = sn;
+        }, () => {});
+    }
+    Component.onCompleted: refreshSnooze()
+    Connections { target: T; function onEvent(topic, data) { if (topic === "notifications.changed" && data && data.snooze) p.snooze = data.snooze; } }
+    Timer { interval: 15000; repeat: true; running: p.visible; onTriggered: p.refreshSnooze() }
+    readonly property var snoozeChoices: [
+        {label: "Off", value: "off"},
+        {label: "30 minutes", value: "30m"},
+        {label: "1 hour", value: "1h"},
+        {label: "2 hours", value: "2h"},
+        {label: "Until 7 AM", value: "morning"},
+    ]
+    function pickSnooze() {
+        T.pick("Snooze pop-ups", snoozeChoices, snooze.active ? "" : "off", d => {
+            T.call("notifications.snooze", {duration: d}, r => {
+                p.snooze = (r && r.snooze) || {active: false, until: 0, label: ""};
+                T.toast(p.snooze.active ? "Pop-ups snoozed (" + p.snooze.label + ")." : "Pop-ups resumed.");
+            }, e => T.toast(e));
+        });
+    }
     function findJellyfin() {
         finding = true;
         T.call("media.jellyfin_discover", {}, servers => {
@@ -46,10 +71,17 @@ SettingsPage {
             T.section("Seerr"),
             T.row("media.seerr.url", {help: "Your Seerr server, for requesting movies and shows."}),
             T.secretRow("media.seerr.api_key", {help: "Seerr → Settings → General → API key. The Seerr app and voice requests use it."}),
+            T.section("Immich"),
+            T.row("media.immich.url", {help: "Your Immich photo server, e.g. https://photos.example.ts.net or http://192.168.1.20:2283. The Immich tile shows once it's set; sign in read-only from the app."}),
             T.section("Frigate"),
             T.row("media.frigate.url", {help: "Your Frigate server (cameras), e.g. https://frigate.example.ts.net or http://192.168.1.20:8971. The Frigate tile shows once it's set; sign in from the app."}),
             T.row("media.frigate.popup.enabled"),
-            T.section("Weather pop-ups"),
+            T.section("Pop-ups"),
+            {kind: "choice", key: "notifications.snooze", label: "Snooze pop-ups",
+             value: p.snooze.active ? p.snooze.label : "Off", tone: p.snooze.active ? "warn" : "",
+             help: "Pauses camera and rain pop-ups until the timer ends. Official weather warnings still show.",
+             act: pickSnooze},
+            T.row("notifications.while_watching"),
             T.row("weather.popup.rain", {help: place ? T.spec("weather.popup.rain").help : "Set your town in Settings → Time first."}),
             quietRow("weather.popup.rain_quiet"),
             T.row("weather.popup.warnings"),

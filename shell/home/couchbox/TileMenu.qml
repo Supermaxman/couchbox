@@ -1,9 +1,7 @@
-// Couchbox: options for a home tile (hold OK, or press Menu, on it): move it along the row,
-// restart it (while it runs: closed, then started fresh), hide it, or open the app's settings.
-// Also a Continue watching card's (open(): a card instead of an app): remove it (until it's
-// watched again: couchbox-ontv --remove) or don't show its app there (home.continue_off; While
-// you were out and Today at home: turn them off). Changes run the couchbox command, which asks
-// couchboxd.
+// Couchbox: options for a home tile (hold OK, or press Menu, on it): move it along the row
+// (for hideable/movable tiles only), restart it (while it runs: closed, then started fresh),
+// hide it, or open Settings. Also a Continue watching card's options (openCard()).
+// Proportionally scaled across 100%-200% interface sizes so it stays compact and legible.
 import QtQuick
 
 import org.kde.plasma.plasma5support as P5Support
@@ -28,7 +26,7 @@ FocusScope {
         {label: "Start", act: () => { close(); menu.startRequested(); }},
         {label: "Change in Settings", act: () => { run("/usr/lib/couchbox/bin/couchbox-settings --page moments --in"); close(); }},
     ] : [
-        {label: "Move", act: () => { close(); menu.moveRequested(); }},
+        ...(app.hideable === false ? [] : [{label: "Move", act: () => { close(); menu.moveRequested(); }}]),
         ...(running ? [{label: "Restart", act: () => restart(app)}] : []),
         ...(app.hideable === false ? [] : [{label: "Hide from the home screen", act: () => { run("couchbox home hide " + app.app); close(); }}]),
         {label: "More in Settings", act: () => { run("/usr/lib/couchbox/bin/couchbox-settings"); close(); }},
@@ -57,7 +55,7 @@ FocusScope {
     function quote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
     // Opened by holding OK, the key is still down: its repeats (and its release) must not pick
-    // "Move" straight away. OK works once it has been let go.
+    // the first option straight away. OK works once it has been let go.
     property bool armed: true
     function open(a, from, held, isRunning) { card = null; app = a; running = !!isRunning; show(from, held); }
     function openCard(c, from, held) { app = null; card = c; running = false; show(from, held); }
@@ -84,28 +82,37 @@ FocusScope {
         }
     }
 
-    Keys.onEscapePressed: close()
-    Keys.onBackPressed: close()
+    Keys.onEscapePressed: (event) => { close(); event.accepted = true; }
+    Keys.onBackPressed: (event) => { close(); event.accepted = true; }
 
-    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.55) }
+    readonly property real pad: Math.round(28 * Style.u)
+    readonly property real rowHeight: Math.max(38, Math.round(62 * Style.tu))
+
+    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.62) }
     Rectangle {
+        id: panel
+        objectName: "tileMenuPanel"
         anchors.centerIn: parent
-        width: 620
-        height: col.height + 60
-        radius: 22
+        width: Math.min(Math.round(menu.width * 0.45), Math.round(580 * Style.tu))
+        height: col.height + menu.pad * 2
+        radius: Math.round(20 * Style.u)
         color: "#151922"
-        border.color: Qt.rgba(1, 1, 1, 0.12)
+        border.color: Qt.rgba(1, 1, 1, 0.16)
+        border.width: 1
         Column {
             id: col
-            x: 30; y: 30
-            width: parent.width - 60
-            spacing: 14
+            x: menu.pad
+            y: menu.pad
+            width: parent.width - menu.pad * 2
+            spacing: Math.round(14 * Style.u)
             Text {
                 width: parent.width
                 text: menu.card ? menu.card.title || "" : menu.app ? menu.app.name : ""
                 elide: Text.ElideRight
                 color: Style.text
-                font.family: Style.font; font.pixelSize: 34; font.weight: Font.Bold
+                font.family: Style.font
+                font.pixelSize: Style.tMenuTitle
+                font.weight: Font.Bold
             }
             ListView {
                 id: list
@@ -113,18 +120,27 @@ FocusScope {
                 height: contentHeight
                 interactive: false
                 keyNavigationEnabled: true      // (it follows interactive otherwise: Up and Down did nothing)
-                spacing: 6
+                spacing: Math.max(4, Math.round(6 * Style.u))
                 model: menu.options
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool cur: ListView.isCurrentItem
-                    width: list.width; height: 64; radius: 12
-                    color: cur ? "#7aa2ff" : "transparent"
+                    width: list.width
+                    height: menu.rowHeight
+                    radius: Math.round(12 * Style.u)
+                    color: cur ? Style.moveAccent : "transparent"
                     Text {
-                        anchors { left: parent.left; leftMargin: 22; verticalCenter: parent.verticalCenter }
+                        anchors {
+                            left: parent.left; leftMargin: Math.round(20 * Style.u)
+                            right: parent.right; rightMargin: Math.round(20 * Style.u)
+                            verticalCenter: parent.verticalCenter
+                        }
+                        elide: Text.ElideRight
                         text: modelData.label
-                        color: parent.cur ? "#0b0d12" : Style.text
-                        font.family: Style.font; font.pixelSize: 26; font.weight: parent.cur ? Font.Bold : Font.Normal
+                        color: parent.cur ? Style.moveInk : Style.text
+                        font.family: Style.font
+                        font.pixelSize: Style.tMenuItem
+                        font.weight: parent.cur ? Font.Bold : Font.Normal
                     }
                 }
                 Keys.onPressed: (event) => {

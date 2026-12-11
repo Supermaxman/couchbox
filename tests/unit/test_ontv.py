@@ -347,10 +347,212 @@ def test_jellyfin_keeps_the_apps_sign_in_and_sends_only_the_token(tmp_path, monk
 
     monkeypatch.setattr(j.s, "get", get)
     assert [x["key"] for x in j.resume()] == ["jellyfin:ep1"]
-    assert asked == [f"{SERVER}/UserItems/Resume", f"{SERVER}/Users/u1/Items/Resume"]
+    assert asked == [f"{SERVER}/UserItems/Resume", f"{SERVER}/Users/u1/Items/Resume", f"{SERVER}/Shows/NextUp"]
     monkeypatch.setattr(j.s, "get", lambda *a, **kw: FakeResponse(401, {}))
     with pytest.raises(ontv.NotSignedIn):
         j.resume()
+
+
+EXPECTED_KEYS = {
+    "key",
+    "app",
+    "name",
+    "desktop",
+    "title",
+    "subtitle",
+    "art",
+    "fit",
+    "progress",
+    "left",
+    "live",
+    "viewers",
+    "when",
+    "target",
+}
+
+
+def test_jellyfin_next_up_merges_deduplicates_and_preserves_schema(monkeypatch):
+    j = ontv.Jellyfin({"server": SERVER, "token": "tok", "user": "u1"})
+    calls = []
+
+    resume_items = [
+        jf_episode(Id="ep4", SeriesId="s-harbor", SeriesName="The Long Harbor", ParentIndexNumber=2, IndexNumber=4, Name="Low Tide"),
+        {"Id": "m1", "Type": "Movie", "Name": "Paper Moons", "ProductionYear": 2019, "UserData": {"PlaybackPositionTicks": 600 * 10**7}},
+    ]
+    next_up_items = [
+        # Same series as in-progress Resume ep4 -> Resume must win
+        {
+            "Id": "ep5",
+            "Type": "Episode",
+            "SeriesId": "s-harbor",
+            "SeriesName": "The Long Harbor",
+            "ParentIndexNumber": 2,
+            "IndexNumber": 5,
+            "Name": "High Water",
+            "UserData": {},
+        },
+        # Finished show with next episode ready -> included as Next up
+        {
+            "Id": "ep3",
+            "Type": "Episode",
+            "SeriesId": "s-northwind",
+            "SeriesName": "Northwind Station",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 3,
+            "Name": "Signal Loss",
+            "RunTimeTicks": 2700 * 10**7,
+            "ImageTags": {"Primary": "t3"},
+            "UserData": {"PlayedPercentage": 2.0, "PlaybackPositionTicks": 50 * 10**7},
+        },
+        # Duplicate of same Next Up series -> skipped
+        {
+            "Id": "ep4b",
+            "Type": "Episode",
+            "SeriesId": "s-northwind",
+            "SeriesName": "Northwind Station",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 4,
+            "Name": "Afterglow",
+            "UserData": {},
+        },
+        # Next Up episode without episode Name
+        {
+            "Id": "ep9",
+            "Type": "Episode",
+            "SeriesId": "s-beacon",
+            "SeriesName": "Beacon Ridge",
+            "ParentIndexNumber": 3,
+            "IndexNumber": 1,
+            "Name": "",
+            "UserData": {},
+        },
+    ]
+
+    def get(url, params=None, timeout=None):
+        calls.append((url, dict(params or {})))
+        if url.endswith("/UserItems/Resume"):
+            return FakeResponse(200, {"Items": resume_items})
+        if url.endswith("/Shows/NextUp"):
+            return FakeResponse(200, {"Items": next_up_items})
+        return FakeResponse(404, {})
+
+    monkeypatch.setattr(j.s, "get", get)
+    items = j.resume(limit=12)
+    assert [x["key"] for x in items] == ["jellyfin:ep4", "jellyfin:m1", "jellyfin:ep3", "jellyfin:ep9"]
+    next_ep = items[2]
+    assert set(next_ep) == EXPECTED_KEYS
+    assert next_ep["title"] == "Northwind Station"
+    assert next_ep["subtitle"] == "Next up · S1 · E3 · Signal Loss"
+    assert next_ep["progress"] == 0.0 and next_ep["left"] == "" and next_ep["when"] == 0.0
+    assert next_ep["target"] == "jellyfin:ep3"
+    assert items[3]["subtitle"] == "Next up · S3 · E1"
+    nu_call = [p for u, p in calls if u.endswith("/Shows/NextUp")][0]
+    assert nu_call["enableResumable"] == "false" and nu_call["userId"] == "u1"
+    # limit caps combined Resume + Next Up
+    assert len(j.resume(limit=3)) == 3
+
+
+def test_jellyfin_next_up_degrades_cleanly_on_errors(monkeypatch):
+    import requests
+
+    j = ontv.Jellyfin({"server": SERVER, "token": "tok", "user": "u1"})
+    resume_only = [jf_episode(Id="ep1", SeriesId="s1")]
+
+    class BadJsonResponse(FakeResponse):
+        def json(self):
+            raise ValueError("not json")
+
+    failures = [
+        lambda: FakeResponse(404, {}),
+        lambda: FakeResponse(500, {}),
+        lambda: (_ for _ in ()).throw(requests.Timeout("slow")),
+        lambda: (_ for _ in ()).throw(requests.ConnectionError("down")),
+        lambda: BadJsonResponse(200, {}),
+    ]
+    for fail in failures:
+
+        def get(url, params=None, timeout=None, _fail=fail):
+            if url.endswith("/UserItems/Resume"):
+                return FakeResponse(200, {"Items": resume_only})
+            return _fail()
+
+        monkeypatch.setattr(j.s, "get", get)
+        assert [x["key"] for x in j.resume()] == ["jellyfin:ep1"]
+
+
+def test_jellyfin_next_up_ordering_remove_and_continue_off(box):
+    seen = {}
+    in_prog = ontv.jellyfin_item(jf_episode(Id="ep4", SeriesId="s1"), SERVER)
+    # Cold start (first=True): dated Resume item sits ahead of undated Next Up item
+    nu_cold = ontv.jellyfin_item(
+        {
+            "Id": "ep3",
+            "Type": "Episode",
+            "SeriesId": "s2",
+            "SeriesName": "Northwind Station",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 3,
+            "Name": "Signal Loss",
+            "UserData": {},
+        },
+        SERVER,
+        next_up=True,
+    )
+    ontv.place("jellyfin", [in_prog, nu_cold], seen, NOW, first=True)
+    assert [x["key"] for x in ontv.merge({"jellyfin": [in_prog, nu_cold]})] == ["jellyfin:ep4", "jellyfin:ep3"]
+
+    # Steady state (first=False): viewer finishes ep4; ep5 appears as brand-new Next Up at the front
+    later = NOW + 7200
+    nu_new = ontv.jellyfin_item(
+        {
+            "Id": "ep5",
+            "Type": "Episode",
+            "SeriesId": "s1",
+            "SeriesName": "The Long Harbor",
+            "ParentIndexNumber": 2,
+            "IndexNumber": 5,
+            "Name": "High Water",
+            "UserData": {},
+        },
+        SERVER,
+        next_up=True,
+    )
+    other_dated = it("dropout", "d1", when=NOW + 3600)
+    ontv.place("jellyfin", [nu_new, dict(nu_cold, when=0.0)], seen, later, first=False)
+    row = ontv.merge({"jellyfin": [nu_new, dict(nu_cold, when=0.0)], "dropout": [other_dated]})
+    assert [x["key"] for x in row] == ["jellyfin:ep5", "dropout:d1", "jellyfin:ep3"]
+
+    # Next refresh keeps ep5's discovery timestamp (doesn't keep jumping to the front)
+    even_later = later + 3600
+    nu_new_again = dict(nu_new, when=0.0)
+    ontv.place("jellyfin", [nu_new_again], seen, even_later, first=False)
+    assert nu_new_again["when"] == later
+
+    # Remove hides Next Up ep5 across refreshes until ep5 is actually played, while ep6 still shows
+    gone = ontv.remove({}, "jellyfin:ep5", even_later)
+    assert ontv.merge({"jellyfin": [nu_new_again]}, gone=gone) == []
+    nu_ep6 = ontv.jellyfin_item(
+        {
+            "Id": "ep6",
+            "Type": "Episode",
+            "SeriesId": "s1",
+            "SeriesName": "The Long Harbor",
+            "ParentIndexNumber": 2,
+            "IndexNumber": 6,
+            "Name": "Open Sea",
+            "UserData": {},
+        },
+        SERVER,
+        next_up=True,
+    )
+    ontv.place("jellyfin", [nu_ep6], seen, even_later + 60, first=False)
+    assert [x["key"] for x in ontv.merge({"jellyfin": [nu_new_again, nu_ep6]}, gone=gone)] == ["jellyfin:ep6"]
+
+    # home.continue_off suppresses Jellyfin (Resume + Next Up) while leaving Search intact
+    write_home(box, ["jellyfin", "youtube"])
+    settings.update({"home.continue_off": ["jellyfin"]})
+    assert "jellyfin" not in ontv.sources("continue")
+    assert "jellyfin" in ontv.sources("search")
 
 
 def test_demo_items_open_like_real_ones():

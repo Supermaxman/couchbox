@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 
 from evdev import UInput, ecodes as e
 
-from couchbox import appctl, ipc, links, mediakeys, moments, paths, secrets, settings  # noqa: E402
+from couchbox import appctl, ipc, links, mediakeys, moments, paths, phone_backup, secrets, settings  # noqa: E402
 from couchbox.voice import cdp, tools  # noqa: E402
 
 PORT = 8791
@@ -248,6 +248,9 @@ def ui():
     if _ui is None:
         _ui = UInput({e.EV_KEY: sorted({k for k, _ in CHARS.values()} | set(KEYS.values()) |
                                        {e.KEY_LEFTSHIFT, e.KEY_LEFTCTRL, e.KEY_A})}, name="couchbox-phone")
+        # The compositor discovers the new input device asynchronously. Give it time
+        # to attach before sending the first press, including from the phone page.
+        time.sleep(1.0)
     return _ui
 
 
@@ -269,8 +272,8 @@ _typing = threading.Lock()     # one text at a time, so two sends never interlea
 
 def tap(key, shift=False, ctrl=False):
     mods = [m for m, on in ((e.KEY_LEFTSHIFT, shift), (e.KEY_LEFTCTRL, ctrl)) if on]
-    k = ui()
     with _keys:
+        k = ui()
         if mods:
             for m in mods:
                 k.write(e.EV_KEY, m, 1)
@@ -883,6 +886,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.key_page()
         if path == "/key/status":
             return self.key_status()
+        if phone_backup.handle_get(self, path, call_daemon):
+            return
         self.reply(200, PAGE, "text/html; charset=utf-8")
 
     def status(self):
@@ -1104,6 +1109,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.pair()
         if path in ("/key", "/key/") and not self._is_remote_key_call():
             return self.receive_ssh_key()
+        if phone_backup.handle_post(self, path, call_daemon):
+            return
         if not self.paired():
             return
         if self.path == "/send":
@@ -1248,7 +1255,6 @@ def main():
             sys.exit(0 if res.ok else 1)
         if sys.argv[1].startswith("-"):
             sys.exit(__doc__)
-        time.sleep(0.5)                       # let the desktop pick up the new keyboard
         print(type_text(" ".join(sys.argv[1:])))
         return
     if not settings.get("phone.enabled"):

@@ -6,6 +6,7 @@ SettingsPage {
     title: "System"
     property var info: ({})
     property var perf: ({})                  // system.perf: what the box is doing, every 2 s while open
+    BackupFlow { id: backupFlow }
     Component.onCompleted: { T.call("system.info", {}, r => p.info = r); T.call("system.perf", {}, r => p.perf = r); }
     Timer { interval: 2000; repeat: true; running: p.visible; onTriggered: T.call("system.perf", {}, r => p.perf = r) }
     function pct(v) { return v === undefined || v === null ? "…" : v + "%"; }
@@ -43,6 +44,13 @@ SettingsPage {
             choices("apps.web_cache_mb", [128, 256, 512, 1024], v => v + " MB"),
             choices("system.swap_gb", [0, 2, 4, 8, 16], v => v ? v + " GB" : "Automatic"),
             choices("system.logs_mb", [100, 200, 500, 1000], v => v + " MB"),
+            T.section("Backup"),
+            T.action("Back up or restore settings", () => backupFlow.open(), {
+                key: "action:backup",
+                help: T.settings["phone.enabled"]
+                      ? "Save or restore portable preferences from a phone or browser."
+                      : "Needs Phone remote and typing turned on in Remote access."
+            }),
             T.section("Restart"),
             T.action("Restart the home screen", () => T.call("system.restart_ui", {}, () => {})),
             T.action("Restart the box", () => T.confirm("Restart now?", "It's back in about a minute.", "Restart", () => T.call("system.reboot", {}, () => {}))),
