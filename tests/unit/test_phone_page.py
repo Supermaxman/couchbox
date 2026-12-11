@@ -324,3 +324,352 @@ def test_ssh_key_upload_is_rate_limited(server, monkeypatch):
     for _ in range(phone.KEY_LIMIT):
         assert raw_post(base + "/key", b"ssh-mldsa44-ed25519 AAAA a@b")[0] == 403
     assert raw_post(base + "/key", b"ssh-mldsa44-ed25519 AAAA a@b")[0] == 429
+
+
+# ------------------------------------------------------------------ Read-only status (GET /status)
+
+
+def get_json(url, headers=None):
+    req = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.headers.get("Content-Type", ""), json.load(r)
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers.get("Content-Type", ""), json.load(err)
+
+
+def test_status_requires_pairing_and_is_strictly_read_only(server, monkeypatch):
+    phone, base = server
+    token = secrets.ensure_token()
+    used_calls = []
+    snapshot_calls = []
+    monkeypatch.setattr(phone, "used", lambda: used_calls.append(1))
+    monkeypatch.setattr(phone, "read_active_window", lambda timeout=phone.STATUS_TIMEOUT: {"shell": True, "class": "plasmashell"})
+    monkeypatch.setattr(phone, "read_media_state", lambda timeout=1.0: None)
+    real_snapshot = phone.status_snapshot
+
+    def spy_snapshot(*a, **kw):
+        snapshot_calls.append(1)
+        return real_snapshot(*a, **kw)
+
+    monkeypatch.setattr(phone, "status_snapshot", spy_snapshot)
+
+    # Unpaired requests (missing header, wrong token, proxied X-Couchbox) are rejected before probing state
+    assert get_json(base + "/status")[0] == 401
+    assert get_json(base + "/status", {"X-Couchbox-Token": "wrong"})[0] == 401
+    assert get_json(base + "/status", {"X-Couchbox": "1", "X-Forwarded-For": "100.64.0.2"})[0] == 401
+    assert snapshot_calls == []
+    assert used_calls == []
+
+    # Paired via X-Couchbox-Token
+    code, ctype, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200 and "application/json" in ctype and data["ok"] is True
+
+    # Paired via loopback X-Couchbox: 1
+    code, ctype, data = get_json(base + "/status", {"X-Couchbox": "1"})
+    assert code == 200 and "application/json" in ctype and data["ok"] is True
+
+    # Strictly read-only: never touches input activity
+    assert used_calls == []
+
+
+def test_status_idle_home(server, monkeypatch):
+    import datetime
+    import socket
+
+    from couchbox import settings
+
+    phone, base = server
+    token = secrets.ensure_token()
+    settings.update({"moments.list": [{"name": "Pet music", "app": "youtube", "target": "video:dQw4w9WgXcQ", "title": "Calm"}]})
+    monkeypatch.setattr(
+        phone,
+        "read_active_window",
+        lambda timeout=phone.STATUS_TIMEOUT: {
+            "class": "plasmashell",
+            "app": "org.kde.plasmashell",
+            "caption": "Desktop — Plasma",
+            "fullscreen": False,
+            "shell": True,
+        },
+    )
+    monkeypatch.setattr(phone, "read_media_state", lambda timeout=1.0: {"window": {"shell": True}, "players": []})
+
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert set(data.keys()) == {
+        "ok",
+        "at",
+        "inUse",
+        "state",
+        "app",
+        "windowClass",
+        "caption",
+        "fullscreen",
+        "shell",
+        "playing",
+        "activeMoment",
+        "momentsCount",
+        "hostname",
+    }
+    assert data["at"].endswith("Z")
+    datetime.datetime.fromisoformat(data["at"].replace("Z", "+00:00"))
+    assert data["ok"] is True
+    assert data["inUse"] is False
+    assert data["state"] == "home"
+    assert data["app"] == "org.kde.plasmashell"
+    assert data["windowClass"] == "plasmashell"
+    assert data["caption"] == "Desktop — Plasma"
+    assert data["fullscreen"] is False
+    assert data["shell"] is True
+    assert data["playing"] is False
+    assert data["activeMoment"] is None
+    assert data["momentsCount"] == 1
+    assert data["hostname"] == socket.gethostname()
+
+
+def test_status_active_app(server, monkeypatch):
+    phone, base = server
+    token = secrets.ensure_token()
+    monkeypatch.setattr(
+        phone,
+        "read_active_window",
+        lambda timeout=phone.STATUS_TIMEOUT: {
+            "class": "couchbox-yt",
+            "app": "couchbox-yt",
+            "caption": "YouTube",
+            "fullscreen": True,
+            "shell": False,
+        },
+    )
+    # Chromium player claiming Playing with rate 0 is effectively Paused
+    monkeypatch.setattr(
+        phone,
+        "read_media_state",
+        lambda timeout=1.0: {"window": {"class": "couchbox-yt", "shell": False}, "players": [{"status": "Playing", "rate": 0.0}]},
+    )
+
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["ok"] is True
+    assert data["inUse"] is True
+    assert data["state"] == "app"
+    assert data["app"] == "couchbox-yt"
+    assert data["windowClass"] == "couchbox-yt"
+    assert data["caption"] == "YouTube"
+    assert data["fullscreen"] is True
+    assert data["shell"] is False
+    assert data["playing"] is False
+
+    # Window with only windowClass (empty app) still classifies as "app"
+    monkeypatch.setattr(
+        phone,
+        "read_active_window",
+        lambda timeout=phone.STATUS_TIMEOUT: {"class": "chromium", "app": "", "caption": "", "fullscreen": False, "shell": False},
+    )
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200 and data["state"] == "app" and data["inUse"] is True
+    assert data["app"] is None and data["windowClass"] == "chromium" and data["caption"] is None
+
+
+def test_status_active_playback_mpris_and_memory_state(server, monkeypatch):
+    import time
+
+    from couchbox import paths
+
+    phone, base = server
+    token = secrets.ensure_token()
+    monkeypatch.setattr(
+        phone,
+        "read_active_window",
+        lambda timeout=phone.STATUS_TIMEOUT: {
+            "class": "plasmashell",
+            "app": "org.kde.plasmashell",
+            "caption": "Desktop — Plasma",
+            "fullscreen": False,
+            "shell": True,
+        },
+    )
+    # MPRIS playback active (e.g. background Spotify while on Home screen)
+    monkeypatch.setattr(
+        phone,
+        "read_media_state",
+        lambda timeout=1.0: {
+            "window": {"shell": True},
+            "players": [{"name": "org.mpris.MediaPlayer2.couchbox_spotify", "effective": "Playing"}],
+        },
+    )
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["inUse"] is True and data["state"] == "playing" and data["playing"] is True and data["shell"] is True
+
+    # Non-MPRIS web playback via fresh /run/couchbox/memory/state.json
+    monkeypatch.setattr(phone, "read_media_state", lambda timeout=1.0: {"window": {"shell": False}, "players": []})
+    monkeypatch.setattr(
+        phone,
+        "read_active_window",
+        lambda timeout=phone.STATUS_TIMEOUT: {
+            "class": "chrome-watch.dropout.tv__-Default",
+            "app": "couchbox-dropout",
+            "caption": "Dropout",
+            "fullscreen": True,
+            "shell": False,
+        },
+    )
+    mem_file = paths.run() / "memory/state.json"
+    mem_file.parent.mkdir(parents=True, exist_ok=True)
+    mem_file.write_text(json.dumps({"t": time.time(), "apps": {"web:1": {"name": "Dropout", "focus": True, "playing": True}}}))
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["inUse"] is True and data["state"] == "playing" and data["playing"] is True and data["app"] == "couchbox-dropout"
+
+    # Stale memory/state.json is ignored (reverts to "app" rather than stale "playing")
+    mem_file.write_text(
+        json.dumps({"t": time.time() - phone.MEMORY_FRESH - 30, "apps": {"web:1": {"name": "Dropout", "focus": True, "playing": True}}})
+    )
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["inUse"] is True and data["state"] == "app" and data["playing"] is False
+
+
+def test_status_active_moment_takes_precedence(server, monkeypatch):
+    from couchbox import moments, settings
+
+    phone, base = server
+    token = secrets.ensure_token()
+    settings.update(
+        {
+            "moments.list": [
+                {"name": "Pet music", "app": "youtube", "target": "video:dQw4w9WgXcQ", "title": "Calm"},
+                {"name": "Morning jazz", "app": "youtube", "target": "video:abc123def45", "title": "Jazz"},
+            ]
+        }
+    )
+    moments.write_state({"active": {"id": "pet-music"}, "started": {"pet-music": 1700000000}, "left": None})
+    monkeypatch.setattr(phone, "read_active_window", lambda timeout=phone.STATUS_TIMEOUT: {"shell": True, "class": "plasmashell"})
+    monkeypatch.setattr(
+        phone,
+        "read_media_state",
+        lambda timeout=1.0: {"window": {"shell": True}, "players": [{"effective": "Playing"}]},
+    )
+
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["ok"] is True
+    assert data["inUse"] is True
+    assert data["state"] == "moment"
+    assert data["activeMoment"] == "pet-music"
+    assert data["momentsCount"] == 2
+    assert data["playing"] is True
+
+
+def test_status_graceful_degradation_and_timeouts(server, monkeypatch):
+    import subprocess
+
+    from couchbox import appctl, paths
+
+    phone, base = server
+    token = secrets.ensure_token()
+
+    # Corrupt memory state, mediakeys offline, and couchbox-active-window timing out
+    mem_file = paths.run() / "memory/state.json"
+    mem_file.parent.mkdir(parents=True, exist_ok=True)
+    mem_file.write_text("{not valid json")
+    seen_timeouts = []
+
+    def fake_run(cmd, **kw):
+        seen_timeouts.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 1.5))
+
+    def fake_appctl(site, req, timeout=30):
+        seen_timeouts.append(timeout)
+        raise appctl.NotRunning(site)
+
+    monkeypatch.setattr(phone.subprocess, "run", fake_run)
+    monkeypatch.setattr(phone.appctl, "call", fake_appctl)
+    monkeypatch.setattr(phone.os, "geteuid", lambda: 1000)
+
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["ok"] is True
+    assert data["state"] == "standby"
+    assert data["inUse"] is False
+    assert data["app"] is None
+    assert data["windowClass"] is None
+    assert data["caption"] is None
+    assert data["fullscreen"] is False
+    assert data["shell"] is False
+    assert data["playing"] is False
+    assert data["activeMoment"] is None
+    assert data["momentsCount"] == 0
+    assert seen_timeouts and all(t is not None and t <= 1.5 for t in seen_timeouts)
+
+    # When couchbox-active-window fails but mediakeys has a cached window, fall back to mediakeys
+    monkeypatch.setattr(
+        phone,
+        "read_media_state",
+        lambda timeout=1.0: {"window": {"class": "couchbox-twitch", "app": "couchbox-twitch", "shell": False}, "players": []},
+    )
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["state"] == "app" and data["inUse"] is True and data["app"] == "couchbox-twitch"
+
+    # When KWin explicitly returns {} (no active window), stay standby rather than using stale mediakeys window
+    monkeypatch.setattr(phone, "read_active_window", lambda timeout=phone.STATUS_TIMEOUT: {})
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["state"] == "standby" and data["inUse"] is False and data["app"] is None
+
+    # When both KWin and mediakeys are unavailable, fresh memory/state.json focused app still marks inUse
+    import time
+
+    monkeypatch.setattr(phone, "read_active_window", lambda timeout=phone.STATUS_TIMEOUT: None)
+    monkeypatch.setattr(phone, "read_media_state", lambda timeout=1.0: None)
+    mem_file.write_text(json.dumps({"t": time.time(), "apps": {"YouTube": {"name": "YouTube", "focus": True, "playing": False}}}))
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200
+    assert data["state"] == "app" and data["inUse"] is True and data["app"] == "YouTube" and data["playing"] is False
+
+
+def test_read_active_window_runs_as_tv_user_when_root(phone, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append((cmd, kw.get("timeout")))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            '{"class": "couchbox-yt", "app": "couchbox-yt", "caption": "YouTube", "fullscreen": true, "shell": false}\n',
+            "",
+        )
+
+    monkeypatch.setattr(phone.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        phone.tools,
+        "tv_env",
+        lambda: (
+            SimpleNamespace(pw_name="tv", pw_uid=1000),
+            {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus", "XDG_RUNTIME_DIR": "/run/user/1000", "PATH": "/usr/bin:/bin"},
+        ),
+    )
+    monkeypatch.setattr(phone.subprocess, "run", fake_run)
+
+    win = phone.read_active_window()
+    assert win == {"class": "couchbox-yt", "app": "couchbox-yt", "caption": "YouTube", "fullscreen": True, "shell": False}
+    cmd, timeout = seen[0]
+    assert cmd[:4] == ["runuser", "-u", "tv", "--"] and cmd[-1].endswith("couchbox-active-window")
+    assert "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus" in cmd
+    assert timeout is not None and timeout <= 1.5
+
+    # Error JSON or non-zero exit returns None cleanly
+    monkeypatch.setattr(
+        phone.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, '{"error": "org.freedesktop.DBus.Error.ServiceUnknown"}\n', ""),
+    )
+    assert phone.read_active_window() is None
+    monkeypatch.setattr(phone.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "boom"))
+    assert phone.read_active_window() is None

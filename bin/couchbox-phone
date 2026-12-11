@@ -18,6 +18,9 @@ X-Couchbox-Token header, SEND_LIMIT a minute.
 Moments (couchbox.moments): a button each starts one on the TV, and Stop stops the one playing
 (POST /moments lists them, /moments/start {"id"}, /moments/stop); the voice service plays them.
 
+Status: GET /status (paired, strictly read-only) reports whether the TV is in use, the foreground
+window, active playback, and active Moment without waking the screen or touching input state.
+
 The page's Enter (and "Type + Enter") is the keypad Enter key, so our TV apps' keyboard
 pop-up can tell "done typing" from the remote's OK (Return). Its address as a QR code, for
 the pop-up to show: /run/couchbox/phone/phone.png and phone.url. They use https://<tailnet name>
@@ -44,13 +47,15 @@ from urllib.parse import parse_qs, urlparse
 
 from evdev import UInput, ecodes as e
 
-from couchbox import ipc, links, phone_backup, secrets, settings  # noqa: E402
+from couchbox import appctl, ipc, links, mediakeys, moments, paths, phone_backup, secrets, settings  # noqa: E402
 from couchbox.voice import cdp, tools  # noqa: E402
 
 PORT = 8791
 VOICE = "http://127.0.0.1:8790"            # couchbox-voice: plays Moments
 LAST_KEY = "/run/couchbox/last-key"      # couchbox-memory: someone is using the TV
 PHONE_DIR = "/run/couchbox/phone"           # phone.url, phone.png (systemd RuntimeDirectory)
+STATUS_TIMEOUT = 1.5      # seconds: cap any helper/IPC read inside GET /status
+MEMORY_FRESH = 120        # seconds: couchbox-memory snapshot age limit (matches couchbox.session)
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 PAIR_TRIES = 5            # wrong pairing codes allowed per minute, from anyone
 _pair_fails: list[float] = []
@@ -68,6 +73,154 @@ _key_lock = threading.Lock()
 
 def call_daemon(method, **params):
     return ipc.call(method, **params)
+
+
+def _opt_str(value):
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return None
+
+
+def read_memory_state():
+    """Read couchbox-memory's latest snapshot (/run/couchbox/memory/state.json), or None."""
+    try:
+        data = json.loads((paths.run() / "memory/state.json").read_text())
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def read_media_state(timeout=1.0):
+    """Read couchbox-mediakeys's in-memory foreground window and MPRIS player state, or None."""
+    try:
+        st = appctl.call(mediakeys.SITE, {"op": "state"}, timeout=min(timeout, STATUS_TIMEOUT))
+        return st if isinstance(st, dict) else None
+    except Exception:
+        return None
+
+
+def read_active_window(timeout=STATUS_TIMEOUT):
+    """Query KWin for the foreground window via couchbox-active-window, or None on error/timeout.
+    Returns {} when KWin answers with no active window."""
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "couchbox-active-window")
+    if not os.path.isfile(helper):
+        helper = "/usr/lib/couchbox/bin/couchbox-active-window"
+    try:
+        if os.geteuid() == 0:
+            pw, env = tools.tv_env()
+            cmd = ["runuser", "-u", pw.pw_name, "--", "env"] + [f"{k}={v}" for k, v in env.items()] + [helper]
+        else:
+            cmd = [helper]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=min(timeout, STATUS_TIMEOUT))
+        if r.returncode != 0 or not r.stdout.strip():
+            return None
+        data = json.loads(r.stdout.strip().splitlines()[-1])
+        if not isinstance(data, dict) or data.get("error"):
+            return None
+        return data
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def status_snapshot(now=None):
+    """Build the strictly read-only GET /status JSON payload without disturbing the TV."""
+    now = time.time() if now is None else float(now)
+
+    active_moment = None
+    moments_count = 0
+    try:
+        active_moment = _opt_str(moments.active_id())
+    except Exception:
+        pass
+    try:
+        moments_count = len(moments.all())
+    except Exception:
+        pass
+
+    try:
+        memory = read_memory_state()
+    except Exception:
+        memory = None
+    try:
+        media = read_media_state()
+    except Exception:
+        media = None
+    try:
+        active_win = read_active_window()
+    except Exception:
+        active_win = None
+
+    # Use KWin's live window report when available; fall back to mediakeys's cached window only if
+    # couchbox-active-window failed/timed out (not when KWin explicitly reported no active window).
+    window_known = isinstance(active_win, dict)
+    win = active_win if window_known else {}
+    if not window_known and isinstance(media, dict) and isinstance(media.get("window"), dict) and media["window"]:
+        win = media["window"]
+        window_known = True
+
+    app = _opt_str(win.get("app"))
+    window_class = _opt_str(win.get("class"))
+    caption = _opt_str(win.get("caption"))
+    fullscreen = bool(win.get("fullscreen"))
+    shell = bool(win.get("shell")) or (window_class or "").lower() in ("plasmashell", "org.kde.plasmashell")
+
+    mem_apps = []
+    if isinstance(memory, dict):
+        try:
+            ts = float(memory.get("t") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if ts > 0 and (now - ts) < MEMORY_FRESH:
+            raw_apps = memory.get("apps")
+            if isinstance(raw_apps, dict):
+                mem_apps = [a for a in raw_apps.values() if isinstance(a, dict) and not a.get("closed")]
+
+    media_playing = False
+    if isinstance(media, dict):
+        for p in media.get("players") or []:
+            if not isinstance(p, dict):
+                continue
+            eff = p.get("effective") or mediakeys.effective(p)[0]
+            if eff == "Playing":
+                media_playing = True
+                break
+    memory_playing = any(bool(a.get("playing")) for a in mem_apps)
+    playing = media_playing or memory_playing
+
+    if not window_known and not app and not window_class and not shell:
+        focused = next((a for a in mem_apps if a.get("focus") and a.get("playing")), None) or next(
+            (a for a in mem_apps if a.get("focus")), None
+        )
+        if focused:
+            app = _opt_str(focused.get("name"))
+
+    if active_moment:
+        state = "moment"
+    elif playing:
+        state = "playing"
+    elif not shell and (app or window_class):
+        state = "app"
+    elif shell:
+        state = "home"
+    else:
+        state = "standby"
+
+    return {
+        "ok": True,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        "inUse": state in ("moment", "playing", "app"),
+        "state": state,
+        "app": app,
+        "windowClass": window_class,
+        "caption": caption,
+        "fullscreen": fullscreen,
+        "shell": shell,
+        "playing": playing,
+        "activeMoment": active_moment,
+        "momentsCount": moments_count,
+        "hostname": socket.gethostname(),
+    }
 
 # US layout: character -> (key, shift)
 CHARS = {c: (getattr(e, f"KEY_{c.upper()}"), c.isupper()) for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"}
@@ -723,6 +876,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         path = self.path.split("?", 1)[0]
+        if path == "/status":
+            if not self.paired():
+                return
+            return self.status()
         if path in ("/spotify/login", "/spotify/callback"):
             return self.spotify()
         if path in ("/key", "/key/"):
@@ -732,6 +889,10 @@ class Handler(BaseHTTPRequestHandler):
         if phone_backup.handle_get(self, path, call_daemon):
             return
         self.reply(200, PAGE, "text/html; charset=utf-8")
+
+    def status(self):
+        """GET /status: strictly read-only TV state snapshot (never calls used())."""
+        self.reply(200, status_snapshot())
 
     def _same_origin(self):
         origin = self.headers.get("Origin")
