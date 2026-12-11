@@ -2030,9 +2030,9 @@ class YouTube:
                 st=f"{min(sess['last'], position):.3f}",
                 et=f"{position:.3f}",
                 rt=f"{time.monotonic() - sess['t0']:.3f}",
-                state="paused" if event in ("pause", "end") else "playing",
+                state="paused" if event in ("pause", "stop", "end") else "playing",
             )
-            if event == "end":
+            if event in ("stop", "end"):
                 q["final"] = "1"
             if not sess["urls"]["watchtime"] or not self._ping(sess["urls"]["watchtime"], q, headers):
                 return {"ok": False}

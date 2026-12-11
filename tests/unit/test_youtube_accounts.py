@@ -285,7 +285,7 @@ def test_history_reports(tmp_path):
     assert urls[0][1]["cpn"] == "cpn1" and urls[0][1]["ver"] == "2" and urls[0][1]["cmt"] == "12.000"
     assert (urls[1][1]["st"], urls[1][1]["et"], urls[1][1]["state"]) == ("12.000", "22.000", "playing")
     assert urls[2][1]["final"] == "1" and urls[2][1]["state"] == "paused"
-    assert all(h["Authorization"] == "Bearer acc-1" for _, _, h in y.s.gets)
+    assert all(h == {"Authorization": "Bearer acc-1"} for _, _, h in y.s.gets)
     assert [u.split("/v1/")[1].split("?")[0] for u, _, _ in y.s.posts] == ["player"]  # asked once
 
 
@@ -327,7 +327,8 @@ def test_signed_player_keeps_history_urls_without_recording_a_preload(tmp_path, 
     y.s.answers["player"] = [player]
     y.call("player", {"videoId": "v"}, cache=False, keep_tracking=True)
     assert y.report("v", "brand-session", "start", 2, 300)["ok"]
-    assert y.report("v", "brand-session", "pause", 12, 300)["ok"]
+    assert y.report("v", "brand-session", "stop", 12, 300)["ok"]
+    assert y.s.gets[-1][1]["final"] == "1" and y.s.gets[-1][1]["cmt"] == "12.000"
     assert all(h.get("X-Goog-PageId") == "page-9" and h.get("X-Goog-AuthUser") == "0" for _, _, h in y.s.gets)
 
 

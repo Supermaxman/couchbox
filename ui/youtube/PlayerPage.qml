@@ -153,7 +153,7 @@ FocusScope {
     }
 
     function start(id, at) {
-        if (s && reported) report(video.ended ? "end" : "pause");
+        if (s && reported) report(video.ended ? "end" : "stop");
         if (s) video.stop();
         pictured = false;
         watchKnown = false; beginWaiting = false; beginLater.stop();
@@ -229,7 +229,7 @@ FocusScope {
         if (video.setLoop) video.setLoop(false);
         video.setSubtitleShown(true);
         noteSeen();
-        if (s && reported) report(video.ended ? "end" : "pause");
+        if (s && reported) report(video.ended ? "end" : "stop");
         Y.videoSide = false;
         video.stop();
         if (typeof mpris !== "undefined" && mpris) mpris.update(false, false, "", "", 0, 0);
