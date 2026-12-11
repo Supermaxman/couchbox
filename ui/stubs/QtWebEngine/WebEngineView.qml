@@ -22,8 +22,14 @@ Rectangle {
     signal permissionRequested(var permission)
     signal javaScriptConsoleMessage(int level, string message, int lineNumber, string sourceID)
 
-    readonly property bool results: url.toString().indexOf("/search?") >= 0
-    onUrlChanged: { loading = true; title = results ? "Google Search" : "The Eiffel Tower: facts and figures"; done.restart(); }
+    readonly property bool isConsent: url.toString().indexOf("consent.google.") >= 0
+    readonly property bool isError: url.toString().indexOf("chrome-error://") === 0
+    readonly property bool results: !isConsent && !isError && url.toString().indexOf("/search?") >= 0
+    onUrlChanged: {
+        loading = true;
+        title = isConsent ? "Before you continue to Google" : isError ? "No internet" : results ? "Google Search" : "The Eiffel Tower: facts and figures";
+        done.restart();
+    }
     Timer { id: done; interval: 50; onTriggered: v.loading = false }
     function runJavaScript(script, callback) { if (callback) callback(script.indexOf("couchbox-search reader") >= 0 ? "{}" : "[]"); }
     function goBack() {}
@@ -32,6 +38,27 @@ Rectangle {
     function stop() {}
 
     readonly property real z1: zoomFactor * height / 1080
+    Column {
+        visible: v.isConsent
+        x: 180 * v.z1; y: 40 * v.z1
+        width: 640 * v.z1
+        spacing: 18 * v.z1
+        Text { text: "Before you continue to Google"; color: "#202124"; font.pixelSize: 24 * v.z1; font.bold: true }
+        Text { width: parent.width; text: "We use cookies and data to deliver and maintain Google services."; color: "#4d5156"; font.pixelSize: 15 * v.z1; wrapMode: Text.WordWrap }
+        Row {
+            spacing: 16 * v.z1
+            Rectangle { width: 150 * v.z1; height: 40 * v.z1; radius: 8; color: "#1a73e8"; Text { anchors.centerIn: parent; text: "Accept all"; color: "white"; font.pixelSize: 15 * v.z1 } }
+            Rectangle { width: 150 * v.z1; height: 40 * v.z1; radius: 8; color: "#e8eaed"; Text { anchors.centerIn: parent; text: "Reject all"; color: "#202124"; font.pixelSize: 15 * v.z1 } }
+        }
+    }
+    Column {
+        visible: v.isError
+        x: 180 * v.z1; y: 50 * v.z1
+        width: 640 * v.z1
+        spacing: 14 * v.z1
+        Text { text: "No internet"; color: "#202124"; font.pixelSize: 26 * v.z1; font.bold: true }
+        Text { width: parent.width; text: "ERR_INTERNET_DISCONNECTED"; color: "#5f6368"; font.pixelSize: 15 * v.z1 }
+    }
     Column {
         visible: v.results
         x: 180 * v.z1; y: 30 * v.z1
@@ -56,7 +83,7 @@ Rectangle {
         }
     }
     Column {
-        visible: !v.results && v.url.toString() !== ""
+        visible: !v.results && !v.isConsent && !v.isError && v.url.toString() !== ""
         x: 160 * v.z1; y: 40 * v.z1
         width: 700 * v.z1
         spacing: 14 * v.z1
