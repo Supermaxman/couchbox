@@ -183,6 +183,8 @@ def test_export_includes_only_portable_preferences_and_omits_hostname(box):
         "https://media.example/img.jpg?sig=deadbeef",
         "https://media.example/app#t=phonetoken123",
         "https://media.example/app#access_token=jwtvalue",
+        "https://media.example/backup#s=example",
+        "https://media.example/#/watch?api_key=example",
         "https://media.example/v1?authorization=Bearer123",
     ],
 )
@@ -238,6 +240,15 @@ def test_credential_bearing_urls_are_omitted_on_export_and_excluded_on_import(bo
     excl_keys = {e["key"] for e in plan["excluded"]}
     assert excl_keys == {"media.jellyfin.url", "home.web_apps", "moments.list"}
     assert all(e["category"] == "credential_url" for e in plan["excluded"])
+    assert bad_url not in json.dumps(plan)
+
+    # Existing private URLs and lists must not enter the before/after report,
+    # even when all incoming values are safe.
+    replacements = {"media.jellyfin.url": "https://media.example", "home.web_apps": [], "moments.list": []}
+    plan = backup.plan_import(replacements)
+    assert not plan["can_apply"]
+    assert not plan["changes"] and not plan["apply_values"]
+    assert {row["key"] for row in plan["excluded"]} == set(replacements)
     assert bad_url not in json.dumps(plan)
 
 
@@ -311,6 +322,7 @@ def test_v1_raw_and_legacy_exports_migrate_while_v2_hidden_youtube_stays_hidden(
     assert plan_v2_versionless["source_version"] == 2
     assert plan_v2_versionless["migrated"] == []
     assert plan_v2_versionless["apply_values"] == {"home.hidden": ["youtube"]}
+    assert backup.plan_import({"values": {"home.hidden": ["youtube"]}})["apply_values"] == {"home.hidden": ["youtube"]}
 
     # 5. Explicit v2 export that intentionally hid YouTube MUST NOT unhide it
     plan_v2_explicit = backup.plan_import({"format": "couchbox-settings", "version": 2, "settings": {"home.hidden": ["youtube"]}})
@@ -385,6 +397,12 @@ def test_malformed_v1_types_do_not_crash_migration(box):
     plan = backup.plan_import({"version": 1, "values": {"home.layout": 123, "home.names": "bad", "appearance.theme": "amber"}})
     assert plan["can_apply"] is False
     assert {x["key"] for x in plan["invalid"]} == {"home.layout", "home.names"}
+
+
+def test_invalid_nested_and_numeric_values_are_reported_together(box):
+    plan = backup.plan_import({"home.web_apps": [{"id": 42, "name": "News", "url": "https://news.example"}], "location.lat": "NaN"})
+    assert not plan["can_apply"]
+    assert {row["key"] for row in plan["invalid"]} == {"home.web_apps", "location.lat"}
 
 
 def test_safe_merge_preserves_unrelated_settings_and_side_effect_warnings(box, runner):
@@ -505,6 +523,22 @@ def test_timeout_and_stop_invalidate_session_and_token(box, runner, monkeypatch)
     tok2 = api_backup.settings_backup_claim(code=st2["code"])["token"]
     api_backup.settings_backup_stop(st2["session"])
     assert api_backup.settings_backup_export(token=tok2)["code"] == 403
+
+
+def test_confirmation_preserves_values_changed_after_the_offer(box, runner):
+    session = api_backup.settings_backup_start()
+    token = api_backup.settings_backup_claim(code=session["code"])["token"]
+    original_theme = settings.get("appearance.theme")
+    payload = json.dumps({"media.jellyfin.url": "https://media.example", "appearance.theme": "amber"})
+    offer = api_backup.settings_backup_offer(token=token, payload=payload)
+    local = "https://media.example/?key=sample"
+    settings.update({"media.jellyfin.url": local})
+    with pytest.raises(api.UserError, match="since the preview"):
+        api_backup.settings_backup_decide(True, session=session["session"], offer_id=offer["offer_id"])
+    outcome = api_backup.settings_backup_status(token=token, offer_id=offer["offer_id"])
+    assert outcome["offer"]["status"] == "failed" and local not in json.dumps(outcome)
+    assert settings.get("appearance.theme") == original_theme
+    assert settings.get("media.jellyfin.url") == local
 
 
 def test_backup_status_reports_applying_while_apply_runs(box, runner, monkeypatch):

@@ -245,61 +245,44 @@ def start(share: str | None = None) -> Path:
     settings._schema_cache.clear()
     demo_moments()
     if want & {"backup:waiting", "backup:connected", "backup:confirm", "backup:restored"}:
-        from couchbox.daemon import api_backup, events
+        from couchbox.daemon import api_backup
 
         _real_start = api_backup.settings_backup_start
 
         def demo_backup_start():
             res = _real_start()
-            # Synthetic demo-only values so screenshots never contain a live token.
+            # The QR and code on screen are display samples and cannot claim the session.
+            claim_code = res["code"]
             res["url"] = "http://couchbox.local:8791/backup"
-            res["qr_url"] = "http://192.168.1.42:8791/backup#s=demo-session-not-live"
-            res["fallback_url"] = "http://192.168.1.42:8791/backup"
+            res["qr_url"] = "http://192.0.2.42:8791/backup#s=demo-session-not-live"
+            res["fallback_url"] = "http://192.0.2.42:8791/backup"
             res["code"] = "DEMO-2468"
-            sid = res["session"]
-            if "backup:connected" in want:
-                threading.Timer(0.4, lambda: events.publish("settings.backup_claimed", {"session": sid, "device": "iPhone"})).start()
-            elif want & {"backup:confirm", "backup:restored"}:
-                offer = {
-                    "session": sid,
-                    "offer_id": "demo-offer",
-                    "device": "iPhone",
-                    "change_count": 5,
-                    "unchanged_count": 2,
-                    "migrated_count": 1,
-                    "unknown_count": 1,
-                    "excluded_count": 2,
-                    "source_version": 1,
-                    "summary": "5 changes · 2 unchanged · 1 migrated from v1 · 1 unknown skipped · 2 excluded",
-                    "lines": [
-                        "Theme: Graphite → Amber",
-                        "Clock: Automatic → 12-hour",
-                        "Order: Default → youtube, jellyfin, twitch, frigate",
-                        "Jellyfin server: Not set → http://192.168.1.20:8096",
-                        "Twitch chat: Over the video → Beside the video",
-                    ],
-                    "warnings": ["Restarts the home screen to apply theme or interface size."],
-                }
-                with api_backup._backup_lock:
-                    if api_backup._backup_wait and api_backup._backup_wait["session"] == sid:
-                        api_backup._backup_wait["claimed"] = True
-                        api_backup._backup_wait["pending"] = {
-                            "offer_id": "demo-offer",
-                            "apply_values": {
-                                "appearance.theme": "amber",
-                                "home.clock": "12h",
-                                "home.layout": ["youtube", "jellyfin", "twitch", "frigate"],
-                                "media.jellyfin.url": "http://192.168.1.20:8096",
-                                "apps.twitch.chat": "side",
-                            },
-                            "change_count": 5,
-                            "summary": offer["summary"],
-                            "lines": offer["lines"],
-                            "warnings": offer["warnings"],
-                            "token_hash": "demo",
-                            "sender": "127.0.0.1",
-                        }
-                threading.Timer(0.4, lambda: events.publish("settings.backup_offer", offer)).start()
+
+            def connect():
+                claim = api_backup.settings_backup_claim(code=claim_code, device="iPhone")
+                if claim["ok"] and want & {"backup:confirm", "backup:restored"}:
+                    payload = {
+                        "version": 1,
+                        "values": {
+                            "appearance.theme": "amber",
+                            "home.clock": "12h",
+                            "home.layout": ["youtube-beta", "youtube", "jellyfin", "twitch"],
+                            "home.names": {"youtube-beta": "Tube", "youtube": "YouTube (old)"},
+                            "home.hidden": ["youtube-beta"],
+                            "apps.disabled": ["youtube"],
+                            "apps.twitch.chat": "side",
+                            "network.hostname": "example",
+                            "updates.channel": "beta",
+                            "ssh.enabled": False,
+                            "voice.llm.api_key": "demo",
+                            "media.jellyfin.url": "https://media.example/?token=demo",
+                            "legacy.removed_key": 42,
+                        },
+                    }
+                    api_backup.settings_backup_offer(token=claim["token"], payload=json.dumps(payload))
+
+            if "backup:waiting" not in want:
+                threading.Timer(0.4, connect).start()
             return res
 
         api_backup.settings_backup_start = demo_backup_start

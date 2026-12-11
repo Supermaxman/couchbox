@@ -355,6 +355,7 @@ def settings_backup_offer(token: str = "", payload: str = "", sender: str = "") 
         wait["pending"] = {
             "offer_id": offer_id,
             "apply_values": dict(plan["apply_values"]),
+            "before_values": {change["key"]: change["before"] for change in plan["changes"]},
             "change_count": len(plan["changes"]),
             "summary": plan["summary"],
             "lines": lines,
@@ -430,9 +431,7 @@ def settings_backup_decide(accept: bool, session: str = "", offer_id: str = "") 
 
     if accept:
         try:
-            before = settings.load()
-            clean = settings.update(pend["apply_values"])
-            changed = {k: v for k, v in clean.items() if before.get(k) != v}
+            changed = settings.update(pend["apply_values"], expected=pend["before_values"])
             notes = apply.apply(changed, settings.load())
             events.publish("settings.changed", changed)
             n = len(changed)

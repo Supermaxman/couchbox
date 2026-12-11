@@ -537,6 +537,7 @@ BACKUP_PAGE = r"""<!doctype html>
   let clientToken = "";
   let offerId = "";
   let currentPayload = "";
+  let previewRequest = 0;
   let finished = false;
   let claiming = false;
   let sending = false;
@@ -588,14 +589,14 @@ BACKUP_PAGE = r"""<!doctype html>
     offerId = ""; finished = true; clientToken = "";
     conn.classList.remove("on"); connText.textContent = "Session ended";
     exportBtn.disabled = true; sendBtn.disabled = true;
-    fileEl.disabled = true; previewBtn.disabled = true; rawJson.disabled = true;
-    pickBtn.classList.add("disabled"); pickBtn.setAttribute("aria-disabled", "true"); pickBtn.tabIndex = -1;
+    setRestoreInputsDisabled(true);
   }
 
-  function setSessionActive() {
-    exportBtn.disabled = false;
-    fileEl.disabled = false; previewBtn.disabled = false; rawJson.disabled = false;
-    pickBtn.classList.remove("disabled"); pickBtn.removeAttribute("aria-disabled"); pickBtn.tabIndex = 0;
+  function setRestoreInputsDisabled(disabled) {
+    fileEl.disabled = disabled; previewBtn.disabled = disabled; rawJson.disabled = disabled;
+    pickBtn.classList.toggle("disabled", disabled);
+    pickBtn.setAttribute("aria-disabled", String(disabled));
+    pickBtn.tabIndex = disabled ? -1 : 0;
   }
 
   function setExportStatus(kind, text) {
@@ -630,7 +631,14 @@ BACKUP_PAGE = r"""<!doctype html>
       clientToken = res.token;
       codeInput.value = "";
       finished = false;
-      setSessionActive();
+      clearPreview();
+      fileEl.value = "";
+      rawJson.value = "";
+      fname.textContent = "or drop a file here";
+      setExportStatus("", "");
+      setRestoreStatus("", "");
+      exportBtn.disabled = false;
+      setRestoreInputsDisabled(false);
       showView("work");
     } catch (e) {
       claimErr.textContent = "The TV isn't answering.";
@@ -678,11 +686,13 @@ BACKUP_PAGE = r"""<!doctype html>
     } catch (e) {
       setExportStatus("bad", "The TV isn't answering.");
     } finally {
-      exportBtn.disabled = false;
+      exportBtn.disabled = finished || !clientToken;
     }
   });
 
   function clearPreview() {
+    previewRequest++;
+    currentPayload = "";
     previewBox.hidden = true;
     sendBtn.disabled = true;
     groupsBox.replaceChildren();
@@ -789,12 +799,12 @@ BACKUP_PAGE = r"""<!doctype html>
   }
 
   async function runPreview(text) {
-    if (!clientToken || finished) return;
-    currentPayload = text;
+    if (!clientToken || finished || sending || offerId) return;
     if (!text.trim()) { clearPreview(); setRestoreStatus("bad", "Choose a backup file or paste JSON first."); return; }
     if (new Blob([text]).size > 262144) { clearPreview(); setRestoreStatus("bad", "Backup file is too large (max 256 KB)."); return; }
     setRestoreStatus("wait", "Checking backup…");
     clearPreview();
+    const request = previewRequest;
     try {
       const r = await fetch("/backup/preview", {
         method: "POST",
@@ -802,27 +812,32 @@ BACKUP_PAGE = r"""<!doctype html>
         body: text,
       });
       const res = await r.json();
+      if (request !== previewRequest || !clientToken || finished) return;
       if (!r.ok || !res.ok) {
         setRestoreStatus("bad", res.message || "Couldn't read that backup.");
         if (r.status === 401 || r.status === 403) { clientToken = ""; showView("closed"); }
         return;
       }
       setRestoreStatus("", "");
+      currentPayload = text;
       renderPreview(res);
       requestAnimationFrame(() => {
         try { summaryLine.scrollIntoView({block: "start", behavior: "instant"}); } catch (e) {}
       });
     } catch (e) {
-      setRestoreStatus("bad", "The TV isn't answering.");
+      if (request === previewRequest) setRestoreStatus("bad", "The TV isn't answering.");
     }
   }
 
   function loadFile(f) {
-    if (!f || !clientToken) return;
+    if (!f || !clientToken || finished || sending || offerId) return;
+    clearPreview();
+    const request = previewRequest;
     if (f.size > 262144) { clearPreview(); setRestoreStatus("bad", "Backup file is too large (max 256 KB)."); return; }
     fname.textContent = f.name;
     const reader = new FileReader();
     reader.onload = () => {
+      if (request !== previewRequest) return;
       const txt = String(reader.result || "");
       rawJson.value = txt;
       runPreview(txt);
@@ -833,6 +848,9 @@ BACKUP_PAGE = r"""<!doctype html>
   pickBtn.addEventListener("keydown", ev => { if (!fileEl.disabled && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); fileEl.click(); } });
   fileEl.addEventListener("change", () => loadFile(fileEl.files[0]));
   previewBtn.addEventListener("click", () => runPreview(rawJson.value));
+  rawJson.addEventListener("input", () => {
+    if (!sending && !offerId) { clearPreview(); setRestoreStatus("", ""); }
+  });
   for (const ev of ["dragenter", "dragover"]) panel.addEventListener(ev, e => { e.preventDefault(); if (clientToken && !finished) panel.classList.add("drag"); });
   for (const ev of ["dragleave", "drop"]) panel.addEventListener(ev, e => { e.preventDefault(); panel.classList.remove("drag"); });
   panel.addEventListener("drop", e => { if (clientToken && !finished && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
@@ -840,6 +858,7 @@ BACKUP_PAGE = r"""<!doctype html>
   sendBtn.addEventListener("click", async () => {
     if (!clientToken || !currentPayload || sending) return;
     sending = true; sendBtn.disabled = true; finished = false;
+    setRestoreInputsDisabled(true);
     setRestoreStatus("wait", "Sending to TV…");
     try {
       const r = await fetch("/backup/offer", {
@@ -861,17 +880,20 @@ BACKUP_PAGE = r"""<!doctype html>
       sendBtn.disabled = false;
     } finally {
       sending = false;
+      if (!offerId && clientToken && !finished) setRestoreInputsDisabled(false);
     }
   });
 
   async function poll() {
     if (document.hidden || claiming || sending) return;
+    const token = clientToken, offer = offerId;
     try {
       const q = offerId ? "?id=" + encodeURIComponent(offerId) : "";
       const headers = clientToken ? authHeaders() : {};
       const r = await fetch("/backup/status" + q, {headers, cache: "no-store"});
       if (!r.ok) return;
       const st = await r.json();
+      if (claiming || sending || token !== clientToken || offer !== offerId) return;
       if (offerId && st.offer) {
         const o = st.offer;
         if (o.status === "applying") {

@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import re
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from couchbox import __version__, settings
-from couchbox.settings.migrations import MIGRATIONS
 
 BACKUP_FORMAT = "couchbox-settings"
 BACKUP_MAX_BYTES = 256 * 1024  # 256 KiB
@@ -120,7 +120,6 @@ _CRED_PARAM_SUFFIXES = (
     "sessionid",
 )
 _CRED_PARAM_PREFIXES = ("xapi", "xauth", "xtoken", "xplex", "xemby")
-_CRED_FRAGMENT_RE = re.compile(r"(?:^|[&#;,\s])(t|token|access_token|api_key|apikey|key|secret|auth|bearer|jwt|sig)\s*=", re.I)
 
 # Migration descriptions shown in preview/confirmation summaries.
 _MIGRATION_NOTES: dict[int, str] = {
@@ -167,10 +166,6 @@ _ENUM_LABELS: dict[str, str] = {
 }
 
 
-def current_version() -> int:
-    return max(MIGRATIONS, default=0) + 1 if MIGRATIONS else 1
-
-
 def _norm_param(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", name.lower())
 
@@ -179,7 +174,7 @@ def _is_cred_param(name: str, *, in_fragment: bool = False) -> bool:
     norm = _norm_param(name)
     if not norm:
         return False
-    if in_fragment and norm == "t":  # Couchbox phone page #t=<token>
+    if in_fragment and norm in {"t", "s"}:  # Phone pairing and backup claim fragments.
         return True
     if norm in _CRED_PARAM_EXACT:
         return True
@@ -200,9 +195,7 @@ def url_has_credentials(raw: Any) -> bool:
     try:
         u = urlsplit(text)
     except ValueError:
-        return False
-    if not u.scheme and not u.netloc:
-        return False
+        return "@" in text or "=" in text
     if u.username is not None or u.password is not None or "@" in u.netloc:
         return True
     if u.query:
@@ -210,13 +203,11 @@ def url_has_credentials(raw: Any) -> bool:
             if _is_cred_param(k, in_fragment=False):
                 return True
     if u.fragment:
-        if _CRED_FRAGMENT_RE.search(u.fragment):
-            return True
-        if "=" in u.fragment:
-            frag = u.fragment.lstrip("?&")
-            for k, _ in parse_qsl(frag, keep_blank_values=True):
-                if _is_cred_param(k, in_fragment=True):
-                    return True
+        # Fragments may contain a route, followed by its own query.
+        frag = re.sub(r"[?#;,]", "&", u.fragment)
+        for k, _ in parse_qsl(frag, keep_blank_values=True):
+            if _is_cred_param(k, in_fragment=True):
+                return True
     return False
 
 
@@ -307,12 +298,21 @@ def export_backup_report(*, now: _dt.datetime | None = None) -> dict[str, Any]:
         spec = sch["settings"][key]
         keep, filtered, cred_omitted = _filter_export_value(key, overrides[key], spec)
         credential_url_omitted += cred_omitted
-        if keep and filtered != spec["default"]:
-            portable[key] = filtered
+        if not keep:
+            continue
+        # A hand-edited settings file can contain obsolete fields inside saved
+        # websites or Moments. Export the supported record shape only.
+        try:
+            value = settings.validate(key, filtered)
+        except (TypeError, ValueError, OverflowError):
+            excluded_count += 1
+            continue
+        if value != spec["default"]:
+            portable[key] = value
     ts = (now or _dt.datetime.now(_dt.UTC)).astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     backup = {
         "format": BACKUP_FORMAT,
-        "version": current_version(),
+        "version": settings.current_version(),
         "couchbox": __version__,
         "exported_at": ts,
         "settings": portable,
@@ -343,7 +343,7 @@ def backup_filename(*, now: _dt.datetime | None = None) -> str:
 def _parse_semver(raw: Any) -> tuple[int, int, int] | None:
     if not isinstance(raw, str):
         return None
-    m = re.match(r"^\s*v?(\d+)\.(\d+)\.(\d+)", raw)
+    m = re.match(r"^\s*v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})\b", raw)
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
@@ -383,13 +383,13 @@ def parse_backup_payload(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
             raise settings.SettingsError("Backup file is empty.")
         try:
             data = json.loads(raw)
-        except ValueError as e:
-            raise settings.SettingsError(f"That file isn't valid JSON ({e.msg}).") from None
+        except (ValueError, RecursionError):
+            raise settings.SettingsError("That file isn't valid JSON.") from None
     else:
         data = raw
         try:
             encoded = json.dumps(data).encode("utf-8")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             raise settings.SettingsError("Backup data must be a JSON object.") from None
         if len(encoded) > BACKUP_MAX_BYTES:
             raise settings.SettingsError("Backup file is too large (max 256 KB).")
@@ -426,8 +426,6 @@ def parse_backup_payload(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
         if type(ver) is not int or ver < 1:
             raise settings.SettingsError("Backup version must be a positive whole number.")
         source_version = ver
-    elif wrapper == "values":
-        source_version = 1
     else:
         # Legacy exports before PER-15 omitted "version". Only infer v1 when a v1 marker
         # ("youtube-beta") is present or the Couchbox version predates v0.20.0, so a
@@ -436,7 +434,7 @@ def parse_backup_payload(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
         if _has_v1_youtube_marker(values) or (sv is not None and sv < _V2_COUCHBOX_VERSION):
             source_version = 1
         else:
-            source_version = current_version()
+            source_version = settings.current_version()
 
     return {
         "source_version": source_version,
@@ -450,41 +448,30 @@ def parse_backup_payload(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
 
 
 def _safe_migrate(source_version: int, values: dict[str, Any]) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
-    """Run settings migrations step-by-step, recording keys changed by each migration.
-
-    Guards malformed v1 types so migration never crashes on bad user-supplied files.
-    """
-    ver = source_version
-    cur = dict(values)
-    migrated: list[dict[str, Any]] = []
-    sch = settings.schema()
-
-    while ver in MIGRATIONS:
-        fn = MIGRATIONS[ver]
-        # Snapshot keys before migrating; guard non-list/non-dict v1 fields against TypeError.
-        before = dict(cur)
-        guarded = dict(cur)
-        if ver == 1:
-            for k in ("home.layout", "home.hidden", "apps.disabled"):
-                if k in guarded and guarded[k] is not None and not isinstance(guarded[k], list):
-                    guarded.pop(k)
-            if "home.names" in guarded and guarded["home.names"] is not None and not isinstance(guarded["home.names"], dict):
-                guarded.pop("home.names")
-        nxt = fn(guarded)
-        # Preserve any malformed keys we held aside so validation reports them cleanly.
-        for k in before:
-            if k not in guarded and k not in nxt:
-                nxt[k] = before[k]
-        to_ver = ver + 1
-        note = _MIGRATION_NOTES.get(ver, f"Migrated from v{ver} to v{to_ver}")
-        for k in sorted(set(before) | set(nxt)):
-            if before.get(k) != nxt.get(k):
-                label = sch["settings"].get(k, {}).get("label", k)
-                migrated.append({"key": k, "label": label, "from_version": ver, "to_version": to_ver, "note": note})
-        cur = nxt
-        ver = to_ver
-
-    return ver, cur, migrated
+    """Use the same migrations as an installed box and summarize their effect."""
+    guarded = dict(values)
+    held = {}
+    if source_version == 1:
+        for key, expected in (("home.layout", list), ("home.hidden", list), ("apps.disabled", list), ("home.names", dict)):
+            if key in guarded and not isinstance(guarded[key], expected):
+                held[key] = guarded.pop(key)
+    result = settings.migrate({"version": source_version, "values": guarded})
+    target = result["version"]
+    updated = {**result["values"], **held}
+    specs = settings.schema()["settings"]
+    description = _MIGRATION_NOTES.get(source_version) if target == source_version + 1 else None
+    changes = [
+        {
+            "key": key,
+            "label": specs.get(key, {}).get("label", key),
+            "from_version": source_version,
+            "to_version": target,
+            "note": description or f"Migrated from v{source_version} to v{target}",
+        }
+        for key in sorted(values.keys() | updated.keys())
+        if key not in values or key not in updated or values[key] != updated[key]
+    ]
+    return target, updated, changes
 
 
 def _format_value(key: str, value: Any, spec: dict[str, Any]) -> str:
@@ -554,9 +541,9 @@ def plan_import(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
     invalid: list[dict[str, str]] = []
     warnings: list[str] = []
 
-    if source_version > current_version():
+    if source_version > settings.current_version():
         warnings.append(
-            f"This backup came from a newer Couchbox format (v{source_version} vs v{current_version()}). Newer settings may be skipped."
+            f"This backup came from a newer Couchbox format (v{source_version} vs v{settings.current_version()}). Newer settings may be skipped."
         )
 
     if parsed["has_secrets_section"]:
@@ -583,7 +570,7 @@ def plan_import(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
         spec = specs[key]
         label = spec.get("label", key)
         page = spec.get("page", "")
-        if _setting_has_credential_url(key, val, spec):
+        if _setting_has_credential_url(key, val, spec) or _setting_has_credential_url(key, current.get(key), spec):
             excluded.append(
                 {
                     "key": key,
@@ -595,11 +582,16 @@ def plan_import(raw: str | bytes | dict[str, Any]) -> dict[str, Any]:
             continue
         try:
             clean = settings.validate(key, val)
+            if isinstance(clean, float) and not math.isfinite(clean):
+                raise settings.SettingsError(f"{label}: expected a finite number")
         except settings.SettingsError as e:
             err = str(e)
             if re.search(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S", err):
                 err = f"{label}: invalid value"
             invalid.append({"key": key, "label": label, "page": page, "error": err})
+            continue
+        except (ValueError, TypeError, OverflowError):
+            invalid.append({"key": key, "label": label, "page": page, "error": f"{label}: invalid value"})
             continue
         # Re-check normalized URLs (e.g. home.web_apps / moments.list) for credentials.
         if _setting_has_credential_url(key, clean, spec):
