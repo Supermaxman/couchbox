@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/Supermaxman/couchbox/compare/v0.37.1...v0.38.0) (2026-12-11)
+
+
+### New
+
+* **youtube:** improve remote navigation, captions and connected playback ([#223](https://github.com/Supermaxman/couchbox/issues/223)) ([2cd6920](https://github.com/Supermaxman/couchbox/commit/2cd6920de8eaa75eaa4c58a291f8bd854ff35b4a))
+
 ## [0.37.1](https://github.com/Supermaxman/couchbox/compare/v0.37.0...v0.37.1) (2026-12-11)
 
 
