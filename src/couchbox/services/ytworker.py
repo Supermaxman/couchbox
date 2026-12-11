@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from typing import Any
 
 CACHE_SECONDS = 4 * 3600  # at most; less when the addresses expire sooner
@@ -142,21 +143,24 @@ def expires(info: dict[str, Any]) -> float:
 class Cache:
     def __init__(self) -> None:
         self.items: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.lock = threading.Lock()
 
     def get(self, vid: str) -> dict[str, Any] | None:
-        hit = self.items.get(vid)
-        if hit and hit[0] > time.time():
-            return hit[1]
-        self.items.pop(vid, None)
+        with self.lock:
+            hit = self.items.get(vid)
+            if hit and hit[0] > time.time():
+                return hit[1]
+            self.items.pop(vid, None)
         return None
 
     def put(self, vid: str, info: dict[str, Any]) -> None:
         until = min(time.time() + CACHE_SECONDS, expires(info) - EXPIRY_MARGIN)
         if until <= time.time():
             return
-        if len(self.items) >= MAX_CACHED:  # the one that expires first goes
-            del self.items[min(self.items, key=lambda k: self.items[k][0])]
-        self.items[vid] = (until, info)
+        with self.lock:
+            if vid not in self.items and len(self.items) >= MAX_CACHED:
+                del self.items[min(self.items, key=lambda k: self.items[k][0])]
+            self.items[vid] = (until, info)
 
 
 def _libc():
@@ -200,10 +204,18 @@ class Worker:
 
     def take(self, req: dict[str, Any]) -> None:
         args = req.get("args") or {}
-        if req.get("op") == "resolve" and self.cache.get(args.get("key") or args.get("id", "")) is not None:
-            # kept from before: answered now, not behind an extraction in progress (a prefetch)
-            threading.Thread(target=self.run_one, args=(req, time.monotonic()), daemon=True).start()
-            return
+        op = req.get("op")
+        if op in ("cached", "resolve"):
+            info = self.cache.get(args.get("key") or args.get("id", ""))
+            if op == "cached":
+                return self.answer(req["n"], result=info is not None)
+            if info is not None:
+                # Pin the hit: eviction before the thread runs must not start another extraction.
+                threading.Thread(target=self.run_one, args=(req, time.monotonic(), info), daemon=True).start()
+                return
+            if args.get("key") and not args.get("player"):
+                # The app can supply this profile's player response. Never extract as Guest under its key.
+                return self.answer(req["n"], result=None)
         prefetch = req.get("op") == "prefetch"
         # resolve and the rest in the order asked; prefetches after them, newest first
         key = (1, -time.monotonic(), next(self.seq)) if prefetch else (0, 0.0, next(self.seq))
@@ -251,7 +263,7 @@ class Worker:
             self.cache.put(key, info)
         return info, False
 
-    def resolve(self, a: dict[str, Any]) -> dict[str, Any]:
+    def resolve(self, a: dict[str, Any], cached_info: dict[str, Any] | None = None) -> dict[str, Any]:
         """The stream to play now. DASH (opens in ~0.1 s; HLS takes over a second) opens a few
         seconds after it's worked out (YouTube's gap for the ads we don't show): when that's
         within DASH_LEAD it's waited for, trying its address meanwhile (it often opens before the
@@ -260,7 +272,7 @@ class Worker:
 
         t = time.monotonic()
         phases = yttiming.Phases()
-        info, cached = self.info(a, phases)
+        info, cached = (cached_info, True) if cached_info is not None else self.info(a, phases)
         took = yttiming.ms(t)
         out = ytstream.resolve(
             a["id"],
@@ -281,7 +293,7 @@ class Worker:
             touch(out.get("url") or "")
         return out
 
-    def run_one(self, req: dict[str, Any], asked: float) -> None:
+    def run_one(self, req: dict[str, Any], asked: float, cached_info: dict[str, Any] | None = None) -> None:
         from couchbox.services import ytstream
 
         n, op, a = req.get("n", 0), req.get("op"), req.get("args") or {}
@@ -292,7 +304,7 @@ class Worker:
                 self.info_touched(a)
                 return self.answer(n, result={"ok": True})
             if op == "resolve":
-                return self.answer(n, result=self.resolve(a))
+                return self.answer(n, result=self.resolve(a, cached_info))
             if op == "warm":  # the app's start: the solver up with the player read (and yt-dlp, a guest's)
                 from couchbox.services import ytjs
 
@@ -382,6 +394,54 @@ class Client:
         self.lock = threading.Lock()
         self.pending: dict[int, dict[str, Any]] = {}
         self.n = itertools.count(1)
+        # A focused card, its preload and OK can all ask for the same signed player response.
+        self.players: dict[str, tuple[Future, float]] = {}
+
+    def signed_player(self, key, fetch):
+        """Share the current lookup, including the brief handoff while its worker prefetch is queued."""
+        with self.lock:
+            now = time.monotonic()
+            self.players = {k: e for k, e in self.players.items() if not e[0].done() or e[1] > now}
+            if key in self.players:
+                future, _ = self.players[key]
+                owner = False
+            else:
+                future = Future()
+                self.players[key] = (future, 0)
+                owner = True
+        if owner:
+            try:
+                response = fetch()
+            except BaseException as err:
+                with self.lock:
+                    future.set_exception(err)
+                    del self.players[key]
+                raise
+            with self.lock:
+                self.players[key] = (future, time.monotonic() + PREFETCH_STALE)
+                future.set_result(response)
+        return future.result()
+
+    def signed_stream(self, vid, key, fetch, *, prefetch=False, **options):
+        """Use the worker's actual cache, or supply the same profile response to both requests."""
+        if prefetch:
+            if self.call("cached", key=key):
+                return
+        else:
+            cached = self.call("resolve", id=vid, key=key, **options)
+            if cached is not None:
+                cached["timing"]["player"] = 0
+                return cached
+        started = time.monotonic()
+        response = self.signed_player(key, fetch)
+        player_ms = round((time.monotonic() - started) * 1000)
+        if response:
+            if prefetch:
+                self.prefetch(vid, key=key, player=response, **options)
+            else:
+                out = self.call("resolve", id=vid, key=key, player=response, **options)
+                out["timing"]["player"] = player_ms
+                return out
 
     def _start(self) -> subprocess.Popen:
         if self.proc and self.proc.poll() is None:

@@ -1,9 +1,14 @@
 """The stream worker (ytworker): yt-dlp's information kept until its addresses expire, a video
 asked for before any prefetch, and the app's side of the pipe."""
 
+import heapq
 import io
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 
 from couchbox.services import ytstream, ytworker
 
@@ -91,6 +96,83 @@ def test_a_kept_video_is_answered_at_once_not_behind_a_prefetch(monkeypatch):
         time.sleep(0.02)
     answer = json.loads(out.getvalue().splitlines()[0])
     assert answer["n"] == 8 and answer["result"]["timing"]["cached"] and len(w.queue) == 1
+
+
+def test_play_overtakes_queued_signed_prefetch_with_its_player_response(monkeypatch):
+    client = ytworker.Client()
+    output = io.StringIO()
+    worker = ytworker.Worker(output)
+    key = "video|viewer"
+    fetched = []
+    decoded = []
+
+    def fetch():
+        fetched.append(key)
+        return {"test": "signed response"}
+
+    def decode(response, *args, **kwargs):
+        decoded.append(response)
+        return info("video", int(time.time()) + 7200)
+
+    def run_next():
+        priority, stamp, _, req = heapq.heappop(worker.queue)
+        worker.run_one(req, -stamp if priority else time.monotonic())
+        return req["op"]
+
+    def call(op, **args):
+        worker.take({"op": op, "n": 2, "args": args})
+        if args.get("player"):
+            assert run_next() == "resolve"
+        return json.loads(output.getvalue().splitlines()[-1])["result"]
+
+    def queue_prefetch(vid, **args):
+        worker.take({"op": "prefetch", "n": 1, "args": dict(args, id=vid)})
+
+    monkeypatch.setattr(client, "call", call)
+    monkeypatch.setattr(client, "prefetch", queue_prefetch)
+    monkeypatch.setattr(ytstream, "from_player", decode)
+    monkeypatch.setattr(ytstream, "extract", lambda *args: pytest.fail("unexpected Guest lookup"))
+    monkeypatch.setattr(ytworker, "touch", lambda url: None)
+    client.signed_stream("video", key, fetch, prefetch=True)
+    assert worker.cache.get(key) is None
+    played = client.signed_stream("video", key, fetch)
+    assert played["url"].startswith("https://media.example/")
+    assert run_next() == "prefetch"
+    assert fetched == [key] and decoded == [{"test": "signed response"}]
+    client.signed_stream("video", key, fetch, prefetch=True)
+    assert not worker.queue  # successfully prepared; no more background work
+
+
+def test_overlapping_signed_lookups_share_only_the_same_profile():
+    client = ytworker.Client()
+    started, finish = threading.Event(), threading.Event()
+    fetched = []
+
+    def fetch():
+        fetched.append("primary")
+        started.set()
+        assert finish.wait(2)
+        return {"source": "primary"}
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(client.signed_player, "video|primary", fetch)
+        assert started.wait(2)
+        second = pool.submit(client.signed_player, "video|primary", fetch)
+        assert client.signed_player("video|other", lambda: {"source": "other"}) == {"source": "other"}
+        finish.set()
+        assert first.result() is second.result()
+    assert fetched == ["primary"]
+
+
+def test_failed_signed_lookup_can_be_retried():
+    client = ytworker.Client()
+
+    def fail():
+        raise TimeoutError()
+
+    with pytest.raises(TimeoutError):
+        client.signed_player("video|viewer", fail)
+    assert client.signed_player("video|viewer", lambda: {"retry": True}) == {"retry": True}
 
 
 def test_our_own_player_answer_deciphered():
