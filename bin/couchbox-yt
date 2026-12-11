@@ -134,6 +134,7 @@ class Backend(QObject):
         self.viewer_lock = threading.RLock()
         self.local_pool = ThreadPoolExecutor(max_workers=1)  # preserve the order of selections and edits
         self.viewer_epoch = 0
+        self.outgoing_viewer = None  # consumed by the TV when it removes the previous viewer's players
         self.feed_epoch = 0
         try:
             self.effective = self.settings.get()
@@ -315,13 +316,31 @@ class Backend(QObject):
             raise ValueError("That viewer is no longer on this TV. Choose another viewer.")
         tv = self.settings.get()
         overrides = self.viewing.get(prof)
+        previous = self.yt.profile
         result = self.yt.use(prof["id"] if prof else "")
+        self.outgoing_viewer = previous if previous.get("id") != self.yt.profile.get("id") else None
         if prof:
             self.viewing.guest = {}
         self.viewer_epoch += 1
         self.feed_epoch += 1
         self.shown = {}
         return dict(result, settings=self.shown_settings(tv, overrides), homeCopy=self.home_cached().get("page"))
+
+    @Slot(int, str)
+    def finishViewerHistory(self, epoch, snapshots):
+        # Only the confirmed switch may close its outgoing players. Ordinary reports
+        # always go through the current-viewer check, even on this same worker.
+        with self.viewer_lock:
+            if epoch != self.viewer_epoch:
+                return
+            previous, self.outgoing_viewer = self.outgoing_viewer, None
+        if not previous or not self.net.online or (self.demo and os.path.exists(DEMO_OFFLINE)):
+            return
+        for item in json.loads(snapshots):
+            if item["profile"] == previous["id"] and item["event"] in ("stop", "end"):
+                self.reports.submit(
+                    self.yt.send_watch_report, previous, item["id"], item["cpn"], item["event"], item["position"], item["duration"]
+                )
 
     def sign_out(self, account):
         active = self.yt.profile.get("account") == account
@@ -343,6 +362,7 @@ class Backend(QObject):
                 self.yt.profile = {}
                 self.yt.cache.clear()
         self.viewing.guest = {}
+        self.outgoing_viewer = None
         self.viewer_epoch += 1
         self.feed_epoch += 1
         self.shown = {}

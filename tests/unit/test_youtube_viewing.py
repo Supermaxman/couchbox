@@ -256,6 +256,7 @@ def demo_window(tmp_path, monkeypatch):
     finally:
         win.close()
         backend.local_pool.shutdown()
+        backend.reports.shutdown()
         backend.pool.shutdown()
 
 
@@ -401,6 +402,86 @@ def test_viewer_picker_from_contextual_search(demo_window):
     assert state()["detail"]["query"] == ""
     press(back)
     wait_for(lambda: state()["focus"].endswith("/home/searchButton"))
+
+
+@pytest.mark.parametrize("destination", ["home", "new-viewer", "new-viewer-before-result-starts"])
+def test_discarding_search_finishes_both_started_videos(demo_window, monkeypatch, destination):
+    from PySide6.QtCore import Qt
+    from PySide6.QtQuick import QQuickItem
+
+    win, backend, control, wait_for, press = demo_window
+    original, result = "demo0000003", "demo0000000"
+    viewer = "demo1:"
+    reports = []
+    release = threading.Event()
+    tracking_timed_out = threading.Event()
+
+    def send(profile, video_id, nonce, event, position, duration):
+        reports.append((video_id, nonce, event, profile["id"], position, duration))
+        if destination != "home" and event == "stop" and not release.wait(5):
+            tracking_timed_out.set()
+        return {"ok": True}
+
+    monkeypatch.setattr(backend.yt, "send_watch_report", send)
+
+    def state():
+        return win.focusState().toVariant()
+
+    def play_to(video_id, position, duration):
+        wait_for(lambda: state()["detail"].get("videoId") == video_id and state()["detail"].get("duration", 0) > 0)
+        # Give the stand-in decoder different lengths for the two videos.
+        decoder = next(item for item in win.findChildren(QQuickItem) if hasattr(item, "loadWith"))
+        decoder.setProperty("duration", duration)
+        for action in ("seek", "pause"):
+            control.command.emit(json.dumps({"op": "media", "action": action, "seconds": position}))
+        wait_for(lambda: any(r[0] == video_id and r[2] == "pause" for r in reports))
+
+    left, ok = Qt.Key_Left, Qt.Key_Return
+    win.openTarget("video:" + original)
+    play_to(original, 93, 600)
+    press(left, left, left, left, ok, Qt.Key_Down, ok)
+    wait_for(lambda: state()["focus"].endswith("/channel"))
+    press(Qt.Key_Up, ok)
+    wait_for(lambda: state()["focus"].endswith("/search/keys") and state()["detail"].get("area") == "list")
+    press(ok)
+    wait_for(lambda: (state().get("card") or {}).get("id") == result)
+    press(ok)
+    played_result = destination != "new-viewer-before-result-starts"
+    if played_result:
+        play_to(result, 25, 240)
+    else:
+        wait_for(lambda: state()["detail"].get("videoId") == result and state()["detail"].get("duration", 0) > 0)
+        control.command.emit(json.dumps({"op": "media", "action": "pause"}))
+    win.appendPhoneVideo("demo0000042", 90)
+    assert state()["queue"] == 1 and all(r[2] not in ("stop", "end") for r in reports)
+
+    if destination == "home":
+        win.openTarget("home")
+        wait_for(lambda: state()["detail"].get("loaded"))
+    else:
+        session = control.queue_session
+        win.openTarget("profiles")
+        wait_for(lambda: state()["focus"].endswith("/profiles") and state()["detail"].get("id") == viewer)
+        try:
+            press(Qt.Key_Right, ok)
+            wait_for(lambda: state()["profile"] == "demo1:brand1" and state()["detail"].get("loaded"))
+            wait_for(lambda: any(r[2] == "stop" for r in reports))
+            assert not tracking_timed_out.is_set()
+            assert state()["queue"] == 0 and control.queue_session != session
+        finally:
+            release.set()
+
+    wait_for(lambda: sum(r[2] in ("stop", "end") for r in reports) == (2 if played_result else 1))
+    backend.reports.submit(lambda: None).result(timeout=2)
+    starts = {vid: nonce for vid, nonce, event, *_ in reports if event == "start"}
+    finals = sorted(r for r in reports if r[2] in ("stop", "end"))
+    expected = [(original, starts[original], "stop", viewer, 93, 600)]
+    if played_result:
+        expected.append((result, starts[result], "stop", viewer, 25, 240))
+    assert finals == sorted(expected)
+    if destination != "home":
+        late = dict(id=original, profile=viewer, cpn=starts[original], event="stop", position=800)
+        assert not backend.run("report", late)["ok"]
 
 
 def test_guest_player_shortcut_and_picker_cancel(demo_window):
