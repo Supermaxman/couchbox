@@ -14,7 +14,7 @@ if [ -d $S ]; then
   printf '.pragma library\nvar data = {"apps": [], "weather": null, "clock24": false, "continueWatching": null};\n' > "$O/contents/ui/couchbox/home-data.js"
   (cd "$O/contents/ui" && $Q --unqualified disable --missing-property disable --max-warnings 0 \
      couchbox/Home.qml couchbox/TileMenu.qml couchbox/AppTile.qml couchbox/HomeData.qml couchbox/Weather.qml \
-     couchbox/ContinueRow.qml couchbox/ContinueCard.qml couchbox/ShowFace.qml HomeHeader.qml)
+     couchbox/ContinueRow.qml couchbox/ContinueCard.qml couchbox/ShowFace.qml HomeScreen.qml HomeHeader.qml indicators/AbstractIndicator.qml)
   rm -rf "$O"
 else
   find shell -name '*.qml' -exec $Q --import disable --unresolved-type disable --unqualified disable --missing-property disable --max-warnings 1000 {} + >/dev/null

@@ -1,6 +1,6 @@
-// couchbox: the TV home screen. Replaces Bigscreen's HomeScreen.qml (6.7.5): a clock and a few
-// settings buttons at the top, and one row of app tiles in the order of /etc/couchbox/home.tsv;
-// with something to continue, the apps move up and Continue watching sits under them.
+// couchbox: the TV home screen. Replaces Bigscreen's HomeScreen.qml (6.7.5): a clock, weather,
+// and system buttons at the top, a six-tile app row in the order of /etc/couchbox/home.tsv,
+// and Continue watching underneath when there's something to continue.
 // Installed by couchbox-home.
 // Based on Bigscreen's HomeScreen.qml:
 // SPDX-FileCopyrightText: 2015 Marco Martin <mart@kde.org>
@@ -19,6 +19,20 @@ Item {
     id: root
 
     readonly property real margin: Math.round(width * 0.05)
+    readonly property bool hasWindowFocus: root.Window.activeFocusItem !== null
+
+    Component.onCompleted: Couch.Style.setViewport(width, height)
+    onWidthChanged: Couch.Style.setViewport(width, height)
+    onHeightChanged: Couch.Style.setViewport(width, height)
+
+    onHasWindowFocusChanged: {
+        if (hasWindowFocus) {
+            Qt.callLater(() => home.becameVisible());
+        } else {
+            // HACK (from Bigscreen): xwaylandvideobridge interferes with the shell's focus
+            Plasmoid.executeCommand("pkill -f xwaylandvideobridge");
+        }
+    }
 
     // Read by main.qml: no blur or extra darkening, the wallpaper is already calm.
     readonly property bool blurBackground: false
@@ -33,21 +47,15 @@ Item {
         yScale: root.zoomScale
     }
 
+    state: hasWindowFocus ? "focused" : "unfocused"
     states: [
         State {
             name: "focused"
-            when: root.Window.activeFocusItem !== null
             PropertyChanges { target: root; opacity: 1; zoomScale: 1 }
-            StateChangeScript { script: home.becameVisible() }
         },
         State {
             name: "unfocused"
-            when: root.Window.activeFocusItem === null
             PropertyChanges { target: root; opacity: 0; zoomScale: 1.04 }
-            StateChangeScript {
-                // HACK (from Bigscreen): xwaylandvideobridge interferes with the shell's focus
-                script: Plasmoid.executeCommand("pkill -f xwaylandvideobridge")
-            }
         }
     ]
 
@@ -55,8 +63,8 @@ Item {
         Transition {
             to: "focused"
             ParallelAnimation {
-                OpacityAnimator { duration: 250 }
-                NumberAnimation { target: root; property: "zoomScale"; duration: 500; easing.type: Easing.OutExpo }
+                OpacityAnimator { duration: 220 }
+                NumberAnimation { target: root; property: "zoomScale"; duration: 320; easing.type: Easing.OutExpo }
             }
         }
     ]
@@ -67,20 +75,23 @@ Item {
             top: parent.top
             left: parent.left
             right: parent.right
-            topMargin: Math.round(root.margin * 0.8)
+            topMargin: Math.round(root.height * 0.045)
             leftMargin: root.margin
             rightMargin: root.margin
         }
+        navigationDown: home
         KeyNavigation.down: home
         KeyNavigation.tab: home
     }
 
     Couch.Home {
         id: home
-        z: -1   // its glow goes behind the header
+        z: -1   // its ambient glow goes behind the header
+        readonly property real minTop: header.y + header.height + Math.round(12 * Couch.Style.u)
+        readonly property real targetTop: Math.round(root.height * (home.hasContinue ? 0.27 : 0.47) - (home.hasContinue ? 0 : home.tileHeight / 2)) - home.rowTopPad
         anchors {
             top: parent.top
-            topMargin: Math.round(root.height * (home.hasContinue ? 0.36 : 0.54) - home.tileHeight / 2)
+            topMargin: Math.max(minTop, targetTop)
             left: parent.left
             right: parent.right
             bottom: parent.bottom
@@ -89,6 +100,6 @@ Item {
         }
         navigationUp: header
         KeyNavigation.backtab: header
-        Behavior on anchors.topMargin { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
+        Behavior on anchors.topMargin { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
     }
 }

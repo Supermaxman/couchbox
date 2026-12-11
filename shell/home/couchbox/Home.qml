@@ -1,6 +1,7 @@
 // Couchbox: the app row of the home screen, in the order chosen in Settings (HomeData, from
-// couchboxd). Hold OK (or press Menu) on an app for its options; "Move" lifts it: Left and
-// Right carry it, OK drops it, Back puts it back. A glow in the focused app's colour sits behind.
+// couchboxd). Hold OK (or press Menu) on an app for its options; "Move" carries it cleanly
+// inside the rail: Left and Right swap it, OK drops it, Back puts it back, and Up/Down stay
+// locked while moving. A calm glow in the focused app's colour sits behind.
 // The morning show's tile (couchbox.show, mornings until noon) comes first, then Moments
 // (Settings → Moments), each a tile that starts it; the first app has the focus when the row
 // appears, so Left reaches them. OK on the show's tile opens the Morning show app.
@@ -26,6 +27,8 @@ FocusScope {
     property var order: []
     property int movedFrom: -1
     function startMove() {
+        const cur = HomeData.rowApps[row.currentIndex];
+        if (!cur || cur.hideable === false || cur.moment || cur.show) return;
         order = HomeData.rowApps.slice();
         movedFrom = row.currentIndex;
         moving = true;
@@ -33,23 +36,31 @@ FocusScope {
     }
     function carry(d) {
         const i = row.currentIndex, j = i + d;
+        if (i < 0 || i >= order.length || order[i].hideable === false) return;
         if (j < 0 || j >= order.length || order[j].hideable === false) return;
         const o = order.slice(); const t = o[i]; o[i] = o[j]; o[j] = t;
         order = o;
         row.currentIndex = j;
         remember();
+        Bigscreen.NavigationSoundEffects.playMovingSound();
     }
     function drop(keep) {
-        const a = order[row.currentIndex];
+        const idx = row.currentIndex;
+        const a = order[idx];
         moving = false;
-        if (keep && row.currentIndex !== movedFrom) tileMenu.run("couchbox home move " + a.app + " " + (row.currentIndex - root.lead));
+        if (keep && a && idx !== movedFrom) tileMenu.run("couchbox home move " + a.app + " " + (idx - root.lead));
         else row.currentIndex = movedFrom;
     }
 
-    readonly property int gap: 22
-    // Six tiles fill the width; fewer keep the same size, more scroll.
+    // Six static-size tiles fill the track cleanly; extra tiles clip inside the rail and scroll
+    readonly property int gap: Math.max(10, Math.round(24 * Style.u))
     readonly property real tileWidth: Math.floor((width - gap * 5) / 6)
     readonly property real tileHeight: Math.round(tileWidth * 9 / 16)
+    readonly property real trackWidth: tileWidth * 6 + gap * 5
+    readonly property real trackX: Math.floor((width - trackWidth) / 2)
+    readonly property int ringPad: Style.ringPad
+    readonly property int rowTopPad: Math.round(32 * Style.tu) + ringPad + Math.round(6 * Style.u)
+    readonly property int rowBottomPad: ringPad + Math.round(14 * Style.u) + Math.round(32 * Style.tu)
 
     readonly property var currentApp: row.model[row.currentIndex] || null
     readonly property int lead: HomeData.rowApps.filter(a => !!a.moment || !!a.show).length    // the show's and Moments' tiles, before the apps
@@ -83,20 +94,21 @@ FocusScope {
         onNewData: (source, data) => disconnectSource(source)
     }
 
-    // Glow behind the focused tile, in its app's colour (data-couchbox-glow in the tile SVG).
+    // Calm glow behind the focused tile, in its app's colour (data-couchbox-glow in the tile SVG).
+    // Capped at 0.22 opacity so secondary text keeps >= 5.6:1 WCAG contrast even over bright yellow glows.
     Shape {
         id: glow
-        readonly property real radius: root.tileWidth * 2.6
-        readonly property real centerX: row.currentItem ? row.currentItem.x - row.contentX + root.tileWidth / 2 : 0
-        property color color: root.currentApp && root.currentApp.glow ? root.currentApp.glow : "#7aa2ff"
+        readonly property real radius: root.tileWidth * 2.2
+        readonly property real centerX: root.trackX + (row.currentItem ? row.currentItem.x - row.contentX + root.tileWidth / 2 : 0)
+        property color color: root.currentApp && root.currentApp.glow ? root.currentApp.glow : Style.moveAccent
         Behavior on color { ColorAnimation { duration: 320 } }
         x: centerX - radius
-        y: row.y + root.tileHeight / 2 - radius
+        y: rowClip.y + root.rowTopPad + root.tileHeight / 2 - radius
         width: radius * 2
         height: radius * 2
-        Behavior on x { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-        opacity: row.activeFocus ? 0.32 : 0.14
-        Behavior on opacity { NumberAnimation { duration: 300 } }
+        Behavior on x { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+        opacity: row.activeFocus ? 0.22 : 0.10
+        Behavior on opacity { NumberAnimation { duration: 280 } }
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
@@ -113,119 +125,159 @@ FocusScope {
         }
     }
 
-    ListView {
-        id: row
-        anchors { top: parent.top; left: parent.left; right: parent.right }
-        height: root.tileHeight
-        orientation: ListView.Horizontal
-        spacing: root.gap
-        clip: false
-        focus: true
-        keyNavigationEnabled: true
-        highlightMoveDuration: Style.duration
-        highlightRangeMode: ListView.ApplyRange
-        preferredHighlightBegin: 0
-        preferredHighlightEnd: width
-        boundsBehavior: Flickable.StopAtBounds
-        model: root.moving ? root.order : HomeData.rowApps
-        onModelChanged: Qt.callLater(() => {
-            const i = model.findIndex(a => a.id === root.focusedId);
-            currentIndex = i >= 0 ? i : Math.min(root.lead, count - 1);
-        })
+    // Clipped track: allows dual focus ring + Moving pill + app title while clipping off-screen tiles
+    // cleanly before the 5% overscan gutter so scrolled tiles never bleed under edge chevrons.
+    Item {
+        id: rowClip
+        x: root.trackX - root.ringPad
+        y: 0
+        width: root.trackWidth + root.ringPad * 2
+        height: root.rowTopPad + root.tileHeight + root.rowBottomPad
+        clip: true
 
-        delegate: AppTile {
-            width: root.tileWidth
+        ListView {
+            id: row
+            x: root.ringPad
+            y: root.rowTopPad
+            width: root.trackWidth
             height: root.tileHeight
-            app: modelData
-            current: ListView.isCurrentItem && row.activeFocus
-            dimmed: row.activeFocus && !ListView.isCurrentItem
-            lifted: root.moving && ListView.isCurrentItem
-            playing: !!modelData.moment && modelData.moment === HomeData.activeMoment
-            onOptions: (held) => {
-                if (!root.moving && !modelData.show)
-                    tileMenu.open(modelData, row, held, !modelData.moment && Plasmoid.applicationListModel.isApplicationRunning(modelData.id));
-            }
-            onStartMoment: root.startMoment(modelData.moment)
-            onStartShow: root.openItem(modelData)
-            onDropped: root.drop(true)
-        }
+            orientation: ListView.Horizontal
+            spacing: root.gap
+            clip: false
+            focus: true
+            keyNavigationEnabled: true
+            highlightMoveDuration: Style.duration
+            highlightRangeMode: ListView.ApplyRange
+            preferredHighlightBegin: 0
+            preferredHighlightEnd: width
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.moving ? root.order : HomeData.rowApps
+            onModelChanged: Qt.callLater(() => {
+                const i = model.findIndex(a => a.id === root.focusedId);
+                currentIndex = i >= 0 ? i : Math.min(root.lead, count - 1);
+            })
 
-        Keys.onUpPressed: (event) => {
-            if (root.navigationUp) {
-                Bigscreen.NavigationSoundEffects.playMovingSound();
-                root.navigationUp.forceActiveFocus();
+            delegate: AppTile {
+                width: root.tileWidth
+                height: root.tileHeight
+                app: modelData
+                current: ListView.isCurrentItem && row.activeFocus
+                dimmed: row.activeFocus && !ListView.isCurrentItem
+                lifted: root.moving && ListView.isCurrentItem
+                canMoveLeft: root.moving && ListView.isCurrentItem && index > 0 && !!root.order[index - 1] && root.order[index - 1].hideable !== false
+                canMoveRight: root.moving && ListView.isCurrentItem && index + 1 < root.order.length && !!root.order[index + 1] && root.order[index + 1].hideable !== false
+                playing: !!modelData.moment && modelData.moment === HomeData.activeMoment
+                onOptions: (held) => {
+                    if (!root.moving && !modelData.show)
+                        tileMenu.open(modelData, row, held, !modelData.moment && Plasmoid.applicationListModel.isApplicationRunning(modelData.id));
+                }
+                onStartMoment: root.startMoment(modelData.moment)
+                onStartShow: root.openItem(modelData)
+                onDropped: root.drop(true)
             }
-        }
-        Keys.onDownPressed: (event) => {
-            if (!root.moving && continueRow.shown) {
-                Bigscreen.NavigationSoundEffects.playMovingSound();
-                continueRow.forceActiveFocus();
+
+            Keys.onUpPressed: (event) => {
+                if (!root.moving && root.navigationUp) {
+                    Bigscreen.NavigationSoundEffects.playMovingSound();
+                    root.navigationUp.forceActiveFocus();
+                }
+                event.accepted = true;
             }
-        }
-        Keys.onEscapePressed: (event) => { if (root.moving) root.drop(false); else event.accepted = false; }
-        Keys.onBackPressed: (event) => { if (root.moving) root.drop(false); else event.accepted = false; }
-        Keys.onLeftPressed: (event) => {
-            if (root.moving) return root.carry(-1);
-            if (currentIndex > 0) {
-                Bigscreen.NavigationSoundEffects.playMovingSound();
-                decrementCurrentIndex();
-                root.remember();
+            Keys.onDownPressed: (event) => {
+                if (!root.moving && continueRow.shown) {
+                    Bigscreen.NavigationSoundEffects.playMovingSound();
+                    continueRow.forceActiveFocus();
+                }
+                event.accepted = true;
             }
-        }
-        Keys.onRightPressed: (event) => {
-            if (root.moving) return root.carry(1);
-            if (currentIndex < count - 1) {
-                Bigscreen.NavigationSoundEffects.playMovingSound();
-                incrementCurrentIndex();
-                root.remember();
+            Keys.onEscapePressed: (event) => { if (root.moving) root.drop(false); else event.accepted = false; }
+            Keys.onBackPressed: (event) => { if (root.moving) root.drop(false); else event.accepted = false; }
+            Keys.onLeftPressed: (event) => {
+                if (root.moving) { root.carry(-1); event.accepted = true; return; }
+                if (currentIndex > 0) {
+                    Bigscreen.NavigationSoundEffects.playMovingSound();
+                    decrementCurrentIndex();
+                    root.remember();
+                }
+                event.accepted = true;
+            }
+            Keys.onRightPressed: (event) => {
+                if (root.moving) { root.carry(1); event.accepted = true; return; }
+                if (currentIndex < count - 1) {
+                    Bigscreen.NavigationSoundEffects.playMovingSound();
+                    incrementCurrentIndex();
+                    root.remember();
+                }
+                event.accepted = true;
             }
         }
     }
 
-    // More apps off to the side: an arrow at that edge, and a dot per app under the row
+    // Overflow cues strictly inside the outer 5% margin gutter (zero overlap with tiles or rings)
     component More: Rectangle {
-        // an inline component can't see this file's ids: the row and tile height come in
         property ListView list
         property real tileHeight
-        property bool start: false          // the left edge
+        property real tileY
+        property real gutterWidth
+        property real trackLeft
+        property real trackRight
+        property real pad
+        property bool start: false
         readonly property bool more: !!list && (start ? list.visibleArea.xPosition > 0.005
                                                       : list.visibleArea.xPosition + list.visibleArea.widthRatio < 0.995)
-        y: list ? list.y + (tileHeight - height) / 2 : 0
-        width: 54; height: 54; radius: 27
-        color: Qt.rgba(0, 0, 0, 0.45)
-        border.color: Qt.rgba(1, 1, 1, 0.35)
+        readonly property real availableGutter: Math.max(16, gutterWidth - pad)
+        width: Math.min(Math.max(16, Math.round(36 * Style.u)), Math.max(14, availableGutter - 6))
+        height: Math.max(34, Math.round(70 * Style.u))
+        radius: width / 2
+        x: start
+            ? -gutterWidth + Math.max(2, (gutterWidth + trackLeft - pad - width) / 2)
+            : trackRight + pad + Math.max(2, (gutterWidth - pad - width) / 2)
+        y: tileY + (tileHeight - height) / 2
+        color: Style.gutterBg
+        border.color: Style.gutterBorder
         border.width: 1
         opacity: more ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Behavior on opacity { NumberAnimation { duration: 180 } }
         Text {
             anchors.centerIn: parent
-            anchors.horizontalCenterOffset: parent.start ? -2 : 2
+            anchors.horizontalCenterOffset: parent.start ? -1 : 1
             text: parent.start ? "‹" : "›"
             color: Style.text
             font.family: Style.font
-            font.pixelSize: 40
+            font.pixelSize: Math.max(18, Math.round(34 * Style.u))
             font.weight: Font.Light
         }
     }
-    More { list: row; tileHeight: root.tileHeight; start: true; x: -width / 2 }
-    More { list: row; tileHeight: root.tileHeight; x: root.width - width / 2 }
+    More {
+        objectName: "appMoreLeft"
+        list: row; tileHeight: root.tileHeight; tileY: rowClip.y + root.rowTopPad
+        gutterWidth: root.x; trackLeft: root.trackX; trackRight: root.trackX + root.trackWidth; pad: root.ringPad
+        start: true
+    }
+    More {
+        objectName: "appMoreRight"
+        list: row; tileHeight: root.tileHeight; tileY: rowClip.y + root.rowTopPad
+        gutterWidth: root.x; trackLeft: root.trackX; trackRight: root.trackX + root.trackWidth; pad: root.ringPad
+    }
 
+    // Fixed-width pagination ticks: active tick changes colour/opacity only (zero horizontal shift)
     Row {
+        id: dots
         visible: row.count > 1 && row.contentWidth > row.width + 2
         anchors.horizontalCenter: parent.horizontalCenter
-        y: row.y + root.tileHeight + 74
-        spacing: 10
+        y: rowClip.y + rowClip.height + Math.round(6 * Style.u)
+        spacing: Math.max(5, Math.round(10 * Style.u))
         Repeater {
             model: row.count
             Rectangle {
                 required property int index
                 readonly property bool here: index === row.currentIndex
-                width: here ? 26 : 8
-                height: 8
-                radius: 4
+                width: Math.max(9, Math.round(18 * Style.u))
+                height: Math.max(3, Math.round(6 * Style.u))
+                radius: height / 2
                 color: here ? Style.text : Style.textDim
-                opacity: here ? 1 : 0.6
-                Behavior on width { NumberAnimation { duration: Style.duration } }
+                opacity: here ? 1 : 0.35
+                Behavior on opacity { NumberAnimation { duration: Style.duration } }
             }
         }
     }
@@ -233,7 +285,7 @@ FocusScope {
     ContinueRow {
         id: continueRow
         anchors { left: parent.left; right: parent.right }
-        y: row.y + root.tileHeight + 104
+        y: dots.visible ? dots.y + dots.height + Math.round(28 * Style.u) : rowClip.y + rowClip.height + Math.round(20 * Style.u)
         visible: continueRow.shown
         items: HomeData.continueItems
         apps: HomeData.apps
@@ -241,6 +293,9 @@ FocusScope {
         cardWidth: root.tileWidth
         cardHeight: root.tileHeight
         gap: root.gap
+        trackX: root.trackX
+        trackWidth: root.trackWidth
+        gutterWidth: root.x
         onOpened: (it) => root.openItem(it)
         onOptions: (it, held) => tileMenu.openCard(it, continueRow, held)
         onMoved: Bigscreen.NavigationSoundEffects.playMovingSound()
