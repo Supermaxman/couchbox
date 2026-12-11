@@ -148,6 +148,7 @@ def start(share: str | None = None) -> Path:
     (root / "etc/os-release").write_text('PRETTY_NAME="Ubuntu 26.10"\nVERSION_ID="26.10"\n')
     for n, v in (
         ("proc/device-tree/model", "Raspberry Pi 5 Model B Rev 1.0"),
+        ("proc/stat", "cpu  1200 0 300 18500 0 0 0 0 0 0\n"),
         ("sys/class/thermal/thermal_zone0/temp", "52300"),
         ("proc/meminfo", "MemTotal:        8130000 kB\nMemAvailable:    5210000 kB\n"),
         ("sys/class/drm/card1-HDMI-A-1/status", "connected"),
@@ -243,7 +244,7 @@ def start(share: str | None = None) -> Path:
             )
     settings._schema_cache.clear()
     demo_moments()
-    if want & {"backup:waiting", "backup:connected", "backup:confirm"}:
+    if want & {"backup:waiting", "backup:connected", "backup:confirm", "backup:restored"}:
         from couchbox.daemon import api_backup, events
 
         _real_start = api_backup.settings_backup_start
@@ -258,7 +259,7 @@ def start(share: str | None = None) -> Path:
             sid = res["session"]
             if "backup:connected" in want:
                 threading.Timer(0.4, lambda: events.publish("settings.backup_claimed", {"session": sid, "device": "iPhone"})).start()
-            elif "backup:confirm" in want:
+            elif want & {"backup:confirm", "backup:restored"}:
                 offer = {
                     "session": sid,
                     "offer_id": "demo-offer",
@@ -279,6 +280,25 @@ def start(share: str | None = None) -> Path:
                     ],
                     "warnings": ["Restarts the home screen to apply theme or interface size."],
                 }
+                with api_backup._backup_lock:
+                    if api_backup._backup_wait and api_backup._backup_wait["session"] == sid:
+                        api_backup._backup_wait["claimed"] = True
+                        api_backup._backup_wait["pending"] = {
+                            "offer_id": "demo-offer",
+                            "apply_values": {
+                                "appearance.theme": "amber",
+                                "home.clock": "12h",
+                                "home.layout": ["youtube", "jellyfin", "twitch", "frigate"],
+                                "media.jellyfin.url": "http://192.168.1.20:8096",
+                                "apps.twitch.chat": "side",
+                            },
+                            "change_count": 5,
+                            "summary": offer["summary"],
+                            "lines": offer["lines"],
+                            "warnings": offer["warnings"],
+                            "token_hash": "demo",
+                            "sender": "127.0.0.1",
+                        }
                 threading.Timer(0.4, lambda: events.publish("settings.backup_offer", offer)).start()
             return res
 

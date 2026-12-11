@@ -516,7 +516,7 @@ def _format_value(key: str, value: Any, spec: dict[str, Any]) -> str:
     if isinstance(value, dict):
         if not value:
             return "None"
-        pairs = [f"{k}→{v}" for k, v in list(value.items())[:3]]
+        pairs = [f"{k}: {v}" for k, v in list(value.items())[:3]]
         return ", ".join(pairs) + (f" (+{len(value) - 3})" if len(value) > 3 else "")
     if t == "enum" and isinstance(value, str):
         return _ENUM_LABELS.get(value, value)

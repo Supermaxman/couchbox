@@ -73,8 +73,10 @@ Item {
             flow.connectedDevice = "";
             flow.offerId = "";
             T.call("settings.backup_decide", {accept: accept, session: sid, offer_id: d.offer_id}, rr => {
-                if (rr.message) T.toast(rr.message);
-                for (const n of rr.notes || []) T.toast(n);
+                const parts = [];
+                if (rr.message) parts.push(rr.message);
+                for (const n of rr.notes || []) if (n && parts.indexOf(n) < 0) parts.push(n);
+                if (parts.length) T.toast(parts.join(" "));
             });
         };
         const n = d.change_count || 0;

@@ -280,11 +280,12 @@ dshot pair:failed,hotspot setup-hello-failed couchbox-setup --step 0
 dshot hotspot setup-hello-paired couchbox-setup --step 0
 dshot pair:searching setup-remote-looking couchbox-setup --step 1
 for st in prepare format copy finish; do dshot "install:$st" "setup-install-$st" couchbox-setup --step 2; done
-# Settings -> System -> Back up or restore settings: focused row, waiting QR, connected phone, confirm restore
+# Settings -> System -> Back up or restore settings: focused row, waiting QR, connected phone, confirm restore, restored toast
 shot settings-system-backup-row couchbox-settings --page system --in --wait 5000 --keys down,down,down,down,down
 dshot backup:waiting settings-system-backup-waiting couchbox-settings --page system --in --wait 5500 --keys down,down,down,down,down,ok
 dshot backup:connected settings-system-backup-connected couchbox-settings --page system --in --wait 6000 --keys down,down,down,down,down,ok
 dshot backup:confirm settings-system-backup-confirm couchbox-settings --page system --in --wait 6000 --keys down,down,down,down,down,ok
+dshot backup:restored settings-system-backup-restored couchbox-settings --page system --in --wait 7500 --keys down,down,down,down,down,ok,wait,ok
 # the keyboard (Name): its phone code is the card's, on the home network
 shot setup-keyboard couchbox-setup --step 5 --wait 15000 --keys ok,down,down,right,right,right,right,right,right,right,right,right,right,right,right,down
 # the remote's Back key on every app's pages: it goes back a level or closes the app

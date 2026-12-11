@@ -272,7 +272,7 @@ BACKUP_PAGE = r"""<!doctype html>
   body {
     display: flex; align-items: flex-start; justify-content: center;
     padding: max(28px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
-             max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+             max(56px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
   main {
     width: 100%; max-width: 680px; min-width: 0;
@@ -320,7 +320,7 @@ BACKUP_PAGE = r"""<!doctype html>
   }
   .claim-form input:focus { border-color: var(--accent); }
   .section { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-  .section + .section { padding-top: 20px; border-top: 1px solid var(--line); }
+  .section + .section { margin-top: 8px; padding-top: 22px; border-top: 1px solid var(--line); }
   .sec-head {
     display: flex; align-items: center; justify-content: space-between;
     gap: 12px; flex-wrap: wrap; min-width: 0;
@@ -534,6 +534,7 @@ BACKUP_PAGE = r"""<!doctype html>
   let currentPayload = "";
   let finished = false;
   let claiming = false;
+  let sending = false;
 
   function readHashSecret() {
     const m = location.hash.match(/(?:^#|&)s=([A-Za-z0-9_-]+)/);
@@ -577,10 +578,15 @@ BACKUP_PAGE = r"""<!doctype html>
     goodIcon.classList.toggle("off", kind !== "good");
     badIcon.classList.toggle("off", kind !== "bad");
     restoreStatusText.textContent = text || "";
+    if (text) {
+      requestAnimationFrame(() => {
+        try { window.scrollTo(0, document.documentElement.scrollHeight); } catch (e) {}
+      });
+    }
   }
 
   function setExportStatus(kind, text) {
-    exportStatus.className = "status" + (kind ? " " + kind : "");
+    exportStatus.className = "status export-status" + (kind ? " " + kind : "");
     exportStatusText.textContent = text || "";
   }
 
@@ -788,6 +794,9 @@ BACKUP_PAGE = r"""<!doctype html>
       }
       setRestoreStatus("", "");
       renderPreview(res);
+      requestAnimationFrame(() => {
+        try { summaryLine.scrollIntoView({block: "start", behavior: "instant"}); } catch (e) {}
+      });
     } catch (e) {
       setRestoreStatus("bad", "The TV isn't answering.");
     }
@@ -814,8 +823,8 @@ BACKUP_PAGE = r"""<!doctype html>
   panel.addEventListener("drop", e => { if (clientToken && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
 
   sendBtn.addEventListener("click", async () => {
-    if (!clientToken || !currentPayload) return;
-    sendBtn.disabled = true; finished = false;
+    if (!clientToken || !currentPayload || sending) return;
+    sending = true; sendBtn.disabled = true; finished = false;
     setRestoreStatus("wait", "Sending to TV…");
     try {
       const r = await fetch("/backup/offer", {
@@ -835,11 +844,13 @@ BACKUP_PAGE = r"""<!doctype html>
     } catch (e) {
       setRestoreStatus("bad", "The TV isn't answering.");
       sendBtn.disabled = false;
+    } finally {
+      sending = false;
     }
   });
 
   async function poll() {
-    if (document.hidden || claiming) return;
+    if (document.hidden || claiming || sending) return;
     try {
       const q = offerId ? "?id=" + encodeURIComponent(offerId) : "";
       const headers = clientToken ? authHeaders() : {};
