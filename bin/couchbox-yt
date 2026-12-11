@@ -76,8 +76,8 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache  # noqa: 
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory, qmlRegisterType  # noqa: E402
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface  # noqa: E402
 
-from couchbox import keyguard  # noqa: E402
-from couchbox.services import youtube, ytauth, ytextras, ytnet, ytstream, yttiming, ytworker  # noqa: E402
+from couchbox import keyguard, settings  # noqa: E402
+from couchbox.services import youtube, ytauth, ytextras, ytmovie, ytnet, ytstream, yttiming, ytworker  # noqa: E402
 
 
 def started(step):
@@ -104,6 +104,7 @@ class Backend(QObject):
     reply = Signal(int, str)
     event = Signal(str, str)
     captionSource = Signal(str, str, str)  # playback scope, authorized track URL, original WebVTT
+    trailerResult = Signal(int, "QVariantMap")
 
     def __init__(self, demo, profile=None):
         super().__init__()
@@ -118,6 +119,7 @@ class Backend(QObject):
         self.yt = youtube.Demo(profile if profile is not None else "demo1:") if demo else youtube.YouTube(client=youtube.TV_CLIENT)
         self.yt.on_event = lambda name, data: self.event.emit(name, json.dumps(data))
         self.pool = ThreadPoolExecutor(max_workers=6)
+        self.trailer_lookup = None  # belongs to one open menu; a worker cannot authorize a later menu
         if demo:  # a made-up TV's settings, fresh each time
             import tempfile
 
@@ -233,6 +235,75 @@ class Backend(QObject):
         self.effective = st
         self.yt.restricted = st["restricted"]
         return st
+
+    # The trailer menu uses dedicated slots. Neither a generic control-socket call nor a
+    # supplied movie ID can open a movie here. The receiver confirms this menu's own match.
+    def trailer_context(self):
+        if self.demo or self.yt.restricted or self.settings.get().get("restricted") is not False:
+            return None
+        config = settings.load()
+        if not config["media.seerr.url"] or {"movies", "seerr"}.intersection(config["apps.disabled"]):
+            return None
+        return (config["media.seerr.url"], self.yt.profile.get("id", ""))
+
+    @Slot(str, str, result=bool)
+    def offersTrailerLookup(self, title, video_id):
+        return bool(ytmovie.search_title(title, video_id) and self.trailer_context())
+
+    @Slot()
+    def cancelTrailerLookup(self):
+        self.trailer_lookup = None
+
+    @Slot(int, str, str)
+    def findTrailerMovie(self, serial, title, video_id):
+        query = ytmovie.search_title(title, video_id)
+        context = self.trailer_context()
+        request = {"serial": serial, "context": context, "movie": None}
+        self.trailer_lookup = request
+        deadline = time.monotonic() + ytmovie.DEADLINE
+
+        def current():
+            return self.trailer_lookup is request and self.trailer_context() == context
+
+        def find():
+            try:
+                if not query or context is None:
+                    raise ValueError
+                movie = ytmovie.match(query, video_id, current, deadline)
+                request["movie"] = movie
+                result = {"title": movie["title"], "year": movie["year"]} if movie else {"error": ytmovie.UNVERIFIED}
+            except Exception:  # raw proxy errors can include private server or catalog information
+                result = {"error": ytmovie.UNAVAILABLE}
+            if self.trailer_lookup is request:
+                self.trailerResult.emit(serial, result)
+
+        self.pool.submit(find)
+
+    @Slot(int)
+    def openTrailerMovie(self, serial):
+        from couchbox import ontv
+
+        request = self.trailer_lookup
+        if not request or request["serial"] != serial or not request["movie"]:
+            self.trailerResult.emit(serial, {"error": ytmovie.UNVERIFIED})
+            return
+        movie_id = request["movie"]["id"]
+        request["movie"] = None  # one confirmation, even if OK repeats
+
+        def launch():
+            try:
+                if self.trailer_lookup is not request:
+                    return
+                if self.trailer_context() != request["context"]:
+                    raise ValueError
+                ontv.open_target(f"movies:movie:{movie_id}")
+                result = {"opened": True}
+            except Exception:
+                result = {"error": "Couldn't open Movies & TV."}
+            if self.trailer_lookup is request:
+                self.trailerResult.emit(serial, result)
+
+        self.pool.submit(launch)
 
     def select_viewer(self, pid):
         # Read the requested viewer's choices before committing a switch, including the last-viewer file.

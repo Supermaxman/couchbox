@@ -324,6 +324,7 @@ ApplicationWindow {
     // typing:TEXT (Search's keys with that typed: screenshots)
     function openTarget(o) {
         if (!ready || selecting) { pendingOpen = o; return; }   // (still starting: once it's ready)
+        if (cardMenu.movieStage) cardMenu.close();
         if (picking) {                             // Who's watching is up: as the last profile watching
             pickedAtStart = false;
             Y.call("profiles", {}, r => win.use((r.profiles || []).some(p => p.id === r.last) ? r.last : "", o), () => win.use("", o));
