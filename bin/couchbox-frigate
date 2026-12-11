@@ -108,14 +108,14 @@ class Backend(QObject):
 
     # ------------------------------------------------------------------ the Pop-ups page
     def popup(self):
-        """The pop-up's settings (media.frigate.popup.* + notifications.while_watching), live snooze
-        state, and whether its service runs."""
+        """The pop-up's settings (media.frigate.popup.*), live snooze state, and whether its
+        service runs."""
         import time
 
         from couchbox import appctl, frigate_popup, notifications
 
         vals = settings.load()
-        s = dict(frigate_popup.prefs(vals), while_watching=vals[notifications.WHILE_WATCHING_KEY], **self.demo_popup)
+        s = dict(frigate_popup.prefs(vals), **self.demo_popup)
         if self.demo:
             return {"settings": s, "snooze": self.demo_snooze, "running": True}
         running = False
@@ -134,17 +134,13 @@ class Backend(QObject):
 
     def popup_set(self, changes):
         """Save the Pop-ups page's changes through couchboxd (the pop-up follows them)."""
-        from couchbox import frigate_popup, ipc, notifications
+        from couchbox import frigate_popup, ipc
 
         if self.demo:
             self.demo_popup.update(changes)
         else:
-            mapped = {
-                (notifications.WHILE_WATCHING_KEY if k == "while_watching" else frigate_popup.PREFIX + k): v
-                for k, v in changes.items()
-            }
             try:
-                ipc.call("settings.set", timeout=10, changes=mapped)
+                ipc.call("settings.set", timeout=10, changes={frigate_popup.PREFIX + k: v for k, v in changes.items()})
             except ipc.IpcError as err:
                 raise RuntimeError(str(err)) from None
         return self.popup()

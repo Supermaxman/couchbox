@@ -129,15 +129,18 @@ def test_priority_and_delivery_modes():
     assert notif.can_preempt(cam, rain) is True
     assert notif.can_preempt(rain, cam) is False
 
-    assert notif.delivery_mode(cam, watching=True, dark=False, snoozed=False, while_watching="compact") == "compact"
+    # Cameras always show their full video card (even while watching video); rain uses compact
+    # banner while watching unless while_watching == "show".
+    assert notif.delivery_mode(cam, watching=True, dark=False, snoozed=False, while_watching="compact") == "full"
     assert notif.delivery_mode(cam, watching=True, dark=False, snoozed=False, while_watching="show") == "full"
     assert notif.delivery_mode(cam, watching=False, dark=True, snoozed=False) == "suppress"
     assert notif.delivery_mode(cam, watching=False, dark=False, snoozed=True) == "suppress"
     assert notif.delivery_mode(rain, watching=True, dark=False, snoozed=False, while_watching="compact") == "compact"
+    assert notif.delivery_mode(rain, watching=True, dark=False, snoozed=False, while_watching="show") == "full"
     assert notif.delivery_mode(warn, watching=True, dark=True, snoozed=True, while_watching="compact") == "full"
 
-    assert notif.flag_payload(dict(cam, compact=True), NOW)["ok"] is False
-    assert notif.flag_payload(dict(cam, compact=True), NOW)["back"] is True
+    assert notif.flag_payload(dict(rain, compact=True), NOW)["ok"] is False
+    assert notif.flag_payload(dict(rain, compact=True), NOW)["back"] is True
     assert notif.flag_payload(dict(cam, compact=False), NOW)["ok"] is True
 
 
@@ -197,24 +200,32 @@ def test_eight_step_acceptance_sequence(popup_env, monkeypatch):
 
     monkeypatch.setattr(appctl, "call", fake_call)
 
-    # Step 1: Foreground video + routine camera alert -> compact banner (ok: false, back: true),
-    # OK passes straight through without calling socket or unlinking the flag.
+    # Step 1: Foreground video + routine camera alert -> ALWAYS full video card (ok: true);
+    # foreground video + routine rain alert -> compact banner (ok: false, back: true), OK passes
+    # straight through without calling socket or unlinking the flag.
     assert p.show(camera_item("cam-1")) is True
+    assert p.current["compact"] is False
+    assert p.current["video"] == "rtsp://demo/front_door"
+    assert json.loads(p.flag.read_text())["ok"] is True
+    assert inp.popup_key("back") == "dismissed Front door"
+    assert p.current is None and not p.flag.exists()
+    assert p.picker.cooling(clock[0])["front_door"] == p.p["cooldown"]
+    asked.clear()
+
+    assert p.show_weather(p.rain_item({"start": clock[0] + 600, "end": clock[0] + 4200, "snow": False})) is True
     assert p.current["compact"] is True
-    assert p.current["video"] == ""
     flag_data = json.loads(p.flag.read_text())
     assert flag_data["ok"] is False and flag_data["back"] is True and flag_data["compact"] is True
     assert inp.popup_key("ok") is False
-    assert asked == []  # zero IPC cost for OK on compact banner
+    assert asked == []  # zero IPC cost for OK on compact rain banner
     assert p.flag.exists()  # flag stays intact for Back dismissal
     assert p.key("ok") == {"handled": False, "shown": True}
 
-    # Step 2: Back dismisses banner cleanly, removes flag, consumes KEY_ESC, starts cooldown.
+    # Step 2: Back dismisses compact rain banner cleanly, removes flag, consumes KEY_ESC.
     did = inp.popup_key("back")
-    assert did == "dismissed Front door"
+    assert did.startswith("dismissed Rain")
     assert p.current is None
     assert not p.flag.exists()
-    assert p.picker.cooling(clock[0])["front_door"] == p.p["cooldown"]
 
     # Step 3: Foreground video + NWS warning + competing camera alert 10 s later -> full warning
     # stays current, not evicted.
@@ -251,7 +262,7 @@ def test_eight_step_acceptance_sequence(popup_env, monkeypatch):
     clock[0] += 3601  # auto-expires
     assert p.is_snoozed() is False
     assert p.show(camera_item("cam-4", camera="side_gate", label="Side gate")) is True
-    assert p.current["compact"] is True
+    assert p.current["compact"] is False and p.current["video"] == "rtsp://demo/side_gate"
     p.hide("back")
 
     # Step 6: DARK_FLAG suppresses routine camera & rain alerts; Back on an enabled NWS warning
@@ -273,11 +284,10 @@ def test_eight_step_acceptance_sequence(popup_env, monkeypatch):
     assert handled_rel is True and inp.e.KEY_ESC not in swallowed
     p.dark_flag.unlink()
 
-    # Step 7: notifications.while_watching="show" restores full card (ok: true, live video) during playback.
+    # Step 7: notifications.while_watching="show" restores full rain card (ok: true) during playback.
     p.while_watching = "show"
-    assert p.show(camera_item("cam-6", camera="garage", label="Garage")) is True
-    assert p.current["compact"] is False
-    assert p.current["video"] == "rtsp://demo/garage"
+    assert p.show_weather(p.rain_item({"start": clock[0] + 600, "end": clock[0] + 4200, "snow": False})) is True
+    assert p.current["weather"] == "rain" and p.current["compact"] is False
     assert json.loads(p.flag.read_text())["ok"] is True
     p.hide("back")
 

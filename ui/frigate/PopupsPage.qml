@@ -40,8 +40,6 @@ FocusScope {
         r.push({kind: "snooze", label: "Snooze pop-ups", value: snooze.active ? snooze.label : "Off",
                 section: "Look and timing", sub: "Pauses camera and rain pop-ups; weather warnings still show",
                 values: snoozeVals});
-        r.push(choice("while_watching", "While watching video", ["compact", "show"], ["Compact banner", "Full pop-up"], "",
-                      "Compact banner keeps video clear and leaves OK with the player"));
         r.push(choice("seconds", "Shows for", secs, secs.map(duration), "", "Longer while it's still going on, up to 3 times as long"));
         r.push(choice("cooldown", "Then that camera waits", quiet, quiet.map(duration), "", "Before it can pop up again"));
         r.push(choice("position", "Corner", ["top-right", "top-left", "bottom-right", "bottom-left"], ["Top right", "Top left", "Bottom right", "Bottom left"], ""));

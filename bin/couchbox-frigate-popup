@@ -28,17 +28,17 @@ $XDG_RUNTIME_DIR/couchbox/frigate-popup.shown is there.
   couchbox-frigate-popup --status         what it's showing, cooldowns, sign-in, the settings
   couchbox-frigate-popup --snooze 30m|1h|2h|morning|off   pause routine pop-ups until expiry
   couchbox-frigate-popup --resume         end snooze early
-  couchbox-frigate-popup --demo --shot FILE [--test] [--compact] [--size S] [--position P] [--picture P]
+  couchbox-frigate-popup --demo --shot FILE [--test] [--size S] [--position P] [--picture P]
                                           render one pop-up off screen (made-up cameras)
 Weather (couchbox.weather_popup's rules; Settings → Apps and media → Pop-ups): every 5
 minutes it asks Open-Meteo for the next hours in 15-minute steps, and every 2 minutes the US
 National Weather Service for warnings (where it covers), for the town in Settings → Time. A
 shower about to start, or a new warning, pops up once with the radar's last hour as a loop: OK
 opens the Weather app's radar, Back dismisses it. Official weather warnings take precedence over
-routine camera and rain pop-ups; cameras still take precedence over rain. While a foreground video
-plays (notifications.while_watching = "compact"), routine camera and rain alerts show as a compact
-corner banner without hijacking OK; dark Moments and timed Snooze suppress routine alerts while
-keeping enabled official weather warnings active.
+routine camera and rain pop-ups; cameras still take precedence over rain. Camera pop-ups always
+show their live video/picture; while a foreground video plays (notifications.while_watching =
+"compact"), rain pop-ups show as a compact corner banner without hijacking OK; dark Moments and
+timed Snooze suppress routine alerts while keeping enabled official weather warnings active.
 
   couchbox-frigate-popup --test-weather rain|warning    ask it to show a made-up one now
   couchbox-frigate-popup --demo --shot FILE --weather rain|warning|snow [--compact]   render off screen
@@ -707,7 +707,7 @@ class Popup(QObject):
         if op == "test" and req.get("weather"):
             return self.test_weather(str(req["weather"]), compact=bool(req.get("compact")))
         if op == "test":
-            return self.test(str(req.get("camera") or ""), compact=bool(req.get("compact")))
+            return self.test(str(req.get("camera") or ""))
         if op == "key":
             return self.key(req.get("key"))
         if op == "hide":
@@ -756,7 +756,7 @@ class Popup(QObject):
         except (OSError, subprocess.SubprocessError):
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True)
 
-    def test(self, want, compact=False):
+    def test(self, want):
         """Show a camera now: the one named, else the first chosen one, else the first."""
         f = self.client()
         if not f.signed_in:
@@ -776,7 +776,7 @@ class Popup(QObject):
         if not cam:
             return {"error": "Frigate has no cameras to show."}
         self.show({"type": "camera", "id": f"test-{self.clock():.3f}", "camera": cam["name"], "label": cam["label"], "seen": "Test pop-up",
-                   "kind": "object", "severity": "alert", "live": False, "end": 0, "test": True, "compact": bool(compact)})
+                   "kind": "object", "severity": "alert", "live": False, "end": 0, "test": True})
         return {"ok": True, "camera": cam["label"]}
 
     def status(self):
@@ -917,7 +917,7 @@ def main():
         popup.wx = dict(popup.wx, rain_quiet="", warnings_quiet="")
         QTimer.singleShot(300, lambda: popup.test_weather(arg("--weather", "rain"), test="--test" in sys.argv, compact=compact_shot))
     elif shot:                                       # what the service would show (Popup.qml saves it)
-        QTimer.singleShot(300, lambda: popup.test("", compact=compact_shot) if "--test" in sys.argv else popup.check())
+        QTimer.singleShot(300, lambda: popup.test("") if "--test" in sys.argv else popup.check())
     else:
         from couchbox import appctl
         if not demo:                                 # (--demo: leave the real one's socket alone)

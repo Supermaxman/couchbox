@@ -58,7 +58,6 @@ shot frigate-popups couchbox-frigate --open popups
 shot frigate-popups-camera couchbox-frigate --open popups --keys down,down,down,down,ok
 shot frigate-popups-last couchbox-frigate --open popups --keys $d30
 shot frigate-popup couchbox-frigate-popup
-shot frigate-popup-compact couchbox-frigate-popup --compact
 shot frigate-popup-test couchbox-frigate-popup --test --size small --position bottom-left
 # weather in the same corner: rain due soon, an official warning, snow in a small one, compact rain banner
 shot weather-popup-rain couchbox-frigate-popup --weather rain

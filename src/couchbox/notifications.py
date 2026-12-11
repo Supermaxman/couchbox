@@ -271,15 +271,18 @@ def delivery_mode(
 ) -> str:
     """How `item` should be presented: "full", "compact", or "suppress".
 
-    Caller checks source enable toggles, quiet hours, and self-app suppression first.
+    Camera pop-ups always show their live picture/video (unless suppressed by a dark Moment or
+    active snooze). Official weather warnings always show in full. During foreground video
+    playback, rain pop-ups show as a compact banner when while_watching is "compact".
     """
+    is_rain = item.get("type") == "weather" and item.get("weather") == "rain"
     if item.get("test"):
-        return "compact" if item.get("compact") else "full"
+        return "compact" if (is_rain and item.get("compact")) else "full"
     if is_emergency(item):
         return "full"
     if dark or snoozed:
         return "suppress"
-    if watching and while_watching == "compact":
+    if watching and while_watching == "compact" and is_rain:
         return "compact"
     return "full"
 
