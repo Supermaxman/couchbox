@@ -207,7 +207,10 @@ def test_paired_phone_queue_route_uses_only_the_native_socket(server, monkeypatc
     with urllib.request.urlopen(req, timeout=5) as r:
         assert json.load(r) == {"ok": True, "session": session}
     assert post(base + "/queue", body, token) == (200, {"ok": True, "result": "Added to the YouTube queue."})
-    assert seen == [{"op": "queueSession"}, {"op": "queueAppend", "id": "demo0000002", "start": 90, "session": session, "requestId": "b" * 32}]
+    assert seen == [
+        {"op": "queueSession"},
+        {"op": "queueAppend", "id": "demo0000002", "start": 90, "session": session, "requestId": "b" * 32},
+    ]
 
     for url in ("https://youtube.com/playlist?list=PLdemo123", "https://youtube.com/@someone", "https://twitch.tv/fixture"):
         assert post(base + "/queue", dict(body, url=url), token)[0] == 422
