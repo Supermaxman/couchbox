@@ -65,6 +65,7 @@ ApplicationWindow {
     // watch as a profile ("" a guest), then Home (or what --open asked for)
     function use(pid, then) {
         if (selecting) return;
+        if (picking) toast.opacity = 0;
         selecting = true;
         Y.call("use", {id: pid || ""}, r => {
             selecting = false;
@@ -73,7 +74,7 @@ ApplicationWindow {
         }, e => {
             selecting = false;
             if (!Y.viewerEpoch) pickedAtStart = true;
-            showProfiles();
+            showProfiles(pid || "guest");
             Y.toast(e);
         });
     }
@@ -97,9 +98,9 @@ ApplicationWindow {
     }
     property bool homeLater: false
     property string afterPick: ""              // what Who's watching opens once a profile is picked
-    function showProfiles() {
+    function showProfiles(focusId) {
         picking = true;
-        profilesPage.load(Y.profile ? Y.profile.id : "");
+        profilesPage.load(focusId || (Y.profile ? Y.profile.id : ""));
         profilesPage.forceActiveFocus();
         updateState();
     }
@@ -494,8 +495,8 @@ ApplicationWindow {
     Rectangle {                                  // notices
         id: toast
         function show(t) { toastText.text = t; opacity = 1; toastTimer.restart(); }
-        // playing: top right above the title; Settings: top right clear of scrolled rows; else bottom centre
-        readonly property bool topRight: win.playing || (!stack.depth && !win.picking && win.section === "settings")
+        // Keep notices above the controls in the player, Settings and the viewer picker.
+        readonly property bool topRight: win.playing || (!stack.depth && (win.picking || win.section === "settings"))
         x: topRight ? parent.width - width - (win.playing ? 96 : 48) * win.u : (parent.width - width) / 2
         y: win.playing ? 18 * win.u : topRight ? 52 * win.u : parent.height - height - 56 * win.u
         width: Math.min(toastText.implicitWidth + 64 * win.u, parent.width * (win.playing ? 0.5 : 0.8))

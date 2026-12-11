@@ -30,7 +30,7 @@ FocusScope {
             const i = page.profiles.findIndex(p => p.id === (focusId || last));
             page.index = Math.max(0, i);
             page.loaded = true;
-            page.area = "row";
+            page.area = focusId === "guest" ? "guest" : "row";
             list.currentIndex = page.index;
             list.positionViewAtIndex(page.index, ListView.Beginning);
         }, () => { page.loaded = true; });   // (no profiles to show: Add account and Watch as guest still work)
