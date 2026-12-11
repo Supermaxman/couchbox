@@ -104,14 +104,22 @@ def test_explicit_lookup_then_separate_open(scene, signed_in):
     s.press(Qt.Key_Return)
     s.press(Qt.Key_Return)
     assert len(s.jobs) == 1
+    selected = s.menu.property("index")
+    assert s.menu.property("options").toVariant()[selected]["busy"]
     s.jobs.pop()()
     assert s.menu.property("movieLabel") == "Arrival (2016)"
+    assert not s.menu.property("options").toVariant()[selected]["busy"]
     assert s.reads == ["/search?query=Arrival&page=1", "/movie/329865"]
     assert not s.launches
     s.press(Qt.Key_Return)
     s.jobs.pop()()
     assert s.launches == ["movies:movie:329865"]
     assert s.win.property("backOnCard")
+    # The request is invalid now. Its label stays visible until the outgoing sheet finishes fading.
+    assert s.backend.trailer_lookup is None
+    assert s.menu.property("movieStage") == "opening" and s.menu.property("movieLabel") == "Arrival (2016)"
+    s.win.showTrailer()
+    assert not s.menu.property("movieStage") and not s.menu.property("movieLabel")
 
 
 @pytest.mark.parametrize("leave", ["back", "reopen", "profile", "restricted"])
@@ -153,6 +161,7 @@ def test_unmatched_cut_restores_the_original_card(scene, monkeypatch):
     scene.jobs.pop()()
     assert scene.win.property("backOnCard") and scene.win.property("notice") == ytmovie.UNVERIFIED
     assert not scene.launches
+    assert scene.backend.trailer_lookup is None and scene.menu.property("movieStage") == "checking"
 
 
 def test_disabled_restricted_and_missing_service(scene):

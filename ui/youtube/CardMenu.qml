@@ -52,7 +52,7 @@ FocusScope {
         if (movieOffered && Y.settings.restricted === false) {
             const labels = {checking: "Checking Movies & TV…", found: "Open in Movies & TV", opening: "Opening Movies & TV…"};
             o.push({key: "trailerMovie", label: labels[movieStage] || "Find movie in Movies & TV", sub: movieLabel,
-                    reserveSub: true, icon: movieLabel ? "chevron" : "search"});
+                    reserveSub: true, icon: movieLabel ? "chevron" : "search", busy: movieStage === "checking" || movieStage === "opening"});
         }
         const kinds = [["remove_history", "Remove from watch history"], ["not_interested", "Not interested"], ["no_channel", "Don't recommend channel"]];
         for (const k of kinds) {
@@ -79,23 +79,25 @@ FocusScope {
         forceActiveFocus();
     }
     function close(restoreFocus) {
-        clearMovie();
+        if (shut.running) return;
+        clearMovie(true);
         rise.stop();
         shut.restart();
         mode = "main";
         if (restoreFocus !== false && returnFocus) returnFocus.forceActiveFocus();
     }
-    function clearMovie() {
+    function clearMovie(keepRow) {
         if (movieStage) backend.cancelTrailerLookup();
         movieDeadline.stop();
         movieSerial++;
-        movieStage = ""; movieLabel = "";
+        if (!keepRow) { movieStage = ""; movieLabel = ""; }
     }
     function movieFailed(message) {
         close();
         Y.toast(message);
     }
     function pickMovie() {
+        if (shut.running) return;
         if (movieStage === "found") {
             movieStage = "opening";
             backend.openTrailerMovie(movieSerial);
@@ -132,6 +134,8 @@ FocusScope {
     onActiveFocusChanged: if (!activeFocus && movieStage) close(false)
     onIndexChanged: if (movieStage && (options[index] || {}).key !== "trailerMovie") clearMovie()
     readonly property bool shown: visible && activeFocus
+    // Keep the outgoing row intact during the fade. close() already invalidated its request.
+    onVisibleChanged: if (!visible) { movieStage = ""; movieLabel = ""; }
     ParallelAnimation {
         id: rise
         NumberAnimation { target: scrim; property: "opacity"; to: 1; duration: Y.tMenu; easing.type: Easing.OutCubic }

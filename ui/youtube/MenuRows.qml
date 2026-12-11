@@ -3,6 +3,7 @@
 // options: [{label, sub?, icon?, value?, checked?, toggle?, on?, chevron?, swatch?, trailing?, section?}]:
 // a section's heading (Audio track's "Auto-dubbed") sits above its first row in small grey words.
 import QtQuick
+import CouchKit 1.0
 
 Item {
     id: rows
@@ -87,9 +88,15 @@ Item {
             y: rows.rowY(index)
             width: rows.width; height: rows.rowHeight(index)
             Icon {
-                visible: !!r.modelData.icon
+                visible: !!r.modelData.icon && !r.modelData.busy
                 x: rows.iconX; anchors.verticalCenter: parent.verticalCenter
                 name: r.modelData.icon || ""; size: rows.iconSize; color: r.ink
+            }
+            Loader {
+                active: !!r.modelData.busy
+                x: rows.iconX; anchors.verticalCenter: parent.verticalCenter
+                width: rows.iconSize; height: width
+                sourceComponent: Spinner { color: r.ink }
             }
             Rectangle {                        // colour swatch (Caption style colour pickers)
                 visible: !!r.modelData.swatch && !r.modelData.icon && !r.modelData.chevron
