@@ -281,14 +281,20 @@ ENTER_TEXT_JS = r"""() => {
 }"""
 
 
+def native_youtube_search_active():
+    """A search left open behind another app must not receive its text."""
+    if yt_native() and ytnative.state().get("page") == "search":
+        a = app_of_window(active_window())
+        return a not in (None, "home") and a.id == "youtube"
+    return False
+
+
 def typing_target():
     """(kind, page) for the app in front when it shows a text box or search screen: "youtube"
     (YouTube's search screen), "box" (a focused text box), "search" (a search page whose box
     isn't focused); else (None, None)."""
-    if yt_native() and ytnative.state().get("page") == "search":
-        a = app_of_window(active_window())
-        if a not in (None, "home") and a.id == "youtube":
-            return "youtube", None
+    if native_youtube_search_active():
+        return "youtube", None
     _, page = foreground(focused=True)
     if not page:
         return None, None
