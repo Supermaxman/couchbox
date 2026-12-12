@@ -35,8 +35,8 @@ from PySide6.QtCore import (  # noqa: E402
     qInstallMessageHandler,
 )
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent  # noqa: E402
-from PySide6.QtQml import QmlAttached, QQmlApplicationEngine, qmlRegisterType  # noqa: E402
-from PySide6.QtQuick import QQuickWindow  # noqa: E402
+from PySide6.QtQml import QmlAttached, QQmlApplicationEngine, qmlContext, qmlRegisterType  # noqa: E402
+from PySide6.QtQuick import QQuickItem, QQuickWindow  # noqa: E402
 
 from couchbox import qtcheck  # noqa: E402
 
@@ -150,21 +150,21 @@ def _to_py(v):
 
 def _walk(item, out=None):
     out = [] if out is None else out
-    if item is not None:
-        out.append(item)
-        if hasattr(item, "childItems"):
-            for c in item.childItems():
-                _walk(c, out)
+    assert isinstance(item, QQuickItem), f"expected a visual item, got {type(item).__name__}"
+    out.append(item)
+    for child in item.childItems():
+        _walk(child, out)
     return out
 
 
-def _is_descendant(item, anc) -> bool:
-    p = item.parentItem()
-    while p is not None:
-        if p == anc:
-            return True
-        p = p.parentItem()
-    return False
+def _qml_item(root, name: str) -> QQuickItem:
+    # Avoid item.metaObject(): PySide can return a previous engine's QMetaObject
+    # wrapper from childItems() when Qt reuses its address for a new item.
+    for item in _walk(root):
+        ctx = qmlContext(item)
+        if ctx is not None and ctx.nameForObject(item) == name:
+            return item
+    raise AssertionError(f"missing QML id {name!r}")
 
 
 def _scene_rect(item) -> QRectF:
@@ -398,24 +398,14 @@ class _HomeHarness:
         assert self.engine.rootObjects(), f"HomeScreen failed to load: {self.warnings}"
         self.win = self.engine.rootObjects()[0]
 
-        self.header = self.home = self.weather = self.tile_menu = self.continue_row = None
-        for it in _walk(self.win.contentItem()):
-            cls = it.metaObject().className()
-            if cls.startswith("HomeHeader"):
-                self.header = it
-            elif cls.startswith("Home_QMLTYPE") or cls == "Home":
-                self.home = it
-            elif cls.startswith("Weather"):
-                self.weather = it
-            elif cls.startswith("TileMenu"):
-                self.tile_menu = it
-            elif cls.startswith("ContinueRow"):
-                self.continue_row = it
-
-        self.row = next(
-            it for it in _walk(self.home) if "QQuickListView" in it.metaObject().className() and not _is_descendant(it, self.continue_row)
-        )
-        self.clist = next(it for it in _walk(self.continue_row) if "QQuickListView" in it.metaObject().className())
+        root = self.win.contentItem()
+        self.header = _qml_item(root, "header")
+        self.home = _qml_item(root, "home")
+        self.weather = _qml_item(self.header, "weather")
+        self.tile_menu = _qml_item(root, "tileMenu")
+        self.row = _qml_item(self.home, "row")
+        self.continue_row = _qml_item(self.home, "continueRow")
+        self.clist = _qml_item(self.continue_row, "list")
 
         # Populate stress weather and let HomeData load continue.json
         self.weather.setProperty("place", {"lat": 38.83, "lon": -104.82, "name": "Colorado Springs", "units": "imperial"})
@@ -600,7 +590,7 @@ def test_monotonic_physical_scaling_zero_overlaps_and_static_focus():
             assert grown == [], f"scale {scale}: unexpected expanding items {grown}"
 
             # Header flex layout: zero overlap even with long date + Thunderstorms + Colorado Springs
-            bar = next(c for c in h.header.childItems() if "RowLayout" in c.metaObject().className())
+            bar = next(c for c in h.header.childItems() if c.inherits("QQuickRowLayout"))
             kids = list(bar.childItems())
             clock_r = _scene_rect(kids[0])
             weather_r = _scene_rect(h.weather)
@@ -611,7 +601,7 @@ def test_monotonic_physical_scaling_zero_overlaps_and_static_focus():
             # Measure physical 1080p-equivalent text sizes across roles
             sizes: dict[str, float] = {}
             for it in _walk(h.win.contentItem()):
-                if "QQuickText" in it.metaObject().className():
+                if it.inherits("QQuickText"):
                     txt = str(it.property("text") or "")
                     px = int(it.property("font").pixelSize()) * scale
                     if txt == "LIVE":
