@@ -17,7 +17,7 @@
 - **TV interface:** KDE Plasma Bigscreen on Ubuntu, with a home row you can reorder and hide apps in. It shows a clock and the weather, and under the apps a Continue watching row: what's part-watched in Jellyfin, Dropout, 2nd Try, Nebula and YouTube, and followed Twitch channels that are live, newest first; OK resumes it in its app.
 - **Apps:**
   - YouTube: Couchbox's own TV app in YouTube's TV look (Who's watching, Home, Search, Subscriptions, Library, Shorts, live streams with rewind, comments, the card menu, Cast from phones), with no ads and VacuumTube's extras (SponsorBlock, DeArrow, Return YouTube Dislike, Hide Shorts), Restricted mode with a parent code, and captions always on if you like ([how it works](docs/design/youtube.md)); VacuumTube stays as a fallback in Settings → Apps → YouTube app;
-  - Jellyfin (hardware HEVC decoding on the Pi 5);
+  - Jellyfin with hardware HEVC decoding on the Pi 5 and [SyncPlay for watching together](#watch-together-with-jellyfin);
   - native TV apps for Seerr, Frigate (your cameras: live view, alerts, recordings, and a camera popping up over whatever is on when it sees someone), Spotify (search, your library, playlists, played on the TV; bring your own Spotify developer app and Premium), Maps (drive times, directions, when to leave; OpenStreetMap, or Google with your key), Twitch (chat overlay, emotes), Nebula, Dropout and 2nd Try;
   - Search: Google and the pages it finds, made for the remote (link-hopping, a reader view, and assistant summaries when the assistant is set up), with "On this TV" above the results: the same search in Jellyfin, Movies & TV, Dropout, 2nd Try, Nebula, Twitch and YouTube, each opening in its app;
   - any website as a remote-friendly web app;
@@ -37,6 +37,14 @@
 - **Customizable home row:** reorder, hide, rename apps, add websites as apps (Settings → Home screen, or hold OK on a tile).
 - **Everything optional:** with no AI endpoint, no Jellyfin, no Tailscale and no encryption, it's still a complete TV box. Each of those turns on in Settings when you want it.
 - **Updates:** signed releases from GitHub Releases. Updates install automatically when you're not watching, which is the default, or only when you choose (Manual). You can roll back to the previous version.
+
+## Watch together with Jellyfin
+
+Sign in to the same Jellyfin server on Couchbox and in your phone's browser. Both viewers need access to the movie or episode and permission to use SyncPlay.
+
+1. On the TV, open Jellyfin and choose **SyncPlay** (the people icon) → **New group**.
+2. On the phone, tap **SyncPlay** and choose the TV viewer's group.
+3. Start the movie or episode on either screen. You can both pause, resume and seek. Choose **SyncPlay** → **Leave group** to watch separately again.
 
 ## Hardware
 

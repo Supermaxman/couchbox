@@ -45,6 +45,7 @@ Record each run in `tests/hardware/RESULTS.md`: date, release, board RAM, bootlo
 | C6 | TV off with its remote, then on | The box sleeps and wakes with the TV |
 | C7 | Settings → Remote access → phone page | Pairs by QR. Typing works in YouTube search |
 | C8 | Phone page → Send to TV: a YouTube link with ?t=, a Twitch channel, a web page | Each opens in its app (YouTube from that time), and the phone says what's playing |
+| C9 | [Jellyfin SyncPlay](../README.md#watch-together-with-jellyfin) with the native TV player and a phone browser. Join during playback, seek several minutes in, pause with the remote and resume on the phone. Stall the TV stream for several seconds, recover, then leave the group. | Both screens settle within half a second after each change. The phone waits during sustained TV buffering. After leaving, pause affects only that screen. |
 
 ## D. Options
 

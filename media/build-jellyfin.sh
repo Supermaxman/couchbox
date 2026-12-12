@@ -24,8 +24,49 @@ log "Jellyfin Desktop $JD_TAG"
 src=/build/jellyfin-desktop
 [[ -d $src ]] || git clone -q --depth 1 --branch "$JD_TAG" --recurse-submodules --shallow-submodules "$JD_REPO" "$src"
 cd "$src"
-git checkout -q -- src/ui/webview.qml src/player/PlayerComponent.cpp native/nativeshell.js   # re-apply patches cleanly
+git checkout -q -- src/ui/webview.qml src/player/PlayerComponent.cpp native/nativeshell.js native/mpvVideoPlayer.js
 git -C external/mpvqt checkout -q -- src/mpvrenderer.cpp
+# SyncPlay in Jellyfin Desktop 2.0.0 (jellyfin/jellyfin-desktop#1292 and #1273).
+# Ready and Buffering read getPosition() in milliseconds, just like positionUpdate.
+# mpv reports buffering percentages repeatedly. Send one waiting event per stall:
+# each new event restarts Jellyfin Web's timer for telling the group to wait.
+python3 - <<'PY'
+from pathlib import Path
+
+def patch(path, edits):
+    file = Path(path)
+    source = file.read_text()
+    for before, after in edits:
+        if source.count(before) != 1:
+            raise SystemExit(f"SyncPlay patch did not apply in {path}: {before[:60]}")
+        source = source.replace(before, after)
+    file.write_text(source)
+
+position = '''QVariant time = m_mpv->getProperty( "playback-time");
+  if (time.canConvert<double>())
+    return time.toDouble();'''
+patch("src/player/PlayerComponent.cpp", [
+    (position, position.replace("time.toDouble()", "static_cast<qint64>(qMax(time.toDouble() * 1000.0, 0.0))")),
+])
+patch("native/mpvVideoPlayer.js", [
+    ("this._hasConnection = false;\n\n", "this._hasConnection = false;\n            this._waiting = false;\n\n"),
+    ("this.onPlaying = () => {", "this.onPlaying = () => {\n                this._waiting = false;"),
+    ("this.onPause = () => {", "this.onPause = () => {\n                this._waiting = false;"),
+    ("this.onWaiting = () => {", """this.onWaiting = () => {
+                if (this._waiting) return;
+                this._waiting = true;"""),
+    ("async play(options) {", "async play(options) {\n            this._waiting = false;"),
+    ("""// Log all other signals
+                    player.buffering.connect((percent) => {
+                        console.log(`[MPV Signal] buffering: ${percent}`);
+                    });""", """player.buffering.connect(this.onWaiting);
+
+                    // Log all other signals"""),
+    ("player.paused.disconnect(this.onPause);", """player.paused.disconnect(this.onPause);
+            player.buffering.disconnect(this.onWaiting);
+            this._waiting = false;"""),
+])
+PY
 # (MpvQt: the copy bundled with this release; Ubuntu's newer one changed its API.)
 # mpv's "auto" skips the Pi's drm hwdec, so name it first. Copy mode (the default) converts
 # the decoder's SAND frames to normal ones; Enabled hands them to the GPU directly.
