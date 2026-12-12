@@ -7,6 +7,7 @@ HTTP endpoint that holds the connection open without writing headers.
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import socket
 import subprocess
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from couchbox import moments, session, settings
+from couchbox import appctl, moments, session, settings
 from couchbox.voice import agent, tools
 from couchbox.voice import moments as moment_player
 
@@ -159,6 +160,73 @@ def configure(mode, llm_url="", llm_model="demo-model"):
             ],
         }
     )
+
+
+def test_native_search_dictation_submits_once_without_keyboard_or_result_lookup(monkeypatch):
+    configure("dictation")
+    svc = load_voice().Service()
+    svc.typing_until = time.time() + 120
+    sent = []
+
+    def control(site, req, timeout):
+        assert site == "yt"
+        if req["op"] == "state":
+            return {"page": "search"}
+        sent.append(req)
+        return {"ok": True}
+
+    monkeypatch.setattr(appctl, "call", control)
+    monkeypatch.setattr(tools, "active_window", lambda: {"class": "couchbox-yt"})
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: pytest.fail("unexpected virtual keyboard"))
+    monkeypatch.setattr(svc, "transcribe", lambda *a: "Planet Earth 2.")
+    svc.handle(bytes(32000), None)
+    assert sent == [{"op": "open", "target": "search:Planet Earth 2"}]
+    assert svc.state["phase"] == "done"
+    assert svc.state["reply"] == "Typed “Planet Earth 2”."
+
+
+def test_native_search_in_background_leaves_dictation_in_foreground_field(monkeypatch):
+    configure("dictation")
+    svc = load_voice().Service()
+    svc.typing_until = time.time() + 120
+    monkeypatch.setattr(tools.ytnative, "state", lambda: {"page": "search"})
+    monkeypatch.setattr(tools, "active_window", lambda: {"class": "couchbox-search"})
+    sent = []
+
+    def receive(req, timeout):
+        sent.append((req.selector, json.loads(req.data)))
+        return io.BytesIO()
+
+    monkeypatch.setattr(urllib.request, "urlopen", receive)
+    assert svc.dictate("Planet Earth 2.")
+    assert sent == [("/key", {"key": "clear"}), ("/type", {"text": "Planet Earth 2", "enter": True})]
+
+
+@pytest.mark.parametrize("interruption", ["closed", "cancelled", "timeout"])
+def test_interrupted_search_never_executes_the_words_as_a_command(stubs, monkeypatch, interruption):
+    configure("dictation")
+    svc = load_voice().Service()
+    svc.typing_until = time.time() + 120
+    monkeypatch.setattr(svc, "transcribe", lambda *a: "pause")
+    attempts = []
+
+    def check_search():
+        if interruption == "closed":
+            svc.typing_until = 0
+        if interruption == "cancelled":
+            svc.cancel_all()
+        return True
+
+    def lost_reply(site, req, timeout):
+        attempts.append(req["target"])
+        raise TimeoutError
+
+    monkeypatch.setattr(tools, "native_youtube_search_active", check_search)
+    monkeypatch.setattr(appctl, "call", lost_reply)
+    svc.handle(bytes(32000), None)
+    assert attempts == (["search:pause"] if interruption == "timeout" else [])
+    assert svc.state["phase"] == ("error" if interruption == "timeout" else "idle")
+    assert stubs == []
 
 
 def test_voice_mode_off_is_preserved(stubs):

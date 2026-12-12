@@ -44,7 +44,7 @@ import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from couchbox import secrets, settings
+from couchbox import appctl, secrets, settings
 from couchbox.voice import commands, find_dictation
 
 PORT = 8790
@@ -493,8 +493,22 @@ class Service:
         search) instead of asking the assistant. True if it was typed."""
         from couchbox.voice import tools
         words = text.strip().rstrip(".!?")
+        typing = time.time() < self.typing_until
+        native_search = typing and tools.native_youtube_search_active()
+        if cancel is not None and cancel.is_set():
+            return True
+        if typing and time.time() >= self.typing_until:  # the field closed during the window check
+            if cancel is not None:
+                self.set_for(cancel, "idle", "")
+            return True
         try:
-            if time.time() < self.typing_until:      # our Qt apps: type it like the phone does
+            if native_search:
+                # The app replaces the query and fetches results itself. Avoid starting
+                # the phone keyboard and fetching a second copy for the assistant.
+                if not appctl.call("yt", {"op": "open", "target": f"search:{words}"}, timeout=1).get("ok"):
+                    raise RuntimeError("YouTube didn't accept the search.")
+                how = "typed"
+            elif typing:      # our Qt apps: type it like the phone does
                 http_type = lambda path, body: urllib.request.urlopen(urllib.request.Request(
                     f"http://127.0.0.1:8791{path}", json.dumps(body).encode(), {"Content-Type": "application/json",
                                                                                "X-Couchbox": "1"}), timeout=10).read()
@@ -504,6 +518,8 @@ class Service:
             else:
                 how = tools.enter_text(words)
         except Exception as err:
+            if native_search:  # A lost acknowledgement must not turn dictated words into commands.
+                raise RuntimeError("YouTube didn't confirm the search.") from err
             self.log(f"dictation: {err}")
             return False
         if not how:
