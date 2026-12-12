@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.38.2](https://github.com/Supermaxman/couchbox/compare/v0.38.1...v0.38.2) (2026-12-12)
+
+
+### Fixed
+
+* **voice:** submit dictation directly to the active YouTube search ([#227](https://github.com/Supermaxman/couchbox/issues/227)) ([c63c639](https://github.com/Supermaxman/couchbox/commit/c63c63980361204a14c4489944ad1e03748ade1c))
+* **youtube:** scroll long playlist menus and make the queue easy to play ([#229](https://github.com/Supermaxman/couchbox/issues/229)) ([85b9814](https://github.com/Supermaxman/couchbox/commit/85b9814ed464b5538285db9c326caf8da32ec5ea))
+
 ## [0.38.1](https://github.com/Supermaxman/couchbox/compare/v0.38.0...v0.38.1) (2026-12-12)
 
 
