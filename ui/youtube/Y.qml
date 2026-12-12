@@ -31,6 +31,8 @@ QtObject {
     readonly property var curve: [0.2, 0, 0, 1, 1, 1]   // YouTube TV's deceleration bezier
     property rect videoRect: Qt.rect(0, 0, 0, 0)   // somewhere else entirely (Shorts: upright, mid-screen)
     property var queue: []                    // the viewer's manual additions, kept when a playlist closes
+    readonly property string playQueueLabel: queue.length ? "Play queue (" + queue.length + ")" : ""
+    signal playQueue()
     property var playlist: null               // remaining playlist videos; [] while its last video plays
     readonly property bool queueAuto: playlist !== null
     signal clearViewerQueues()

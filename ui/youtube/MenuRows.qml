@@ -26,8 +26,11 @@ Item {
         const o = options[i];
         return o && (o.sub || o.reserveSub) ? Math.max(rowH, subRowH) : rowH;
     }
-    // a row's top: the rows above it, and the headings at or above it
+    // Save to playlist can have hundreds of equal rows. Don't walk all the
+    // preceding rows again for every label, background and focus movement.
+    readonly property bool uniform: options.every(o => !o.section && !o.sub && !o.reserveSub)
     function rowY(i) {
+        if (uniform) return i * (rowH + gap);
         let y = 0;
         for (let j = 0; j < i && j < options.length; j++) {
             if (options[j].section) y += sectionH;

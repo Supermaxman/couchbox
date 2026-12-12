@@ -16,6 +16,8 @@ FocusScope {
     property var returnFocus: null
     property string mode: "main"              // main | playlists | share
     property var playlists: []                // Save to playlist's: [{id, title, saved}]
+    property string playQueueLabel: ""        // keep the rows still through the closing fade
+    property var playlistRequest: null
     property var shared: ({})                 // Share's: {url, qr}
     property bool movieOffered: false
     property string movieStage: ""            // checking | found | opening, only for this card
@@ -44,10 +46,11 @@ FocusScope {
         if (video && item.type !== "short") {
             o.push({key: "next", label: "Play next", icon: "next"});
             o.push({key: "queue", label: "Add to queue", icon: "list"});
+            if (playQueueLabel) o.push({key: "playQueue", label: playQueueLabel, icon: "play"});
         }
         if (video) {
             o.push({key: "later", label: "Save to Watch later", icon: "history"});
-            o.push({key: "playlist", label: "Save to playlist", icon: "playlist-add"});
+            o.push({key: "playlist", label: "Save to playlist", icon: "playlist-add", busy: !!playlistRequest});
         }
         if (movieOffered && Y.settings.restricted === false) {
             const labels = {checking: "Checking Movies & TV…", found: "Open in Movies & TV", opening: "Opening Movies & TV…"};
@@ -67,6 +70,7 @@ FocusScope {
     function open(it, back) {
         if (!it) return;
         clearMovie();
+        playQueueLabel = Y.playQueueLabel;
         movieOffered = it.type === "video" && !it.live && Y.settings.restricted === false
                        && backend.offersTrailerLookup(it.title || "", it.id || "");
         item = it; index = 0; returnFocus = back; mode = "main";
@@ -80,6 +84,7 @@ FocusScope {
     }
     function close(restoreFocus) {
         if (shut.running) return;
+        playlistRequest = null;
         clearMovie(true);
         rise.stop();
         shut.restart();
@@ -132,7 +137,10 @@ FocusScope {
         function onActiveChanged() { if (!menu.Window.window.active && menu.movieStage) menu.close(menu.activeFocus); }
     }
     onActiveFocusChanged: if (!activeFocus && movieStage) close(false)
-    onIndexChanged: if (movieStage && (options[index] || {}).key !== "trailerMovie") clearMovie()
+    onIndexChanged: {
+        playlistRequest = null;
+        if (movieStage && (options[index] || {}).key !== "trailerMovie") clearMovie();
+    }
     readonly property bool shown: visible && activeFocus
     // Keep the outgoing row intact during the fade. close() already invalidated its request.
     onVisibleChanged: if (!visible) { movieStage = ""; movieLabel = ""; }
@@ -173,6 +181,7 @@ FocusScope {
     function pick() {
         const o = options[index], it = item;
         if (!o) return;
+        if (o.key === "playQueue") { close(); Y.playQueue(); return; }
         if (o.key === "trailerMovie") { pickMovie(); return; }
         if (o.key === "channel" && !it.channelId) {   // (the card didn't say whose it is: its watch page does)
             close();
@@ -186,15 +195,23 @@ FocusScope {
             close();
             saveTo(it, "WL", true, () => Y.toast("Saved to Watch later"));
         } else if (o.key === "playlist") {
-            if (needAccount("save videos")) return;
+            if (playlistRequest || needAccount("save videos")) return;
+            const request = {};
+            playlistRequest = request;
             Y.call("saveOptions", {id: it.id}, r => {
-                if (menu.item !== it || !menu.visible) return;
+                if (menu.playlistRequest !== request || !menu.shown) return;
+                menu.playlistRequest = null;
                 menu.playlists = r.playlists || []; menu.mode = "playlists"; menu.index = 0;
-            }, e => { Y.toast(e); close(); });
+            }, e => {
+                if (menu.playlistRequest !== request || !menu.shown) return;
+                menu.playlistRequest = null;
+                Y.toast(e);
+            });
         } else if (o.key === "pl") {
             const add = !o.pl.saved;
             saveTo(it, o.pl.id, add, () => {
                 Y.toast((add ? "Saved to " : "Removed from ") + o.pl.title);
+                if (menu.item !== it || menu.mode !== "playlists") return;
                 menu.playlists = menu.playlists.map(p => p.id === o.pl.id ? Object.assign({}, p, {saved: add}) : p);
             });
         } else if (o.key === "fb") {
@@ -234,27 +251,50 @@ FocusScope {
         property real lift: 0                  // rising in
         property real shift: 0                 // a mode sliding in
         x: (parent.width - width) / 2 + shift
-        y: (parent.height - height) / 2 + lift
+        // Leave room below a long list for the saved/removed notice.
+        y: Math.min((parent.height - height) / 2, parent.height - height - (menu.mode === "playlists" ? 148 : 0) * Y.u) + lift
         // a list that changes its length while open (YouTube's options not coming) settles there
-        Behavior on y { enabled: menu.visible && !rise.running; NumberAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
+        Behavior on y { enabled: menu.visible && !rise.running && !swap.running; NumberAnimation { duration: Y.tFocus; easing.type: Easing.OutCubic } }
         width: 700 * Y.u
         spacing: 14 * Y.u
         transformOrigin: Item.Center
         Text {
             width: parent.width
-            text: menu.mode === "playlists" ? "Save to…" : menu.mode === "share" ? "Share" : menu.item ? menu.item.title : ""
+            text: menu.mode === "playlists" ? "Save to playlist" : menu.mode === "share" ? "Share" : menu.item ? menu.item.title : ""
             horizontalAlignment: menu.mode === "share" ? Text.AlignHCenter : Text.AlignLeft
             color: Y.text; font.family: Y.font; font.pixelSize: 34 * Y.u; font.weight: Font.Bold
             wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
             bottomPadding: 18 * Y.u
+            Text {
+                visible: menu.mode === "playlists" && rows.options.length > viewport.limit
+                anchors.right: parent.right
+                height: parent.height - parent.bottomPadding
+                verticalAlignment: Text.AlignVCenter
+                text: (menu.index + 1) + " of " + rows.options.length
+                color: Y.soft; font.family: Y.font; font.pixelSize: 26 * Y.u
+            }
         }
-        MenuRows {
+        Item {
+            id: viewport
             width: parent.width
-            options: menu.options
-            gap: (menu.movieOffered && options.length >= 9 ? 8 : 14) * Y.u
-            index: menu.index
-            focused: menu.activeFocus || shut.running   // (kept while it fades out)
             visible: menu.mode !== "share"
+            clip: true
+            readonly property int limit: menu.mode === "playlists" ? 8 : 9
+            height: rows.options.length > limit ? rows.rowY(limit) - rows.gap : rows.implicitHeight
+            MenuRows {
+                id: rows
+                width: parent.width
+                options: menu.options
+                gap: (menu.mode === "main" && menu.movieOffered && options.length >= 9 ? 8 : 14) * Y.u
+                index: menu.index
+                focused: menu.activeFocus || shut.running
+                // Move the list with the highlight, keeping context above and below it.
+                y: -Math.min(Math.max(0, height - viewport.height), rowY(Math.max(0, index - 3)))
+                Behavior on y {
+                    enabled: rows.settled && !Y.shot
+                    NumberAnimation { duration: Y.tFocus; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve }
+                }
+            }
         }
         Column {                              // Share: the QR code and the link
             visible: menu.mode === "share"
