@@ -50,11 +50,22 @@ patch("src/player/PlayerComponent.cpp", [
 ])
 patch("native/mpvVideoPlayer.js", [
     ("currentTimeAsync() {", """currentTimeAsync() {
-        // SyncPlay asks immediately after load, before mpv has a position.
-        // Reporting zero here makes the group wait the entire resume offset.
+        // SyncPlay asks before mpv has opened the file. Wait for the first
+        // position so the group doesn't start while the TV is still loading.
+        // Fall back to the resume point before Web's 3 s buffering timer:
+        // reporting zero makes the group wait the entire resume offset.
         const start = this._currentPlayOptions?.playerStartPositionTicks;
         if (!this._started && this._currentTime == null && start) {
-            return Promise.resolve(start / 10000);
+            return new Promise(resolve => {
+                const signal = window.api.player.positionUpdate;
+                const done = ms => {
+                    clearTimeout(timer);
+                    signal.disconnect(done);
+                    resolve(ms);
+                };
+                const timer = setTimeout(() => done(start / 10000), 2000);
+                signal.connect(done);
+            });
         }"""),
     ("this._hasConnection = false;\n\n", "this._hasConnection = false;\n            this._waiting = false;\n\n"),
     ("this.onPlaying = () => {", "this.onPlaying = () => {\n                this._waiting = false;"),
