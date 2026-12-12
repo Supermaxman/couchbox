@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.1](https://github.com/Supermaxman/couchbox/compare/v0.38.0...v0.38.1) (2026-12-12)
+
+
+### Fixed
+
+* **jellyfin:** keep Couchbox and mobile browsers in sync with SyncPlay ([#225](https://github.com/Supermaxman/couchbox/issues/225)) ([dd6460b](https://github.com/Supermaxman/couchbox/commit/dd6460b261543ec8bc6e456ab08489cedb7ef9b9))
+
 ## [0.38.0](https://github.com/Supermaxman/couchbox/compare/v0.37.1...v0.38.0) (2026-12-11)
 
 
