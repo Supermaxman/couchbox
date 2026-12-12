@@ -277,6 +277,13 @@ ApplicationWindow {
     Connections {
         target: Y
         function onQueueAutoChanged() { control.resetQueueSession(); }
+        function onPlayQueue() {
+            const first = Y.queue[0];
+            if (!first || win.picking || win.selecting) return;
+            win.endPlaylist();
+            Y.queue = Y.queue.slice(1);
+            win.play(first.id, first.phoneStart || 0, first);
+        }
         function onOpen(it) {
             if (!it || !it.id) return;
             if (it.type === "short" || it.type === "shorts") {
@@ -465,6 +472,13 @@ ApplicationWindow {
             }
             property bool warmed: false
             Timer { id: warmEnd; interval: 2500; onTriggered: video.warming = false }
+        }
+        // The focused card can be preloaded while Play queue starts a different
+        // video. Keep that frame behind the player's cover even as the page fades in.
+        Rectangle {
+            anchors.fill: parent
+            color: Y.bg
+            visible: stack.currentItem instanceof PlayerPage && !stack.currentItem.pictured
         }
 
         Item {

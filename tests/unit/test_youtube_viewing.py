@@ -260,6 +260,108 @@ def demo_window(tmp_path, monkeypatch):
         backend.pool.shutdown()
 
 
+def test_large_playlist_menu_follows_focus_and_saves_by_id(demo_window, monkeypatch):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtQuick import QQuickItem
+
+    win, backend, _, wait_for, press = demo_window
+    choices = [{"id": f"PL{i}", "title": f"Playlist {i}", "saved": False} for i in range(100)]
+    choices[-2]["title"] = choices[-1]["title"]
+    monkeypatch.setattr(backend.yt, "save_options", lambda _vid: {"playlists": choices})
+    menu = win.findChild(QQuickItem, "cardmenu")
+    down, up, ok, back = Qt.Key_Down, Qt.Key_Up, Qt.Key_Return, Qt.Key_Escape
+    wait_for(lambda: (win.focusState().toVariant()["card"] or {}).get("id") == "demo0000000")
+    press(Qt.Key_Menu, down, down, down, ok)
+    wait_for(lambda: menu.property("mode") == "playlists")
+
+    def labels(item):
+        for child in item.childItems():
+            if child.isVisible():
+                if child.property("text"):
+                    yield child
+                yield from labels(child)
+
+    def visible_row(index):
+        if win.focusState().toVariant()["detail"].get("atId") != f"PL{index}":
+            return False
+        for text in labels(menu):
+            if text.property("text") == choices[index]["title"]:
+                top = text.mapToScene(QPointF()).y()
+                if 0 <= top <= win.height() - text.height():
+                    return True
+        return False
+
+    wait_for(lambda: visible_row(0))
+    press(*([down] * 50))
+    wait_for(lambda: visible_row(50))
+    press(*([down] * 50))
+    wait_for(lambda: visible_row(99))
+    press(ok)
+    wait_for(lambda: menu.property("playlists").toVariant()[-1]["saved"])
+    assert backend.yt.state["saved"]["PL99"] == {"demo0000000"}
+    assert visible_row(99)
+    press(ok)
+    wait_for(lambda: not menu.property("playlists").toVariant()[-1]["saved"])
+    press(*([up] * 100))
+    wait_for(lambda: visible_row(0))
+    press(back, back)
+    assert win.focusState().toVariant()["card"]["id"] == "demo0000000"
+
+
+@pytest.mark.parametrize("shortcut", ["header", "menu"])
+def test_play_queue_starts_first_added_video_and_advances(demo_window, shortcut):
+    from PySide6.QtCore import Qt
+
+    win, _, _, wait_for, press = demo_window
+    down, up, right, ok, menu = Qt.Key_Down, Qt.Key_Up, Qt.Key_Right, Qt.Key_Return, Qt.Key_Menu
+
+    def state():
+        return win.focusState().toVariant()
+
+    wait_for(lambda: (state()["card"] or {}).get("id") == "demo0000000")
+    press(menu)
+    assert "playQueue" not in state()["detail"]["keys"]
+    press(down, ok, right, menu, down, ok, right)
+    assert state()["queue"] == 2 and state()["card"]["id"] == "demo0000002"
+    if shortcut == "header":
+        press(up, right)
+        assert state()["focus"].endswith("/playQueueButton")
+    else:
+        press(menu, down, down)
+        assert state()["detail"]["at"] == "playQueue"
+    press(ok)
+    wait_for(lambda: state()["detail"].get("videoId") == "demo0000000" and state()["detail"]["position"] > 0)
+    assert state()["queue"] == 1
+    press(right, ok)
+    wait_for(lambda: state()["detail"].get("videoId") == "demo0000001" and state()["detail"]["position"] > 0)
+    assert state()["queue"] == 0
+    press(Qt.Key_Escape, Qt.Key_Escape)
+    wait_for(lambda: state()["detail"].get("key") == "home")
+    if shortcut == "menu":
+        assert state()["card"]["id"] == "demo0000002"
+        press(up)
+    press(right)
+    assert state()["focus"].endswith("/searchButton")
+
+
+def test_play_queue_honors_phone_start_and_continues_at_video_end(demo_window):
+    from PySide6.QtCore import Qt
+
+    win, _, _, wait_for, press = demo_window
+
+    def detail():
+        return win.focusState().toVariant()["detail"]
+
+    wait_for(lambda: win.focusState().toVariant()["card"])
+    win.appendPhoneVideo("demo0000003", 3599)  # one second from the end
+    win.appendPhoneVideo("demo0000005", 42)
+    press(Qt.Key_Up, Qt.Key_Right, Qt.Key_Return)
+    wait_for(lambda: detail().get("ending"))
+    assert detail()["videoId"] == "demo0000003" and detail()["end"]["counting"]
+    wait_for(lambda: detail().get("videoId") == "demo0000005" and detail()["position"] >= 42)
+    assert win.focusState().toVariant()["queue"] == 0
+
+
 def test_remote_settings_and_unqueued_player_end_for_two_channels(demo_window):
     """Drive Settings and the picker with remote keys, then let the demo video end."""
     from PySide6.QtCore import QEventLoop, Qt, QTimer
