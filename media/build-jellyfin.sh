@@ -49,6 +49,13 @@ patch("src/player/PlayerComponent.cpp", [
     (position, position.replace("time.toDouble()", "static_cast<qint64>(qMax(time.toDouble() * 1000.0, 0.0))")),
 ])
 patch("native/mpvVideoPlayer.js", [
+    ("currentTimeAsync() {", """currentTimeAsync() {
+        // SyncPlay asks immediately after load, before mpv has a position.
+        // Reporting zero here makes the group wait the entire resume offset.
+        const start = this._currentPlayOptions?.playerStartPositionTicks;
+        if (!this._started && this._currentTime == null && start) {
+            return Promise.resolve(start / 10000);
+        }"""),
     ("this._hasConnection = false;\n\n", "this._hasConnection = false;\n            this._waiting = false;\n\n"),
     ("this.onPlaying = () => {", "this.onPlaying = () => {\n                this._waiting = false;"),
     ("this.onPause = () => {", "this.onPause = () => {\n                this._waiting = false;"),
