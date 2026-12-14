@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.3](https://github.com/Supermaxman/couchbox/compare/v0.38.2...v0.38.3) (2026-12-14)
+
+
+### Fixed
+
+* **youtube:** scroll channel Videos shelf into full view ([#231](https://github.com/Supermaxman/couchbox/issues/231)) ([d74351d](https://github.com/Supermaxman/couchbox/commit/d74351d921d380fc8c83c522bb3065599dcde398))
+
 ## [0.38.2](https://github.com/Supermaxman/couchbox/compare/v0.38.1...v0.38.2) (2026-12-12)
 
 
