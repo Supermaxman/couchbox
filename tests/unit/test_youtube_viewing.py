@@ -626,3 +626,134 @@ def test_guest_player_shortcut_and_picker_cancel(demo_window):
     win.openTarget("as:guest")
     wait_for(lambda: not win.focusState().toVariant()["profile"])
     assert backend.effective["autoplay"]
+
+
+def test_channel_page_scrolls_videos_into_view_and_preserves_state(demo_window, monkeypatch):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtQuick import QQuickItem
+
+    win, backend, _, wait_for, press = demo_window
+    down, up, left, right, back = Qt.Key_Down, Qt.Key_Up, Qt.Key_Left, Qt.Key_Right, Qt.Key_Escape
+
+    def state():
+        return win.focusState().toVariant()
+
+    def detail():
+        return state()["detail"]
+
+    def focused_card_item(root):
+        for child in root.childItems():
+            if child.isVisible() and child.property("on") is True and child.property("item") is not None:
+                return child
+            found = focused_card_item(child)
+            if found is not None:
+                return found
+        return None
+
+    def card_fully_visible(channel):
+        card = focused_card_item(channel)
+        if card is None:
+            return False
+        top = card.mapToScene(QPointF()).y()
+        return 0 <= top and top + card.height() <= win.height()
+
+    def channel_item(cid):
+        return next(c for c in win.findChildren(QQuickItem, "channel") if c.property("channelId") == cid)
+
+    u = win.height() / 1080.0
+
+    # 1. Hero channel with multiple shelves: Videos (row 0) scrolls fully into view on first Down.
+    win.openTarget("channel:UCdemo0000000000000orbit")
+    wait_for(lambda: state().get("channelId") == "UCdemo0000000000000orbit" and detail().get("loaded"))
+    channel = channel_item("UCdemo0000000000000orbit")
+    feed = channel.findChild(QQuickItem, "feed")
+    back_btn = channel.findChild(QQuickItem, "backButton")
+    assert detail()["hero"] and not detail()["scrolled"] and not detail()["inFeed"]
+    assert feed.y() == pytest.approx(870.0 * u)
+
+    # Search pill Left -> Back aligned at y=66*u -> Right returns to Search -> Down back to buttons.
+    press(up)
+    wait_for(lambda: state()["focus"].endswith("/searchButton"))
+    press(left)
+    wait_for(lambda: detail().get("back") and not detail().get("scrolled"))
+    assert back_btn.y() == pytest.approx(66.0 * u)
+    press(right)
+    wait_for(lambda: state()["focus"].endswith("/searchButton"))
+    press(down)
+    wait_for(lambda: state()["focus"].endswith("/channel") and not detail().get("inFeed"))
+
+    # First Down enters Videos (row 0) and scrolls the overview out so the full card is on screen.
+    press(down)
+    wait_for(lambda: detail().get("inFeed") and detail().get("scrolled") and detail().get("row") == 0)
+    wait_for(lambda: abs(feed.y() - 40.0 * u) < 1.0 and card_fully_visible(channel))
+    first_id = state()["card"]["id"]
+
+    # Horizontal browsing stays scrolled; CardMenu keeps the scrolled feed still behind the scrim.
+    press(right)
+    wait_for(lambda: state()["card"]["id"] != first_id and card_fully_visible(channel))
+    second_id = state()["card"]["id"]
+    press(Qt.Key_Menu)
+    wait_for(lambda: state()["focus"].endswith("/cardmenu"))
+    assert channel.property("scrolled") is True
+    assert abs(feed.y() - 40.0 * u) < 1.0
+    press(back)
+    wait_for(lambda: detail().get("inFeed") and state()["card"]["id"] == second_id)
+    assert detail()["scrolled"] and abs(feed.y() - 40.0 * u) < 1.0
+
+    # Left off card 0 focuses Back without dropping the scroll; Right returns straight to Videos.
+    press(left)
+    wait_for(lambda: state()["card"]["id"] == first_id)
+    press(left)
+    wait_for(lambda: detail().get("back"))
+    assert detail()["scrolled"] and abs(feed.y() - 40.0 * u) < 1.0
+    assert back_btn.y() == pytest.approx(504.0 * u)
+    back_icon = back_btn.childItems()[0]
+    assert back_btn.property("color").name() == "#f1f1f1"
+    assert back_icon.property("color").name() == "#0f0f0f"
+    press(right)
+    wait_for(lambda: detail().get("inFeed") and detail().get("row") == 0 and detail().get("scrolled"))
+    # Hero Back button fades out keeping its dark arrow on white (no white-on-white flash).
+    assert back_icon.property("color").name() == "#0f0f0f"
+
+    # Down to shelf 1, then Up back to Videos keeps Videos scrolled in full view; next Up restores header.
+    press(down)
+    wait_for(lambda: detail().get("row") == 1 and detail().get("scrolled"))
+    press(up)
+    wait_for(lambda: detail().get("row") == 0 and detail().get("scrolled") and card_fully_visible(channel))
+    press(up)
+    wait_for(lambda: not detail().get("inFeed") and not detail().get("scrolled"))
+    wait_for(lambda: abs(feed.y() - 870.0 * u) < 1.0)
+
+    # 2. Single-shelf hero channel (only Videos) still scrolls fully into view and back up.
+    real_channel = backend.yt.channel
+
+    def custom_channel(cid, params=""):
+        data = real_channel(cid, params)
+        if cid == "UCdemo0000000000000single":
+            data["shelves"] = data["shelves"][:1]
+        elif cid == "VLdemo0000000000000plain":
+            data["header"] = dict(data["header"], banner="", mix=None)
+        return data
+
+    monkeypatch.setattr(backend.yt, "channel", custom_channel)
+
+    win.openTarget("channel:UCdemo0000000000000single")
+    wait_for(lambda: state().get("channelId") == "UCdemo0000000000000single" and detail().get("loaded"))
+    channel = channel_item("UCdemo0000000000000single")
+    feed = channel.findChild(QQuickItem, "feed")
+    assert detail()["hero"] and detail()["rows"] == 1 and not detail()["scrolled"]
+    press(down)
+    wait_for(lambda: detail().get("inFeed") and detail().get("scrolled") and detail().get("row") == 0)
+    wait_for(lambda: abs(feed.y() - 40.0 * u) < 1.0 and card_fully_visible(channel))
+    press(up)
+    wait_for(lambda: not detail().get("inFeed") and not detail().get("scrolled"))
+    wait_for(lambda: abs(feed.y() - 870.0 * u) < 1.0)
+
+    # 3. Plain-header page (playlist / channel without banner or mix) stays at y=205*u in full view.
+    win.openTarget("channel:VLdemo0000000000000plain")
+    wait_for(lambda: state().get("channelId") == "VLdemo0000000000000plain" and detail().get("loaded"))
+    channel = channel_item("VLdemo0000000000000plain")
+    feed = channel.findChild(QQuickItem, "feed")
+    assert not detail()["hero"] and not detail()["scrolled"] and detail()["inFeed"]
+    assert feed.y() == pytest.approx(205.0 * u)
+    wait_for(lambda: card_fully_visible(channel))
