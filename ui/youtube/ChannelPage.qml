@@ -1,31 +1,40 @@
 // A channel, as YouTube's TV app shows it: its banner across the top, fading into the page; the
 // search pill; its picture, name, handle and subscribers, two lines of its description, and Play
 // mix and Subscribe; under them its shelves (For you, Videos, Shorts, its playlists). Down into
-// the second shelf, the banner and the header give way to the shelves. A page without a banner
-// or a mix (a playlist) keeps the plain header: its name, its picture and name in a pill, the
-// description beside it. The guide gives way to a back button (Left from the first card or the
-// buttons); Back goes back.
+// the shelves, the banner and the header give way so every shelf sits in full view. A page
+// without a banner or a mix (a playlist) keeps the plain header: its name, its picture and name
+// in a pill, the description beside it. The guide gives way to a back button (Left from the first
+// card, the search pill, or the buttons); Back goes back.
 import QtQuick
 
 FocusScope {
     id: page
     objectName: "channel"
+    clip: true
     property string channelId: ""
     property var head: ({})
     property bool loaded: false
     property string problem: ""
     readonly property string label: head.title || ""
     readonly property bool hero: !!(head.banner || head.mix)
-    readonly property bool scrolled: feed.activeFocus && feed.index > 0
+    property bool scrolled: false
+    property string backFrom: "buttons"        // search | buttons | feed: where Left opened backButton from
     readonly property real side: 96 * Y.u      // where the hero page starts (no guide on it)
+    function focusDetail() {
+        return {loaded: loaded, hero: hero, scrolled: scrolled, rows: feed.count, row: feed.index,
+                inFeed: feed.activeFocus, back: backButton.activeFocus, problem: problem};
+    }
     signal closed()
+    onHeroChanged: if (!hero) scrolled = false
 
     Component.onCompleted: load()
     function load() {
+        scrolled = false;
+        backFrom = "buttons";
         Y.call("channel", {id: channelId}, r => {
-            loaded = true;
             head = r.header || {};
             feed.setPage(r);
+            loaded = true;
             if (hero && head.mix) mixButton.forceActiveFocus();
             else if (hero) subButton.forceActiveFocus();
             else if (feed.count) feed.forceActiveFocus();
@@ -47,7 +56,7 @@ FocusScope {
     }
     function firstButton() { (head.mix ? mixButton : subButton).forceActiveFocus(); }
     onActiveFocusChanged: if (activeFocus && !feed.activeFocus && !backButton.activeFocus && !buttons.activeFocus && !search.activeFocus)
-        (hero ? buttons : feed.count ? feed : backButton).forceActiveFocus()
+        (hero && !scrolled ? buttons : feed.count ? feed : backButton).forceActiveFocus()
     Keys.onEscapePressed: closed()
     Keys.onBackPressed: closed()
 
@@ -56,7 +65,7 @@ FocusScope {
         anchors.fill: parent
         visible: page.hero
         opacity: page.scrolled ? 0 : 1
-        Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: page.loaded && !Y.shot; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         Image {
             id: banner
             width: parent.width
@@ -90,6 +99,7 @@ FocusScope {
             width: parent.width - page.side
             logo: false
             idle: "#26ffffff"
+            onActiveFocusChanged: if (activeFocus) page.scrolled = false
             onDown: page.firstButton()
         }
         RoundImage {
@@ -135,6 +145,7 @@ FocusScope {
             id: buttons
             x: page.side; y: 726 * Y.u
             width: row.width; height: 72 * Y.u
+            onActiveFocusChanged: if (activeFocus) page.scrolled = false
             Row {
                 id: row
                 spacing: 24 * Y.u
@@ -150,10 +161,10 @@ FocusScope {
                     id: subButton
                     label: page.head.subscribed ? "Subscribed" : "Subscribe"
                     onPressed: page.subscribe()
-                    Keys.onLeftPressed: e => { if (mixButton.visible) mixButton.forceActiveFocus(); else backButton.forceActiveFocus(); }
+                    Keys.onLeftPressed: e => { if (mixButton.visible) mixButton.forceActiveFocus(); else { page.backFrom = "buttons"; backButton.forceActiveFocus(); } }
                 }
             }
-            Keys.onLeftPressed: backButton.forceActiveFocus()
+            Keys.onLeftPressed: { page.backFrom = "buttons"; backButton.forceActiveFocus(); }
             Keys.onUpPressed: search.forceActiveFocus()
             Keys.onDownPressed: if (feed.count) feed.forceActiveFocus()
         }
@@ -201,34 +212,52 @@ FocusScope {
 
     Feed {
         id: feed
+        objectName: "feed"
         y: !page.hero ? 205 * Y.u : page.scrolled ? 40 * Y.u : 870 * Y.u
-        Behavior on y { enabled: page.hero; NumberAnimation { duration: 220; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
+        Behavior on y { enabled: page.loaded && page.hero && !Y.shot; NumberAnimation { duration: 220; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
         width: parent.width
-        height: parent.height - y
+        height: parent.height - (!page.hero ? 205 * Y.u : 40 * Y.u)
         indent: page.hero ? page.side : Y.left
         boxed: true
         rowGap: 106 * Y.u                      // 115 px from a focused row to the next, as YouTube's
+        onActiveFocusChanged: if (activeFocus && page.hero) page.scrolled = true
         onAtTop: if (page.hero) page.firstButton()
         onOpen: it => page.channelId.indexOf("VL") === 0 ? Y.playList(feed.itemsAfter(it), it) : Y.open(it)   // a playlist: in order
     }
-    Connections {                             // Left off the first card: the back button, not the guide
+    Connections {                             // Left off the first card or header: the back button, not the guide
         target: Y
         enabled: page.activeFocus
-        function onToGuide() { backButton.forceActiveFocus(); }
+        function onToGuide() {
+            page.backFrom = search.activeFocus ? "search" : feed.activeFocus ? "feed" : "buttons";
+            backButton.forceActiveFocus();
+        }
     }
     Rectangle {
         id: backButton
+        objectName: "backButton"
         x: page.hero ? 12 * Y.u : 42 * Y.u
-        y: page.hero && !page.scrolled && !feed.activeFocus ? 726 * Y.u : 504 * Y.u
+        y: !page.hero || page.scrolled ? 504 * Y.u : page.backFrom === "search" ? 66 * Y.u : 726 * Y.u
         width: 72 * Y.u; height: width; radius: width / 2
-        visible: !page.hero || activeFocus     // (the hero page: only while it has the focus)
-        color: activeFocus ? Y.text : Y.raised
-        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
-        Icon { anchors.centerIn: parent; name: "back"; size: 40 * Y.u; color: backButton.activeFocus ? Y.ink : Y.text }
+        opacity: !page.hero || activeFocus ? 1 : 0
+        Behavior on opacity { enabled: !Y.shot; NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        visible: !page.hero || activeFocus || opacity > 0     // (the hero page: only while it has the focus)
+        color: page.hero || activeFocus ? Y.text : Y.raised
+        Behavior on color { enabled: !page.hero && !Y.shot; ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Icon { anchors.centerIn: parent; name: "back"; size: 40 * Y.u; color: page.hero || backButton.activeFocus ? Y.ink : Y.text }
         Keys.onReturnPressed: page.closed()
         Keys.onEnterPressed: page.closed()
-        Keys.onRightPressed: if (page.hero) page.firstButton(); else if (feed.count) feed.forceActiveFocus()
-        Keys.onDownPressed: if (page.hero && feed.count) feed.forceActiveFocus()
+        Keys.onRightPressed: {
+            if (page.hero && !page.scrolled) {
+                if (page.backFrom === "search") search.forceActiveFocus();
+                else page.firstButton();
+            } else if (feed.count) feed.forceActiveFocus();
+        }
+        Keys.onUpPressed: if (page.hero && !page.scrolled && page.backFrom !== "search") search.forceActiveFocus()
+        Keys.onDownPressed: {
+            if (!page.hero || page.scrolled) return;
+            if (page.backFrom === "search") page.firstButton();
+            else if (feed.count) feed.forceActiveFocus();
+        }
     }
     LoadingFeed {
         visible: !page.loaded && !page.problem

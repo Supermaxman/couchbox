@@ -453,7 +453,15 @@ def player_walk(r):
         if ok_on(lambda f: d(f).get("panel") == "channel" and d(f).get("panelItem") == "Go to channel", "Go to channel"):
             r.step("channel-page", lambda f: (f.get("page") == "channel" and "channel" in f["focus"], f"page {f.get('page')}"), settle=4)
             remote("down")
-            r.step("channel-page-down", lambda f: (f.get("page") == "channel", "the next shelf"), settle=1.5)
+            r.step(
+                "channel-page-down",
+                lambda f: (
+                    f.get("page") == "channel"
+                    and (not d(f).get("rows") or (d(f).get("inFeed") and (not d(f).get("hero") or d(f).get("scrolled")))),
+                    f"row {d(f).get('row')}/{d(f).get('rows')} scrolled={d(f).get('scrolled')} inFeed={d(f).get('inFeed')}",
+                ),
+                settle=1.5,
+            )
             remote("back")
             r.step("channel-back", lambda f: (f.get("page") == "player" and "controls" in f["focus"], f"page {f.get('page')}"), settle=2)
         elif d(focus()).get("panel"):

@@ -121,9 +121,11 @@ FocusScope {
             readonly property bool current: ListView.isCurrentItem
             width: list.width
             focus: current
-            // rows above the current one are gone (as on YouTube), and their cards' corners
-            // (Shapes) mustn't draw past the list's clip
-            visible: index >= list.currentIndex
+            // rows above the current one fade out as the list scrolls them past the top (and
+            // hide once faded or off-screen so their cards' Shapes never draw past the clip)
+            opacity: index < list.currentIndex ? 0 : 1
+            Behavior on opacity { enabled: !Y.shot; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            visible: index >= list.currentIndex || (opacity > 0 && y + height > list.contentY)
             // A row off screen (kept ready past the edge: cacheBuffer) is made once the feed has come
             // to rest, a row in sight at once. Making one takes about 50 ms on the Pi: as the list
             // scrolled the next one into its buffer, that was 3 frames lost in the middle of the move.
