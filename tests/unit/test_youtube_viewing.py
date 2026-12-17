@@ -757,3 +757,49 @@ def test_channel_page_scrolls_videos_into_view_and_preserves_state(demo_window, 
     assert not detail()["hero"] and not detail()["scrolled"] and detail()["inFeed"]
     assert feed.y() == pytest.approx(205.0 * u)
     wait_for(lambda: card_fully_visible(channel))
+
+
+def test_pending_catch_up_cannot_cross_brand_switch_or_parked_history(native, monkeypatch):
+    from test_youtube_catchup import CID, grid, rail
+
+    backend = native()
+    old_epoch = use(backend, PRIMARY)["feed_epoch"]
+    pending, resume = threading.Event(), threading.Event()
+
+    def browse(ep, body, cache, profile):
+        assert ep == "browse" and not cache and profile["id"] == PRIMARY
+        if body == {"browseId": "FEsubscriptions"}:
+            return rail()
+        pending.set()
+        assert resume.wait(3)
+        return grid(["stale-upload"])
+
+    history = []
+    monkeypatch.setattr(backend.yt, "call", browse)
+    monkeypatch.setattr(backend.yt, "send_watch_report", lambda profile, *report: history.append((profile["id"], report)))
+
+    def act(action, **args):
+        return backend.run("catchUp", dict(profile=PRIMARY, action=action, feed_epoch=old_epoch, **args))
+
+    scan = backend.run("catchUpScan", {"profile": PRIMARY, "feed_epoch": old_epoch})
+    act("apply", **scan)
+    act("choose", channel=CID, on=True)
+    with ThreadPoolExecutor(1) as pool:
+        scan = pool.submit(backend.run, "catchUpScan", {"profile": PRIMARY, "seed": CID, "feed_epoch": old_epoch})
+        try:
+            assert pending.wait(3)
+            settings = use(backend, BRAND)
+            assert backend.yt.profile["id"] == BRAND and settings["hide_shorts"] is True
+            assert not backend.run("catchUp", {"profile": BRAND, "action": "read"})["chosen"]
+            snapshots = [{"profile": PRIMARY, "id": "parked", "cpn": "session", "event": "stop", "position": 42, "duration": 90}]
+            backend.finishViewerHistory(settings["viewer_epoch"], json.dumps(snapshots))
+            backend.reports.submit(lambda: None).result(timeout=3)
+            assert history == [(PRIMARY, ("parked", "session", "stop", 42, 90))]
+            use(backend, PRIMARY)
+        finally:
+            resume.set()
+        assert scan.result(timeout=3) == {}
+    with pytest.raises(ValueError, match="changed"):
+        act("hide", ids=["stale-upload"])
+    restored = backend.run("catchUp", {"action": "read", "profile": PRIMARY})
+    assert list(restored["chosen"]) == [CID] and not restored["items"] and not restored["ready"]

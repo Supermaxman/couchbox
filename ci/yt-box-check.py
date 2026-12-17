@@ -867,8 +867,9 @@ def account_core(r, want):
         r.step("subscriptions-feed", lambda f: (d(f).get("inFeed") and (f.get("card") or {}).get("type") in ("video", "live", "short"),
                                                 f"in the feed on a {(f.get('card') or {}).get('type')}"), settle=1)
         remote("left")
+        remote("down")  # Catch up, below All
         remote("down")
-        r.step("subscriptions-channel", lambda f: (d(f).get("picked") == 1 and d(f).get("rows", 0) > 0,
+        r.step("subscriptions-channel", lambda f: (d(f).get("picked") == 2 and d(f).get("rows", 0) > 0,
                                                    f"channel {d(f).get('picked')}: {d(f).get('rows')} rows"), settle=3)
     else:
         skip(r, "subscriptions", "not in the guide")

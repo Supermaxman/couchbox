@@ -77,7 +77,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface  # noqa: E402
 
 from couchbox import keyguard, settings  # noqa: E402
-from couchbox.services import youtube, ytauth, ytextras, ytmovie, ytnet, ytstream, yttiming, ytworker  # noqa: E402
+from couchbox.services import youtube, ytauth, ytcatchup, ytextras, ytmovie, ytnet, ytstream, yttiming, ytworker  # noqa: E402
 
 
 def started(step):
@@ -90,7 +90,7 @@ started("imports")
 SHOWN = ("home", "browse", "channel", "search", "subscriptions", "library")  # pages (for "screen")
 # answered here, from what the TV keeps: no internet needed (any other call that fails asks ytnet)
 VIEWER_OPS = {"settings", "setting", "use", "signOut"}
-LOCAL = VIEWER_OPS | {"status", "profiles", "signInCancel", "mark", "homeCached", "searches", "castCode", "share", "about"}
+LOCAL = VIEWER_OPS | {"status", "profiles", "signInCancel", "mark", "homeCached", "searches", "castCode", "share", "about", "catchUp"}
 OFFLINE = {"error": "No internet connection", "offline": True}
 SLOW = 8  # s: a call still out by then: is the TV offline? (then said at once)
 # the demo without internet while this file is there (off-screen tests of the offline panel)
@@ -127,6 +127,7 @@ class Backend(QObject):
             self.settings = ytextras.Settings(tempfile.mkdtemp(prefix="couchbox-yt-demo-"))
         else:
             self.settings = ytextras.Settings(self.yt.dir)
+        self.catchup = ytcatchup.CatchUp(os.path.dirname(self.settings.path))
         runtime = Path(self.settings.path).parent if demo else appctl.sock_path(SITE).parent
         self.find_dictation = FindDictation(self, runtime / "yt-find-editor")
         self.extras = ytextras.Extras()
@@ -231,6 +232,7 @@ class Backend(QObject):
         st["viewer_epoch"] = self.viewer_epoch
         if any(st[key] != self.effective[key] for key in ("restricted", "hide_shorts", "dearrow")):
             self.feed_epoch += 1
+            self.catchup.reset()
             self.shown = {}
         st["feed_epoch"] = self.feed_epoch
         self.effective = st
@@ -317,6 +319,7 @@ class Backend(QObject):
         overrides = self.viewing.get(prof)
         previous = self.yt.profile
         result = self.yt.use(prof["id"] if prof else "")
+        self.catchup.reset()
         self.outgoing_viewer = previous if previous.get("id") != self.yt.profile.get("id") else None
         if prof:
             self.viewing.guest = {}
@@ -351,6 +354,7 @@ class Backend(QObject):
             self.yt.removed_accounts.add(account)
         else:
             self.yt.auth.remove(account)
+        self.catchup.remove_account(account)
         if not active:
             return {"ok": True}
         # The selected account is gone. A stale last-profile file also resolves to Guest at startup.
@@ -800,6 +804,25 @@ class Backend(QObject):
                 if op == "setting":
                     return self.set_setting(a["key"], a["value"], str(a.get("code") or ""))
                 return self.shown_settings(self.settings.get(), self.viewing.get(y.profile))
+        if op in ("catchUp", "catchUpScan"):
+            with self.viewer_lock:
+                profile = y.profile
+                if not profile or profile["id"] != a.get("profile"):
+                    raise youtube.YouTubeError("Choose your YouTube profile again.")
+                if a.get("feed_epoch", self.feed_epoch) != self.feed_epoch:
+                    raise ValueError("The viewer or viewing preferences changed.")
+                if op == "catchUp":
+                    return self.catchup.act(profile, a)
+                revision = self.catchup.rev
+            # A confirmed viewer switch invalidates the revision, even when switching back to the same brand.
+            return self.catchup.scan(y, profile, a.get("seed", ""), expected_revision=revision)
+        if op == "subscribe":
+            profile = y.profile
+            result = y.subscribe(a["id"], bool(a["on"]))
+            if profile and result.get("subscribed") is False:
+                self.catchup.act(profile, {"action": "choose", "channel": a["id"], "on": False})
+                self.event.emit("catchUpChanged", json.dumps({"profile": profile["id"]}))
+            return result
         ops = {
             "status": lambda: dict(
                 y.profiles(),
@@ -820,7 +843,6 @@ class Backend(QObject):
             "subscriptions": lambda: (lambda r: dict(r, page=self.page(r["page"])))(y.subscriptions()),
             "library": lambda: self.page(y.library()),
             "like": lambda: y.like(a["id"], a["status"]),
-            "subscribe": lambda: y.subscribe(a["id"], bool(a["on"])),
             "mix": lambda: y.mix(a["id"], a.get("params", "")),
             "notify": lambda: y.notify(a["params"], a.get("level", "")),
             "saveOptions": lambda: y.save_options(a["id"]),
@@ -835,7 +857,9 @@ class Backend(QObject):
             "commentsProbe": lambda: y.comments_probe(a["id"]),  # measuring: a comment with replies, its shape
             "shortProbe": lambda: y.short_probe(a["id"]),  # measuring: a Short's subscription state, its shape
             "share": lambda: self.share(a["id"]),
-            "report": lambda: y.report(a["id"], a["cpn"], a["event"], float(a.get("position", 0)), float(a.get("duration", 0)), a.get("profile")),
+            "report": lambda: y.report(
+                a["id"], a["cpn"], a["event"], float(a.get("position", 0)), float(a.get("duration", 0)), a.get("profile")
+            ),
             "about": self.about,
             "home": lambda: self.home(a.get("token") or ""),
             "homeCached": self.home_cached,
@@ -891,7 +915,9 @@ class Backend(QObject):
             if net and not self.net.online:  # no internet: no waiting on a call that can't go out
                 answer(OFFLINE)
                 return
-            timer = threading.Timer(SLOW, slow) if net else None
+            # Catch up reports an incomplete foreground refresh inline; its check never opens the offline panel.
+            check_network = net and op != "catchUpScan"
+            timer = threading.Timer(SLOW, slow) if check_network else None
             if timer:
                 timer.daemon = True
                 timer.start()
@@ -913,7 +939,7 @@ class Backend(QObject):
                 out = {"error": "Couldn't reach YouTube." if "Connection" in type(err).__name__ else str(err) or err.__class__.__name__}
             if timer:
                 timer.cancel()
-            if net and isinstance(out, dict) and out.get("error") and not out.get("signedOut") and not self.net.check():
+            if check_network and isinstance(out, dict) and out.get("error") and not out.get("signedOut") and not self.net.check():
                 out = OFFLINE  # it failed for want of a connection: the app says so
             yttiming.note("call", op=op, ms=yttiming.ms(asked), queued=round((started - asked) * 1000))
             if op == "stream" and watch.play and isinstance(out, dict):

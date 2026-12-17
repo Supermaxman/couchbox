@@ -10,6 +10,7 @@ FocusScope {
     objectName: "guide"
     property var entries: []                  // [{key, label, browse}] (Settings is the last)
     property string section: "home"
+    property bool newSubscriptions: false
     readonly property string who: Y.profile ? Y.profile.name : "Guest"
     property bool pinned: false               // Settings: open beside the page, Settings marked
     readonly property color idleIcon: guide.open ? Y.text : "#b8b8b8"   // the rail's icons but the current page's: grey (open: white, with their names)
@@ -175,6 +176,18 @@ FocusScope {
                             color: entry.on ? Y.ink : Y.text
                             Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             font.family: Y.font; font.pixelSize: 30 * Y.u; font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            visible: guide.newSubscriptions && entry.modelData.key === "subscriptions"
+                            x: (guide.open ? 375 : 94) * Y.u; y: (guide.open ? 23 : 15) * Y.u
+                            width: (guide.open ? 68 : 16) * Y.u; height: (guide.open ? 32 : 16) * Y.u
+                            radius: 8 * Y.u
+                            color: guide.open ? (entry.on ? "#c4dfef" : "#203442") : "#81caff"
+                            Text {
+                                visible: guide.open; anchors.centerIn: parent; text: "New"
+                                font.family: Y.font; font.pixelSize: 22 * Y.u; font.weight: Font.Medium
+                                color: entry.on ? Y.ink : "#b5dfff"
+                            }
                         }
                         Rectangle {            // a divider between the groups
                             opacity: guide.open && (entry.index === guide.groupEnd1 || entry.index === guide.groupEnd2) ? 1 : 0

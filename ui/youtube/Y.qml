@@ -227,7 +227,7 @@ QtObject {
         const id = nextId++;
         if (op === "setting" || op === "settings" || op === "signOut" || op === "use")
             args = Object.assign({}, args, {viewer_epoch: viewerEpoch});
-        const feedCall = ["home", "homeCached", "browse", "more", "channel", "search", "suggest", "subscriptions", "library"].includes(op);
+        const feedCall = ["home", "homeCached", "browse", "more", "channel", "search", "suggest", "subscriptions", "catchUp", "catchUpScan", "library"].includes(op);
         if (feedCall) args = Object.assign({}, args, {feed_epoch: feedEpoch});
         waiting[id] = [done, fail, op, Date.now(), !!(args && args.quiet), viewerEpoch, feedCall ? feedEpoch : -1];
         backend.call(id, op, JSON.stringify(args || {}));
