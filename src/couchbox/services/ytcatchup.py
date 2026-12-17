@@ -16,31 +16,58 @@ class Incomplete(ValueError):
     """The response cannot establish which uploads belong before the previous head."""
 
 
-def _grid(response, tab, continuation):
-    """Read only a chronological subscription grid. Never harvest unrelated cards from a channel Home."""
+def _tab_channel(tab):
+    return yt.subscription_owner(yt.dig(tab, "endpoint", "browseEndpoint") or {})
+
+
+def _shelf_rows(section_list):
+    """YouTube's own one-channel Subscriptions view: untitled rows of three, newest first, and a Shorts row."""
+    if not isinstance(section_list, dict) or not isinstance(section_list.get("contents"), list):
+        raise Incomplete
+    items = []
+    for section in section_list["contents"]:
+        content = yt.dig(section, "shelfRenderer", "content") or {}
+        shelf = content.get("horizontalListRenderer") or content.get("gridRenderer")
+        if not isinstance(shelf, dict) or not isinstance(shelf.get("items"), list):
+            raise Incomplete
+        items += shelf["items"]
+    return {"items": items, "continuations": section_list.get("continuations") or []}
+
+
+def _grid(response, tab, continuation=""):
+    """Read only a chronological subscription feed. Never harvest unrelated cards from a channel Home.
+    continuation: "" for the first page, else the first page's kind ("filtered" or "grid")."""
     cid = tab["channelId"]
     scoped = tab["id"] == "FEsubscriptions" and yt.subscription_owner({"browseId": tab["id"], "params": tab["params"]}) == cid
-    if continuation:
+    filtered = continuation == "filtered"
+    if filtered:
+        grid = _shelf_rows((response.get("continuationContents") or {}).get("sectionListContinuation"))
+    elif continuation:
         cc = response.get("continuationContents") or {}
         grid = cc.get("gridContinuation") or cc.get("horizontalListContinuation")
     else:
         content = yt.dig(response, "contents", "tvBrowseRenderer", "content", "tvSurfaceContentRenderer", "content") or {}
         nav = next(yt._find(response.get("contents", {}), "tvSecondaryNavRenderer"), {})
         if nav:
-            tabs = (
+            tabs = [
                 t.get("tabRenderer", {})
                 for s in nav.get("sections", [])
                 for t in s.get("tvSecondaryNavSectionRenderer", {}).get("tabs", [])
-            )
+            ]
             selected = next((t for t in tabs if t.get("selected")), {})
-            if yt.subscription_owner(yt.dig(selected, "endpoint", "browseEndpoint") or {}) != cid:
-                raise Incomplete
             content = selected.get("content") or {}
             content = (content.get("tvSurfaceContentRenderer") or {}).get("content", content)
-        grid = content.get("gridRenderer")
+            # The TV answers a channel's own Subscriptions tab with an "All" tab that names no channel.
+            # The request's params chose the channel; an answer that lists channels ignored them.
+            filtered = scoped and bool(selected) and "sectionListRenderer" in content and not any(_tab_channel(t) for t in tabs)
+            if not filtered and _tab_channel(selected) != cid:
+                raise Incomplete
+        grid = None if filtered else content.get("gridRenderer")
         title = yt.text(yt.dig(grid, "header", "gridHeaderRenderer", "title")).casefold()
         ordered = ("latest uploads", "recently uploaded", "latest")
-        if grid is None:
+        if filtered:
+            grid = _shelf_rows(content["sectionListRenderer"])
+        elif grid is None:
             # Only a specifically identified upload grid is safe on a general UC channel page.
             grids = []
             for section in yt.dig(content, "sectionListRenderer", "contents") or []:
@@ -67,13 +94,14 @@ def _grid(response, tab, continuation):
         if card["type"] not in ("video", "live", "short"):
             raise Incomplete
         owner = card.get("channelId")
-        for browse in yt._find(row, "browseEndpoint"):
+        # YouTube's own channel view includes collaborations credited to a partner channel first.
+        for browse in () if filtered else yt._find(row, "browseEndpoint"):
             # Some renderers project the linked byline to plain text. Do not trust a filtered
             # endpoint when the raw card itself points at a different channel.
             linked = yt.subscription_owner(browse) if isinstance(browse, dict) else ""
             if linked and linked != cid:
                 raise Incomplete
-        if (owner and owner != cid) or (not owner and not scoped):
+        if not filtered and ((owner and owner != cid) or (not owner and not scoped)):
             raise Incomplete
         # A scheduled premiere has an ID too. Only a live overlay or a playable duration is eligible.
         scheduled = any(True for _ in yt._find(row, "upcomingEventData")) or any(
@@ -84,7 +112,7 @@ def _grid(response, tab, continuation):
         elif card["type"] == "short" or (not card["live"] and not yt.seconds(card["duration"])):
             card["type"] = "skip"
         cards.append(card)
-    return cards, token or ""
+    return cards, token or "", "filtered" if filtered else "grid"
 
 
 def read_feed(youtube, profile, tab, previous):
@@ -99,11 +127,11 @@ def read_feed(youtube, profile, tab, previous):
         body["params"] = tab["params"]
     # A pinned live stream can precede the new uploads on every page. Only an upload can stop that scan.
     boundary = {vid for vid, kind in (previous or {}).items() if kind == "video"}
-    items, tokens = {}, set()
+    items, tokens, kind = {}, set(), ""
     for _ in range(MAX_PAGES):
         raw = youtube.call("browse", body, cache=False, profile=profile)
         received = time.time()
-        page, more = _grid(raw, tab, bool(tokens))
+        page, more, kind = _grid(raw, tab, kind)
         for card in page:
             if card["live"]:
                 card["confirmed"] = received

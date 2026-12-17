@@ -346,3 +346,88 @@ def test_two_same_name_subscriptions_are_separate_and_missing_tab_is_not_replace
     assert {(c["channelId"], c["id"], c["new"]) for c in seeded["items"]} == {(CID, "a2", True), (OTHER, "stream", False)}
     refreshed = scan(TwoChannels(grid(["a2", "a"]), grid(["stream", "existing-upload"])))
     assert [(v["id"], v["new"]) for v in refreshed["items"]] == [("a2", True)]
+
+
+def byline(row, channel):
+    """A card credited to `channel` (a collaboration credits its partner first)."""
+    row["tileRenderer"]["onLongPressCommand"] = {
+        "showMenuCommand": {
+            "menu": {
+                "menuRenderer": {
+                    "items": [{"menuNavigationItemRenderer": {"navigationEndpoint": {"browseEndpoint": {"browseId": channel}}}}]
+                }
+            }
+        }
+    }
+    return row
+
+
+def shelves(rows, more="", continued=False, shorts=()):
+    """The TV's own one-channel Subscriptions answer, as YouTube sends it: an "All" tab naming no
+    channel, untitled rows of three newest first, a Shorts row after the first, and a token for older rows."""
+
+    def shelf(ids, title=""):
+        head = {"headerRenderer": {"shelfHeaderRenderer": {"title": {"simpleText": title}}}} if title else {}
+        items = [tile(*i) if isinstance(i, tuple) else i if isinstance(i, dict) else tile(i) for i in ids]
+        return {"shelfRenderer": {**head, "content": {"horizontalListRenderer": {"items": items}}}}
+
+    contents = [shelf(r) for r in rows]
+    if shorts:
+        reels = [tile(s) for s in shorts]
+        for reel in reels:
+            reel["tileRenderer"]["contentType"] = "TILE_CONTENT_TYPE_SHORTS"
+        contents.insert(1, shelf(reels, "Shorts"))
+    section = {"contents": contents, "continuations": [{"nextContinuationData": {"continuation": more}}] if more else []}
+    if continued:
+        return {"continuationContents": {"sectionListContinuation": section}}
+    tabs = [
+        {
+            "tabRenderer": {
+                "title": {"simpleText": "All"},
+                "selected": True,
+                "endpoint": {"browseEndpoint": {"browseId": "FEsubscriptions"}},
+                "content": {"tvSurfaceContentRenderer": {"content": {"sectionListRenderer": section}}},
+            }
+        },
+        {"tabRenderer": {"title": {"simpleText": "A-Z"}, "unselectable": True}},
+    ]
+    nav = {"sections": [{"tvSecondaryNavSectionRenderer": {"tabs": tabs}}]}
+    return {"contents": {"tvBrowseRenderer": {"content": {"tvSecondaryNavRenderer": nav}}}}
+
+
+def test_youtubes_own_channel_view_seeds_quietly_and_finds_later_uploads(tmp_path):
+    store = catch.CatchUp(tmp_path)
+    refresh(store)
+    store.act(PROFILE, {"action": "choose", "channel": CID, "on": True})
+    collab = byline(tile("collab"), OTHER)
+    first = refresh(store, shelves([["v3", "v2", collab], ["v1", ("streaming", "live"), "v0"]], more="older", shorts=["s1"]))
+    assert first["ready"] and [(it["id"], it["new"]) for it in first["items"]] == [("streaming", False)]
+    head = store.data[PROFILE["id"]]["channels"][CID]["head"]
+    assert [v for v, kind in head.items() if kind == "video"] == ["v3", "v2", "collab", "v1", "v0"]
+    later = refresh(store, shelves([["new", "v3", "v2"], [collab, "v1", "v0"]], more="older", shorts=["s2", "s1"]))
+    assert [(it["id"], it["new"]) for it in later["items"]] == [("new", True)]
+
+    # More new uploads than the first page: the older rows' page finds the previous head.
+    source = Source(shelves([["n4", "n3", "n2"]], more="page2"), shelves([["n1", "new", "v3"]], continued=True))
+    scan = store.scan(source, PROFILE)
+    assert source.calls[-1] == {"continuation": "page2"}
+    paged = store.act(PROFILE, {"action": "apply", **scan})
+    assert {it["id"] for it in paged["items"] if it["new"]} == {"n4", "n3", "n2", "n1", "new"}
+
+
+def test_an_answer_listing_channels_ignored_the_channel_filter(tmp_path):
+    whole = shelves([["v3", "v2", "v1"]])
+    whole["contents"]["tvBrowseRenderer"]["content"]["tvSecondaryNavRenderer"]["sections"][0]["tvSecondaryNavSectionRenderer"][
+        "tabs"
+    ].append(rail()["contents"]["tvSecondaryNavRenderer"]["sections"][0]["tvSecondaryNavSectionRenderer"]["tabs"][1])
+    with pytest.raises(catch.Incomplete):
+        catch.read_feed(Source(whole), PROFILE, TAB, None)
+    with pytest.raises(catch.Incomplete):  # not this channel's own tab
+        catch.read_feed(Source(shelves([["v1"]])), PROFILE, dict(TAB, params=""), None)
+    odd = shelves([["v1"]])
+    tab = odd["contents"]["tvBrowseRenderer"]["content"]["tvSecondaryNavRenderer"]["sections"][0]["tvSecondaryNavSectionRenderer"]["tabs"][
+        0
+    ]
+    tab["tabRenderer"]["content"]["tvSurfaceContentRenderer"]["content"]["sectionListRenderer"]["contents"].append({"messageRenderer": {}})
+    with pytest.raises(catch.Incomplete):
+        catch.read_feed(Source(odd), PROFILE, TAB, None)
