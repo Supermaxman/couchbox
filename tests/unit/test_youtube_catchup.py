@@ -1,6 +1,7 @@
 """Catch up is local to one YouTube viewer, with an explicit baseline and bounded, verified reads."""
 
 import base64
+import copy
 
 import pytest
 
@@ -413,6 +414,25 @@ def test_youtubes_own_channel_view_seeds_quietly_and_finds_later_uploads(tmp_pat
     assert source.calls[-1] == {"continuation": "page2"}
     paged = store.act(PROFILE, {"action": "apply", **scan})
     assert {it["id"] for it in paged["items"] if it["new"]} == {"n4", "n3", "n2", "n1", "new"}
+
+
+def test_a_channel_with_no_videos_yet_is_checked_not_unavailable(tmp_path):
+    """YouTube answers a channel that has never uploaded with an empty list (seen on a real account)."""
+    empty = shelves([])
+    tab = empty["contents"]["tvBrowseRenderer"]["content"]["tvSecondaryNavRenderer"]["sections"][0]["tvSecondaryNavSectionRenderer"][
+        "tabs"
+    ][0]
+    tab["tabRenderer"]["content"]["tvSurfaceContentRenderer"]["content"]["sectionListRenderer"] = {}
+    store = catch.CatchUp(tmp_path)
+    refresh(store)
+    store.act(PROFILE, {"action": "choose", "channel": CID, "on": True})
+    first = refresh(store, copy.deepcopy(empty))
+    assert first["ready"] and not first["unavailable"] and first["items"] == []
+    later = refresh(store, shelves([["v1"]]))
+    assert [(it["id"], it["new"]) for it in later["items"]] == [("v1", True)]
+    # Once the channel has videos, an empty answer is a gap: it says so and keeps what was new.
+    gap = refresh(store, copy.deepcopy(empty))
+    assert gap["unavailable"] and [it["id"] for it in gap["items"]] == ["v1"]
 
 
 def test_an_answer_listing_channels_ignored_the_channel_filter(tmp_path):

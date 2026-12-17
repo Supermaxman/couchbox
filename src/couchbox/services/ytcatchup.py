@@ -66,7 +66,8 @@ def _grid(response, tab, continuation=""):
         title = yt.text(yt.dig(grid, "header", "gridHeaderRenderer", "title")).casefold()
         ordered = ("latest uploads", "recently uploaded", "latest")
         if filtered:
-            grid = _shelf_rows(content["sectionListRenderer"])
+            # A channel that has never uploaded answers with an empty list: nothing yet, not a gap.
+            grid = _shelf_rows(content["sectionListRenderer"] or {"contents": []})
         elif grid is None:
             # Only a specifically identified upload grid is safe on a general UC channel page.
             grids = []
