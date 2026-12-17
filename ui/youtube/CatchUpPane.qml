@@ -141,6 +141,12 @@ FocusScope {
         y: 105 * Y.u; width: Math.min(790 * Y.u, parent.width); height: parent.height - y
         visible: pane.choosing; clip: true; interactive: false; keyNavigationEnabled: true
         model: pane.pickerRows
+        // A long subscription list scrolls with a row's room below the focus, never flush with the screen's edge.
+        highlightRangeMode: ListView.ApplyRange
+        preferredHighlightBegin: 0
+        preferredHighlightEnd: height - 78 * Y.u
+        bottomMargin: 78 * Y.u
+        highlightMoveDuration: 180
         function toggle() {
             if (pane.saving) return;
             const row = pane.choices[currentIndex];
