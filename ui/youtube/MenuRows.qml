@@ -147,19 +147,12 @@ Item {
                 border.color: r.on ? "#50000000" : "#66ffffff"
                 border.width: 2 * Y.u
             }
-            Rectangle {                        // YouTube TV checkbox (Repeat, Autoplay, Stats for nerds)
+            Checkbox {                         // Repeat, Autoplay, Stats for nerds
                 visible: !!r.modelData.toggle
                 anchors { right: parent.right; rightMargin: 30 * Y.u; verticalCenter: parent.verticalCenter }
-                width: 32 * Y.u; height: width; radius: 6 * Y.u
-                color: r.modelData.on ? r.ink : "transparent"
-                border.color: r.ink
-                border.width: 3 * Y.u
-                Icon {
-                    visible: !!r.modelData.on
-                    anchors.centerIn: parent
-                    name: "check"; size: 24 * Y.u; weight: 2.6
-                    color: r.on ? Y.text : Y.ink
-                }
+                checked: !!r.modelData.on
+                ink: r.ink
+                tick: r.on ? Y.text : Y.ink
             }
             Icon {
                 visible: !r.modelData.toggle && (!!r.modelData.checked || !!r.modelData.trailing || !!r.modelData.chevron)

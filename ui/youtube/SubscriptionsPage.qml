@@ -18,6 +18,7 @@ FocusScope {
     property var local: ({})
     property var cards: []
     property bool checking: false
+    property bool channelLoading: false        // a channel's videos on the way into an empty feed
     property bool saving: false
     property bool failed: false
     property bool verified: false
@@ -127,11 +128,14 @@ FocusScope {
         if (i === picked && feed.count) return;
         picked = i;
         const c = channels[i];
-        if (!c || c.catchUp) return;
-        if (!c.id || c.all) { if (allPage) feed.setPage(allPage); return; }
+        if (!c) return;
+        // Catch up hides the feed: empty it, so it never shows the last page again when it comes back
+        if (c.catchUp) { feed.setPage({shelves: []}); channelLoading = false; return; }
+        if (!c.id || c.all) { channelLoading = false; if (allPage) feed.setPage(allPage); return; }
         const request = pageRequest;
-        Y.call("channel", {id: c.id, params: c.params || ""}, r => { if (page.picked === i && request === pageRequest) feed.setPage(r); },
-               e => { if (page.picked === i && request === pageRequest) Y.toast(e); });
+        if (!feed.count) channelLoading = true;
+        Y.call("channel", {id: c.id, params: c.params || ""}, r => { if (page.picked === i && request === pageRequest) { channelLoading = false; feed.setPage(r); } },
+               e => { if (page.picked === i && request === pageRequest) { channelLoading = false; Y.toast(e); } });
     }
     // Left off the feed's first card comes back to the channels (Main asks: toGuide() is shared)
     readonly property bool feedFocused: feed.activeFocus || catchPane.activeFocus
@@ -150,6 +154,13 @@ FocusScope {
         rowGap: 96 * Y.u                       // YouTube's grid here: rows 591 px apart
         onAtTop: {}
         onOpen: it => Y.open(it)
+    }
+    LoadingFeed {
+        visible: page.channelLoading && !page.catching
+        x: 0; y: 175 * Y.u
+        width: parent.width
+        height: parent.height - y
+        indent: page.feedX
     }
     Rectangle {                                // the feed passes under the channels
         x: 0; y: 0; width: 600 * Y.u; height: parent.height

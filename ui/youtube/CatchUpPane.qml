@@ -168,10 +168,11 @@ FocusScope {
                 text: parent.modelData.title; elide: Text.ElideRight
                 font.family: Y.font; font.pixelSize: 30 * Y.u; color: parent.selected ? Y.ink : Y.text
             }
-            Text {
-                anchors { right: parent.right; rightMargin: 25 * Y.u; verticalCenter: parent.verticalCenter }
-                text: (parent.modelData.id ? !!(pane.catchUpState.chosen || {})[parent.modelData.id] : pane.catchUpState.guide) ? "On" : "Off"
-                font.family: Y.font; font.pixelSize: 26 * Y.u; color: parent.selected ? Y.ink : Y.dim
+            Checkbox {
+                anchors { right: parent.right; rightMargin: 30 * Y.u; verticalCenter: parent.verticalCenter }
+                checked: parent.modelData.id ? !!(pane.catchUpState.chosen || {})[parent.modelData.id] : !!pane.catchUpState.guide
+                ink: parent.selected ? Y.ink : Y.text
+                tick: parent.selected ? Y.text : Y.ink
             }
         }
     }
