@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.0](https://github.com/Supermaxman/couchbox/compare/v0.38.3...v0.39.0) (2026-12-17)
+
+
+### New
+
+* **youtube:** catch up on new videos and live streams from chosen channels ([#233](https://github.com/Supermaxman/couchbox/issues/233)) ([39b48c6](https://github.com/Supermaxman/couchbox/commit/39b48c6d42022e89ba89f60ef3ac63cc6b7c9a88))
+
 ## [0.38.3](https://github.com/Supermaxman/couchbox/compare/v0.38.2...v0.38.3) (2026-12-14)
 
 
