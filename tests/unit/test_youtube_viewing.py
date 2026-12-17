@@ -757,3 +757,94 @@ def test_channel_page_scrolls_videos_into_view_and_preserves_state(demo_window, 
     assert not detail()["hero"] and not detail()["scrolled"] and detail()["inFeed"]
     assert feed.y() == pytest.approx(205.0 * u)
     wait_for(lambda: card_fully_visible(channel))
+
+
+def test_pending_catch_up_cannot_cross_brand_switch_or_parked_history(native, monkeypatch):
+    from test_youtube_catchup import CID, grid, rail
+
+    backend = native()
+    old_epoch = use(backend, PRIMARY)["feed_epoch"]
+    pending, resume = threading.Event(), threading.Event()
+
+    def browse(ep, body, cache, profile):
+        assert ep == "browse" and not cache and profile["id"] == PRIMARY
+        if body == {"browseId": "FEsubscriptions"}:
+            return rail()
+        pending.set()
+        assert resume.wait(3)
+        return grid(["stale-upload"])
+
+    history = []
+    monkeypatch.setattr(backend.yt, "call", browse)
+    monkeypatch.setattr(backend.yt, "send_watch_report", lambda profile, *report: history.append((profile["id"], report)))
+
+    def act(action, **args):
+        return backend.run("catchUp", dict(profile=PRIMARY, action=action, feed_epoch=old_epoch, **args))
+
+    scan = backend.run("catchUpScan", {"profile": PRIMARY, "feed_epoch": old_epoch})
+    act("apply", **scan)
+    act("choose", channel=CID, on=True)
+    with ThreadPoolExecutor(1) as pool:
+        scan = pool.submit(backend.run, "catchUpScan", {"profile": PRIMARY, "seed": CID, "feed_epoch": old_epoch})
+        try:
+            assert pending.wait(3)
+            settings = use(backend, BRAND)
+            assert backend.yt.profile["id"] == BRAND and settings["hide_shorts"] is True
+            assert not backend.run("catchUp", {"profile": BRAND, "action": "read"})["chosen"]
+            snapshots = [{"profile": PRIMARY, "id": "parked", "cpn": "session", "event": "stop", "position": 42, "duration": 90}]
+            backend.finishViewerHistory(settings["viewer_epoch"], json.dumps(snapshots))
+            backend.reports.submit(lambda: None).result(timeout=3)
+            assert history == [(PRIMARY, ("parked", "session", "stop", 42, 90))]
+            use(backend, PRIMARY)
+        finally:
+            resume.set()
+        assert scan.result(timeout=3) == {}
+    with pytest.raises(ValueError, match="changed"):
+        act("hide", ids=["stale-upload"])
+    restored = backend.run("catchUp", {"action": "read", "profile": PRIMARY})
+    assert list(restored["chosen"]) == [CID] and not restored["items"] and not restored["ready"]
+
+
+def test_leaving_catch_up_for_a_channel_shows_placeholders_where_its_videos_land(demo_window, monkeypatch):
+    """Catch up hides the feed while it still holds All: a channel picked next must never show All's
+    cards, and its placeholders sit where its untitled rows of videos then appear."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtQuick import QQuickItem
+
+    win, backend, _, wait_for, press = demo_window
+    release, real = threading.Event(), backend.yt.channel
+
+    def channel(cid, params=""):
+        assert release.wait(5)
+        page = real(cid, params)
+        for shelf in page["shelves"]:
+            shelf["title"] = ""  # YouTube's own channel view: rows of three without titles
+        return page
+
+    monkeypatch.setattr(backend.yt, "channel", channel)
+
+    def tops(root, card):
+        out = []
+        for child in root.childItems():
+            if child.isVisible():
+                if card(child):
+                    out.append(child.mapToScene(QPointF()).y())
+                out += tops(child, card)
+        return out
+
+    win.openTarget("subscriptions")
+    wait_for(lambda: win.findChild(QQuickItem, "subscriptions") is not None)
+    page = win.findChild(QQuickItem, "subscriptions")
+    wait_for(lambda: page.property("loaded") and win.focusState().toVariant()["detail"]["rows"] > 0)
+    press(Qt.Key_Down)
+    wait_for(lambda: page.property("catching"))
+    press(Qt.Key_Down)
+    wait_for(lambda: not page.property("catching") and page.property("channelLoading"))
+    placeholders = page.findChild(QQuickItem, "channelLoading")
+    assert placeholders.isVisible() and win.focusState().toVariant()["detail"]["rows"] == 0  # nothing of All's
+    placeholder_top = min(tops(placeholders, lambda c: c.metaObject().className() == "QQuickRectangle" and c.height() > 100))
+    release.set()
+    wait_for(lambda: not page.property("channelLoading") and win.focusState().toVariant()["detail"]["rows"] > 0)
+    card_top = min(tops(page, lambda c: c.property("item") is not None and c.height() > 100))
+    assert not placeholders.isVisible()
+    assert abs(card_top - placeholder_top) <= 2

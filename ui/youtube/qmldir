@@ -37,3 +37,5 @@ NetworkPanel 1.0 NetworkPanel.qml
 CaptionOverlay 1.0 CaptionOverlay.qml
 CaptionSizePicker 1.0 CaptionSizePicker.qml
 LoadingFeed 1.0 LoadingFeed.qml
+CatchUpPane 1.0 CatchUpPane.qml
+Checkbox 1.0 Checkbox.qml

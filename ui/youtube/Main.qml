@@ -260,6 +260,7 @@ ApplicationWindow {
             return;
         }
         if (section === "search" && searchL.item && searchL.item.back()) return;
+        if (section === "subscriptions" && subscriptionsL.item && subscriptionsL.item.back()) return;
         if (section === "search") { choose("home"); guide.forceActiveFocus(); return; }
         guide.forceActiveFocus();
     }
@@ -361,7 +362,10 @@ ApplicationWindow {
             stack.clear(StackView.Immediate); choose("library");
             if (Y.signedIn) push(listC, {title: "History", browseId: "FEhistory"});
         }
-        else if (k === "home" || tabs[k] || k === "settings" || k === "subscriptions" || k === "library") { stack.clear(StackView.Immediate); choose(k); focusPage(); }
+        else if (k === "home" || tabs[k] || k === "settings" || k === "subscriptions" || k === "library") {
+            stack.clear(StackView.Immediate); choose(k); focusPage();
+            if (k === "subscriptions" && Y.signedIn) pg(subscriptionsL).refresh();
+        }
         else if (k === "profiles") { pickedAtStart = false; showProfiles(); }
         else if (k === "as") win.use(rest === "guest" ? "" : rest, "home");   // watch as a profile (the box check)
         else if (k === "shorts") { stack.clear(StackView.Immediate); push(shortsC, {startId: rest}); }
@@ -406,8 +410,14 @@ ApplicationWindow {
             } else if (name === "signInExpired") {
                 // nothing to say unless the sign-in page is up (it shows it)
             } else if (name === "signedOut") {
-                if (Y.profile && Y.profile.account === d.account) { win.viewerReady = false; win.clearViewerQueue(); }
+                if (Y.profile && Y.profile.account === d.account) {
+                    win.viewerReady = false;
+                    win.clearViewerQueue();
+                    if (subscriptionsL.item) subscriptionsL.item.signedOut();
+                }
                 toast.show((d.name || "An account") + " was signed out of YouTube. Sign in again from Who's watching.");
+            } else if (name === "catchUpChanged") {
+                if (Y.profile && Y.profile.id === d.profile && subscriptionsL.item) subscriptionsL.item.act("read", {});
             } else if (name === "network") {
                 Y.online = !!d.online;
                 if (!d.online) network.show(win.activeFocusItem);
@@ -498,7 +508,9 @@ ApplicationWindow {
                      sourceComponent: SearchPage {} }
             MessagePage { id: message; objectName: "message"; anchors.fill: parent; visible: !Y.signedIn && (win.section === "subscriptions" || win.section === "library") }
             Loader { id: subscriptionsL; anchors.fill: parent; active: false; visible: win.section === "subscriptions" && Y.signedIn
-                     sourceComponent: SubscriptionsPage { objectName: "subscriptions" } }
+                     sourceComponent: SubscriptionsPage { objectName: "subscriptions"
+                         foreground: subscriptionsL.visible && !win.picking && !stack.depth && !guide.activeFocus && (win.active || win.shot)
+                     } }
             Loader { id: settingsL; anchors.fill: parent; active: false; visible: win.section === "settings"
                      sourceComponent: SettingsPage {} }
             Loader { id: libraryL; anchors.fill: parent; active: false; visible: win.section === "library" && Y.signedIn
@@ -513,6 +525,7 @@ ApplicationWindow {
         }
         Guide {
             id: guide
+            newSubscriptions: !!(Y.signedIn && !win.picking && subscriptionsL.item && subscriptionsL.item.newInGuide)
             height: parent.height
             section: win.headerSearch ? "search" : win.section
             visible: !win.picking && (!stack.depth || !!win.headerSearch)
@@ -520,7 +533,10 @@ ApplicationWindow {
             onChosen: key => win.choose(key)
             onEnter: {
                 if (guide.keyAt(guide.cur) === "shorts") { win.shortsFromGuide = true; Y.open({type: "shorts", id: "-"}); }
-                else win.focusPage();
+                else {
+                    win.focusPage();
+                    if (win.section === "subscriptions" && Y.signedIn) pg(subscriptionsL).refresh();
+                }
             }
             onOpenChanged: Y.pushed = open
             onActiveFocusChanged: Y.dimmed = activeFocus
@@ -566,7 +582,8 @@ ApplicationWindow {
         id: cardMenu
         anchors.fill: parent
         onPicked: (k, it) => {
-            if (k === "next") { Y.queue = [it].concat(Y.queue); toast.show("Plays next: " + it.title); }
+            if (k === "catchUpHide" && subscriptionsL.item) subscriptionsL.item.hide(it);
+            else if (k === "next") { Y.queue = [it].concat(Y.queue); toast.show("Plays next: " + it.title); }
             else if (k === "queue") { Y.queue = Y.queue.concat([it]); toast.show("Added to the queue (" + Y.queue.length + ")"); }
             else if (k === "channel") win.push(channelC, {channelId: it.channelId});   // (the rest: the menu itself)
         }

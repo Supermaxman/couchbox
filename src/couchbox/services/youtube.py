@@ -22,6 +22,8 @@ Signed out ("guest"), YouTube's TV Home is only a "sign in" note; home() fills i
 shelves of the guide's tabs. Streams are ytstream.py (yt-dlp). --demo: Demo, made-up data.
 """
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -1267,12 +1269,15 @@ def parse_subscriptions(resp: dict[str, Any]) -> dict[str, Any]:
         title = text(sr.get("title"))
         for t in sr.get("tabs") or []:
             tr = t.get("tabRenderer") or {}
-            e = endpoint(tr.get("endpoint"))
+            command = tr.get("endpoint") or {}
+            e = endpoint(command)
+            browse = (command.get("innertubeCommand") or command).get("browseEndpoint") or {}
             ch = {
                 "title": text(tr.get("title")),
                 "thumb": avatar(thumb(tr.get("thumbnail"), 88)),
                 "id": e.get("id", ""),
-                "params": e.get("params", ""),
+                "params": browse.get("params", "") or e.get("params", ""),
+                "channelId": subscription_owner(browse),
                 "section": "",
                 "new": "NEW" in json.dumps(tr.get("presentationStyle") or tr.get("badge") or ""),
             }
@@ -1293,6 +1298,27 @@ def parse_subscriptions(resp: dict[str, Any]) -> dict[str, Any]:
     page = page or {"shelves": [], "more": ""}
     page.update({"nudge": None, "header": None})
     return {"channels": channels, "page": page}
+
+
+def subscription_owner(browse: dict) -> str:
+    """Identity is distinct from navigation: a filtered FEsubscriptions tab can carry its UC inside params."""
+    bid = browse.get("browseId", "")
+    if re.fullmatch(r"UC[\w-]{22}", bid, re.ASCII):
+        return bid
+    if bid != "FEsubscriptions" or not browse.get("params"):
+        return ""
+    encoded = urllib.parse.unquote(browse["params"])
+    try:
+        raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error):
+        return ""
+    ids = set(re.findall(rb"UC[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])", raw))
+    if len(ids) == 1:
+        candidate = ids.pop()
+        # A 24-byte protobuf string. Incidental UC text in a longer field cannot identify the tab.
+        if b"\x18" + candidate in raw:
+            return candidate.decode("ascii")
+    return ""
 
 
 def tracking(resp: dict[str, Any]) -> dict[str, str]:
@@ -1509,9 +1535,16 @@ class YouTube:
         return data
 
     def call(
-        self, ep: str, body: dict[str, Any], cache: bool = True, as_client: dict | None = None, *, keep_tracking: bool = False
+        self,
+        ep: str,
+        body: dict[str, Any],
+        cache: bool = True,
+        as_client: dict | None = None,
+        *,
+        keep_tracking: bool = False,
+        profile: dict | None = None,
     ) -> dict[str, Any]:
-        prof = self.profile
+        prof = self.profile if profile is None else profile
         key = json.dumps([prof.get("id", ""), self.restricted, ep, body, as_client], sort_keys=True)
         hit = self.cache.get(key)
         if cache and hit and time.time() - hit[0] < CACHE_SECONDS:
@@ -2328,7 +2361,17 @@ class Demo(YouTube):
         self.need_profile("see your subscriptions")
         chans = [{"title": "All", "thumb": "", "id": "", "params": "", "section": "", "new": False}]
         for k, (cid, name, _h, _s) in enumerate(DEMO_CHANNELS):
-            chans.append({"title": name, "thumb": "", "id": cid, "params": "", "section": "A-Z" if k == 3 else "", "new": k % 2 == 0})
+            chans.append(
+                {
+                    "title": name,
+                    "thumb": "",
+                    "id": cid,
+                    "channelId": cid,
+                    "params": "",
+                    "section": "A-Z" if k == 3 else "",
+                    "new": k % 2 == 0,
+                }
+            )
         grid = self._shelf("", 12, n=9)
         grid["grid"] = True
         return {"channels": chans, "page": {"shelves": [self._shelf("Most relevant", 2), grid], "more": "", "nudge": None, "header": None}}

@@ -43,6 +43,8 @@ FocusScope {
             return o;
         }
         if (mode === "share") return o;
+        if (item.catchUpProfile && Y.profile && item.catchUpProfile === Y.profile.id)
+            o.push({key: "catchUpHide", label: "Hide from Catch up", icon: "not-interested"});
         if (video && item.type !== "short") {
             o.push({key: "next", label: "Play next", icon: "next"});
             o.push({key: "queue", label: "Add to queue", icon: "list"});
@@ -189,7 +191,7 @@ FocusScope {
                    e => Y.toast(e));
             return;
         }
-        if (o.key === "next" || o.key === "queue" || o.key === "channel") { close(); picked(o.key, it); return; }
+        if (o.key === "catchUpHide" || o.key === "next" || o.key === "queue" || o.key === "channel") { close(); picked(o.key, it); return; }
         if (o.key === "later") {
             if (needAccount("save videos")) return;
             close();
