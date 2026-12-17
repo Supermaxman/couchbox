@@ -156,7 +156,9 @@ FocusScope {
         onOpen: it => Y.open(it)
     }
     LoadingFeed {
+        objectName: "channelLoading"
         visible: page.channelLoading && !page.catching
+        headers: false
         x: 0; y: 175 * Y.u
         width: parent.width
         height: parent.height - y

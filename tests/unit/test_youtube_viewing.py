@@ -803,3 +803,48 @@ def test_pending_catch_up_cannot_cross_brand_switch_or_parked_history(native, mo
         act("hide", ids=["stale-upload"])
     restored = backend.run("catchUp", {"action": "read", "profile": PRIMARY})
     assert list(restored["chosen"]) == [CID] and not restored["items"] and not restored["ready"]
+
+
+def test_leaving_catch_up_for_a_channel_shows_placeholders_where_its_videos_land(demo_window, monkeypatch):
+    """Catch up hides the feed while it still holds All: a channel picked next must never show All's
+    cards, and its placeholders sit where its untitled rows of videos then appear."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtQuick import QQuickItem
+
+    win, backend, _, wait_for, press = demo_window
+    release, real = threading.Event(), backend.yt.channel
+
+    def channel(cid, params=""):
+        assert release.wait(5)
+        page = real(cid, params)
+        for shelf in page["shelves"]:
+            shelf["title"] = ""  # YouTube's own channel view: rows of three without titles
+        return page
+
+    monkeypatch.setattr(backend.yt, "channel", channel)
+
+    def tops(root, card):
+        out = []
+        for child in root.childItems():
+            if child.isVisible():
+                if card(child):
+                    out.append(child.mapToScene(QPointF()).y())
+                out += tops(child, card)
+        return out
+
+    win.openTarget("subscriptions")
+    wait_for(lambda: win.findChild(QQuickItem, "subscriptions") is not None)
+    page = win.findChild(QQuickItem, "subscriptions")
+    wait_for(lambda: page.property("loaded") and win.focusState().toVariant()["detail"]["rows"] > 0)
+    press(Qt.Key_Down)
+    wait_for(lambda: page.property("catching"))
+    press(Qt.Key_Down)
+    wait_for(lambda: not page.property("catching") and page.property("channelLoading"))
+    placeholders = page.findChild(QQuickItem, "channelLoading")
+    assert placeholders.isVisible() and win.focusState().toVariant()["detail"]["rows"] == 0  # nothing of All's
+    placeholder_top = min(tops(placeholders, lambda c: c.metaObject().className() == "QQuickRectangle" and c.height() > 100))
+    release.set()
+    wait_for(lambda: not page.property("channelLoading") and win.focusState().toVariant()["detail"]["rows"] > 0)
+    card_top = min(tops(page, lambda c: c.property("item") is not None and c.height() > 100))
+    assert not placeholders.isVisible()
+    assert abs(card_top - placeholder_top) <= 2

@@ -9,6 +9,7 @@ Item {
     property int rows: 2
     property int cols: 3
     property bool tiles: false                 // Library: coloured tile row at the top
+    property bool headers: true                // a bar for each row's title (Subscriptions' channel rows have none)
     clip: true
 
     property real pulse: 1
@@ -46,7 +47,7 @@ Item {
                 readonly property real w: index === 0 && !skel.tiles ? skel.cardW : Y.cardW
                 readonly property real h: Math.round(w * 9 / 16)
                 spacing: 24 * Y.u
-                Rectangle { width: 220 * Y.u; height: 28 * Y.u; radius: height / 2; color: Y.raised }
+                Rectangle { visible: skel.headers; width: 220 * Y.u; height: 28 * Y.u; radius: height / 2; color: Y.raised }
                 Row {
                     spacing: Y.gap
                     Repeater {
