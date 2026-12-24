@@ -23,7 +23,9 @@ def phone():
     spec = importlib.util.spec_from_loader("phone", loader)
     m = importlib.util.module_from_spec(spec)
     loader.exec_module(m)
-    return m
+    m.phone_youtube.reset_state()
+    yield m
+    m.phone_youtube.reset_state()
 
 
 @pytest.fixture
@@ -467,7 +469,9 @@ def test_status_idle_home(server, monkeypatch):
         "activeMoment",
         "momentsCount",
         "hostname",
+        "features",
     }
+    assert data["features"] == ["youtube.search", "youtube.queue"]
     assert data["at"].endswith("Z")
     datetime.datetime.fromisoformat(data["at"].replace("Z", "+00:00"))
     assert data["ok"] is True
@@ -729,3 +733,355 @@ def test_read_active_window_runs_as_tv_user_when_root(phone, monkeypatch):
     assert phone.read_active_window() is None
     monkeypatch.setattr(phone.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "boom"))
     assert phone.read_active_window() is None
+
+
+# ------------------------------------------------------------------ YouTube search, suggest, and queue
+
+
+def test_status_features_hide_youtube_when_not_native_or_hidden(server, monkeypatch):
+    from couchbox import settings
+
+    phone, base = server
+    token = secrets.ensure_token()
+    monkeypatch.setattr(phone, "read_active_window", lambda timeout=phone.STATUS_TIMEOUT: {"shell": True})
+    monkeypatch.setattr(phone, "read_media_state", lambda timeout=1.0: None)
+
+    monkeypatch.setattr(phone.apps, "youtube_native", lambda config: False)
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200 and data["features"] == []
+
+    monkeypatch.setattr(phone.apps, "youtube_native", lambda config: True)
+    settings.update({"home.hidden": ["youtube"]})
+    code, _, data = get_json(base + "/status", {"X-Couchbox-Token": token})
+    assert code == 200 and data["features"] == []
+
+
+def test_youtube_suggest_and_search_guest_isolation_filtering_and_restricted(server, monkeypatch):
+    import urllib.parse
+
+    import requests
+
+    from couchbox import home, paths
+    from couchbox.services import youtube as yt_mod
+
+    phone, base = server
+    token = secrets.ensure_token()
+    headers = {"X-Couchbox-Token": token}
+    monkeypatch.setattr(phone, "used", lambda: pytest.fail("search/suggest counted as TV input"))
+    monkeypatch.setattr(phone.links, "open_link", lambda _: pytest.fail("search/suggest opened an app"))
+
+    # Unpaired requests are rejected with contract error shape
+    code, _, data = get_json(base + "/youtube/suggest?q=nasa")
+    assert code == 401 and data == {"ok": False, "result": "Not paired."}
+    code, _, data = get_json(base + "/youtube/search?q=nasa")
+    assert code == 401 and data == {"ok": False, "result": "Not paired."}
+
+    # Query length validation (1..100 characters)
+    for bad in ("", "   ", "a" * 101):
+        q = urllib.parse.urlencode({"q": bad})
+        assert get_json(f"{base}/youtube/suggest?{q}", headers)[0] == 400
+        assert get_json(f"{base}/youtube/search?{q}", headers)[0] == 400
+    assert get_json(f"{base}/youtube/search", headers)[0] == 400
+
+    created = []
+    search_calls = []
+    suggest_calls = []
+
+    class FakeYouTube:
+        def __init__(self, data_dir=None, hl="en", gl="US", client=None, timeout=None):
+            self.dir = data_dir
+            self.restricted = False
+            self.profile = {}
+            self.timeout = timeout
+            self.use_cache = True
+            self.pool = type("P", (), {"shutdown": lambda *a, **kw: None})()
+            self.s = type("S", (), {"close": lambda *a, **kw: None})()
+            created.append(self)
+
+        def remember_search(self, q):
+            pytest.fail("guest search must never record TV recent searches")
+
+        def suggest(self, q, timeout=None):
+            suggest_calls.append((self.restricted, q, timeout))
+            if q == "boom":
+                raise requests.Timeout("timed out")
+            return [f"{q} one", f" {q}\x00\nONE ", *[f"{q} {i}" for i in range(15)]]
+
+        def search(self, q):
+            search_calls.append((self.restricted, q))
+            if q == "boom":
+                raise yt_mod.YouTubeError("YouTube said 503", 503)
+            items = [
+                {
+                    "type": "video",
+                    "id": "vid00000001",
+                    "title": "NASA\x00\nLaunch",
+                    "lines": ["Space Channel", "1.2M views • 3 days ago"],
+                    "badges": ["4K"],
+                    "duration": "12:34",
+                    "live": False,
+                },
+                # duplicate ID should be skipped
+                {
+                    "type": "video",
+                    "id": "vid00000001",
+                    "title": "Duplicate",
+                    "lines": ["Space Channel"],
+                    "badges": [],
+                    "duration": "1:00",
+                    "live": False,
+                },
+                {
+                    "type": "live",
+                    "id": "vid00000002",
+                    "title": "Earth Live Cam",
+                    "lines": ["Orbit TV • 3.4K watching"],
+                    "badges": ["LIVE", "Broadcast", "Made for Kids", "Recently uploaded", "Current"],
+                    "duration": "",
+                    "live": True,
+                },
+                # Extremely long duration (> MAX_SECONDS) stays playable with seconds=None so queueing won't 400
+                {
+                    "type": "video",
+                    "id": "vid00000008",
+                    "title": "Ten Day Stream Archive",
+                    "lines": ["Archive TV • 90K views"],
+                    "badges": ["Radio"],
+                    "duration": "200:00:00",
+                    "live": False,
+                },
+                # Filtered out: channel, playlist, short, ad, paid, members, upcoming
+                {"type": "channel", "id": "UC0000000000000000000001", "title": "Chan", "lines": []},
+                {"type": "playlist", "id": "PL1234567890", "title": "List", "lines": []},
+                {"type": "short", "id": "vid00000003", "title": "Short", "lines": []},
+                {"type": "video", "id": "vid00000004", "title": "Ad", "lines": [], "badges": ["Sponsored"]},
+                {"type": "video", "id": "vid00000005", "title": "Movie", "lines": [], "pay": ["Buy or rent"]},
+                {"type": "video", "id": "vid00000006", "title": "VIP", "lines": [], "badges": ["Members only"]},
+                {"type": "video", "id": "vid00000007", "title": "Soon", "lines": [], "duration": "UPCOMING"},
+            ]
+            # Add >30 playable items to verify cap at 30
+            for i in range(35):
+                items.append(
+                    {
+                        "type": "video",
+                        "id": f"cap{i:08d}",
+                        "title": f"Extra {i}",
+                        "lines": ["Maker", "500 views • 1 week ago"],
+                        "badges": [],
+                        "duration": "1:05:00",
+                        "live": False,
+                    }
+                )
+            return {
+                "shelves": [
+                    {"title": "Shorts", "items": [{"type": "video", "id": "sht00000001", "title": "Short shelf", "lines": []}]},
+                    {"title": "Results", "items": items},
+                ]
+            }
+
+    monkeypatch.setattr(phone.phone_youtube.youtube, "YouTube", FakeYouTube)
+
+    tv_yt_dir = home.tv_home() / ".local/share/couchbox-yt"
+    assert not tv_yt_dir.exists()
+
+    # Missing settings.json -> restricted=False, never creates TV user's YouTube folder
+    code, _, data = get_json(base + "/youtube/search?q=nasa+live", headers)
+    assert code == 200 and data["ok"] is True and data["restricted"] is False
+    assert len(data["results"]) == 30
+    assert data["results"][0] == {
+        "id": "vid00000001",
+        "title": "NASA Launch",
+        "channel": "Space Channel",
+        "seconds": 754,
+        "live": False,
+        "published": "3 days ago",
+        "views": "1.2M views",
+    }
+    assert data["results"][1] == {
+        "id": "vid00000002",
+        "title": "Earth Live Cam",
+        "channel": "Orbit TV",
+        "seconds": None,
+        "live": True,
+        "published": None,
+        "views": "3.4K watching",
+    }
+    assert data["results"][2] == {
+        "id": "vid00000008",
+        "title": "Ten Day Stream Archive",
+        "channel": "Archive TV",
+        "seconds": None,
+        "live": False,
+        "published": None,
+        "views": "90K views",
+    }
+    assert phone.phone_youtube.validate_video(data["results"][2])[1] is None
+    assert all(
+        r["id"] not in ("vid00000003", "vid00000004", "vid00000005", "vid00000006", "vid00000007", "sht00000001") for r in data["results"]
+    )
+    assert not tv_yt_dir.exists()
+    assert created[0].dir.startswith(str(paths.run() / "phone"))
+    assert created[0].profile == {}
+    assert created[0].use_cache is False
+
+    # Cached repeat does not re-hit InnerTube
+    assert get_json(base + "/youtube/search?q=NASA+LIVE", headers)[0] == 200
+    assert len(search_calls) == 1
+
+    # Enabling Restricted mode in TV settings.json takes effect immediately on the next request
+    tv_yt_dir.mkdir(parents=True)
+    settings_file = tv_yt_dir / "settings.json"
+    settings_file.write_text(json.dumps({"restricted": True}))
+    before_files = sorted(p.name for p in tv_yt_dir.iterdir())
+    code, _, data = get_json(base + "/youtube/search?q=nasa+live", headers)
+    assert code == 200 and data["restricted"] is True
+    assert search_calls[-1] == (True, "nasa live")
+    assert sorted(p.name for p in tv_yt_dir.iterdir()) == before_files  # never writes into tv's YouTube dir
+
+    # Corrupt / wrong-type settings.json fails closed to Restricted=True
+    settings_file.write_text("{not valid json")
+    code, _, data = get_json(base + "/youtube/search?q=corrupt+check", headers)
+    assert code == 200 and data["restricted"] is True
+    settings_file.write_text(json.dumps({"restricted": "no"}))
+    code, _, data = get_json(base + "/youtube/search?q=badtype+check", headers)
+    assert code == 200 and data["restricted"] is True
+
+    # Suggest: deduped, control chars stripped, capped at 10, cached
+    settings_file.write_text(json.dumps({"restricted": False}))
+    code, _, data = get_json(base + "/youtube/suggest?q=nasa", headers)
+    assert code == 200 and data["ok"] is True and len(data["suggestions"]) == 10
+    assert data["suggestions"][0] == "nasa one" and data["suggestions"][1] == "nasa 0"
+    assert get_json(base + "/youtube/suggest?q=NASA", headers)[0] == 200
+    assert len(suggest_calls) == 1
+
+    # Upstream errors answer 503 and are not cached
+    assert get_json(base + "/youtube/suggest?q=boom", headers)[0] == 503
+    assert get_json(base + "/youtube/search?q=boom", headers)[0] == 503
+    assert get_json(base + "/youtube/search?q=boom", headers)[0] == 503
+    assert sum(1 for _, q in search_calls if q == "boom") == 2
+
+    # Separate rate limits from /send
+    monkeypatch.setattr(phone.phone_youtube, "SEARCH_LIMIT", 1)
+    phone.phone_youtube.reset_state()
+    assert get_json(base + "/youtube/search?q=one", headers)[0] == 200
+    assert get_json(base + "/youtube/search?q=two", headers)[0] == 429
+    monkeypatch.setattr(phone.links, "open_link", lambda text: phone.links.Result(True, "Playing", "youtube"))
+    monkeypatch.setattr(phone, "used", lambda: None)
+    assert post(base + "/send", {"url": "https://youtu.be/dQw4w9WgXcQ"}, token)[0] == 200
+
+    # Disabled when YouTube tile is not native
+    monkeypatch.setattr(phone.apps, "youtube_native", lambda config: False)
+    assert get_json(base + "/youtube/suggest?q=nasa", headers)[0] == 409
+    assert get_json(base + "/youtube/search?q=nasa", headers)[0] == 409
+
+
+def test_youtube_queue_endpoints_validation_limits_and_ipc(server, monkeypatch):
+    phone, base = server
+    token = secrets.ensure_token()
+    headers = {"X-Couchbox-Token": token}
+    session = "a" * 32
+    rid = "b" * 32
+    entry = "c" * 32
+    monkeypatch.setattr(phone, "used", lambda: pytest.fail("queue endpoint counted as TV input"))
+    monkeypatch.setattr(phone.links, "open_link", lambda _: pytest.fail("queue endpoint opened an app"))
+
+    assert get_json(base + "/youtube/queue")[0] == 401
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"})[0] == 401
+
+    # NotRunning: GET returns 200 empty queue; POST returns 409 with empty queue body
+    monkeypatch.setattr(phone.appctl, "call", lambda site, req, timeout=3: (_ for _ in ()).throw(phone.appctl.NotRunning(site)))
+    code, _, data = get_json(base + "/youtube/queue", headers)
+    assert code == 200 and data["ok"] is True and data["session"] is None and data["canEdit"] is False
+    assert data["current"] is None and data["entries"] == [] and isinstance(data["reason"], str) and data["reason"]
+    code, data = post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)
+    assert code == 409 and data["ok"] is False and data["session"] is None and data["entries"] == [] and data["result"]
+
+    # Socket failure / timeout -> 503
+    monkeypatch.setattr(phone.appctl, "call", lambda site, req, timeout=3: (_ for _ in ()).throw(OSError("timeout")))
+    assert get_json(base + "/youtube/queue", headers)[0] == 503
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)[0] == 503
+
+    # Validation checks on POST /youtube/queue
+    seen = []
+
+    def fake_appctl(site, req, timeout=3):
+        assert site == "yt" and 0 < timeout <= 5
+        seen.append(req)
+        if req["op"] == "queueRead":
+            return {"ok": True, "session": session, "canEdit": True, "reason": None, "current": None, "entries": []}
+        return {
+            "ok": True,
+            "result": "Added to the YouTube queue.",
+            "session": session,
+            "canEdit": True,
+            "reason": None,
+            "current": None,
+            "entries": [],
+        }
+
+    monkeypatch.setattr(phone.appctl, "call", fake_appctl)
+    assert send(base + "/youtube/queue", b"{}", token, "text/plain")[0] == 415
+    assert send(base + "/youtube/queue", b"x" * (phone.phone_youtube.QUEUE_BODY + 1), token)[0] == 413
+    assert send(base + "/youtube/queue", b"{bad", token)[0] == 400
+    assert post(base + "/youtube/queue", {"session": "short", "requestId": rid, "op": "clear"}, token)[0] == 400
+    assert post(base + "/youtube/queue", {"session": session, "requestId": "bad", "op": "clear"}, token)[0] == 400
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "nope"}, token)[0] == 400
+    assert (
+        post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "add", "video": {"id": "short", "title": "x"}}, token)[0]
+        == 400
+    )
+    assert (
+        post(
+            base + "/youtube/queue",
+            {"session": session, "requestId": rid, "op": "add", "video": {"id": "vid00000001", "title": "x", "seconds": True}},
+            token,
+        )[0]
+        == 400
+    )
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "remove", "entry": "bad"}, token)[0] == 400
+    assert (
+        post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "move", "entry": entry, "before": "bad"}, token)[0]
+        == 400
+    )
+    assert seen == []
+
+    # Sanitization of title/channel and live->seconds=None on add
+    code, res = post(
+        base + "/youtube/queue",
+        {
+            "session": session,
+            "requestId": rid,
+            "op": "add",
+            "video": {
+                "id": "vid00000001",
+                "title": "A\x00\n" + "x" * 250,
+                "channel": "Chan\x07\tName",
+                "seconds": 999,
+                "live": True,
+            },
+            "before": None,
+        },
+        token,
+    )
+    assert code == 200 and res["ok"] is True
+    assert seen[-1]["op"] == "queueEdit" and seen[-1]["action"] == "add"
+    sent_video = seen[-1]["video"]
+    assert len(sent_video["title"]) == 200 and "\x00" not in sent_video["title"] and "\n" not in sent_video["title"]
+    assert sent_video["channel"] == "Chan Name"
+    assert sent_video["live"] is True and sent_video["seconds"] is None
+
+    # Queue mutation rate limit is independent of SEND_LIMIT
+    monkeypatch.setattr(phone.phone_youtube, "QUEUE_EDIT_LIMIT", 2)
+    phone.phone_youtube.reset_state()
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)[0] == 200
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)[0] == 200
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)[0] == 429
+    monkeypatch.setattr(phone.links, "open_link", lambda text: phone.links.Result(True, "Playing", "youtube"))
+    monkeypatch.setattr(phone, "used", lambda: None)
+    assert post(base + "/send", {"url": "https://youtu.be/dQw4w9WgXcQ"}, token)[0] == 200
+
+    # Non-native YouTube returns 409
+    monkeypatch.setattr(phone.apps, "youtube_native", lambda config: False)
+    phone.phone_youtube.reset_state()
+    assert get_json(base + "/youtube/queue", headers)[0] == 409
+    assert post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)[0] == 409

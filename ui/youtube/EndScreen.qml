@@ -141,6 +141,7 @@ FocusScope {
         Text {
             width: parent.width
             text: end.next ? end.next.title : ""
+            textFormat: Text.PlainText
             color: Y.text; font.family: Y.font; font.pixelSize: 54 * Y.u; font.weight: Font.Bold
             wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
             lineHeight: 75 * Y.u; lineHeightMode: Text.FixedHeight
@@ -149,6 +150,7 @@ FocusScope {
             width: parent.width
             topPadding: 6 * Y.u
             text: end.next ? ((end.next.lines || [])[0] || "") : ""
+            textFormat: Text.PlainText
             color: "#909090"; font.family: Y.font; font.pixelSize: 36 * Y.u; font.weight: Font.Bold
             elide: Text.ElideRight
         }

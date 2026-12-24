@@ -430,6 +430,53 @@ def test_suggestions():
     assert Y.parse_suggestions("nonsense") == []
 
 
+def test_youtube_pay_badges_suggest_error_and_use_cache(monkeypatch, tmp_path):
+    # parse_lockup, parse_video_renderer, and parse_tile tag paid/members badges in card["pay"]
+    paid_lockup = lockup("vid00000031", "Paid Lockup", badges=())
+    paid_lockup["lockupViewModel"]["metadata"]["lockupMetadataViewModel"]["metadata"]["contentMetadataViewModel"]["metadataRows"][-1][
+        "badges"
+    ] = [{"badgeViewModel": {"badgeText": "Member perk", "badgeStyle": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]
+    assert Y.parse_any(paid_lockup)["pay"] == ["Member perk"]
+
+    paid_vr = {
+        "videoRenderer": {
+            "videoId": "vid00000032",
+            "title": {"simpleText": "Paid VR"},
+            "badges": [{"metadataBadgeRenderer": {"label": "Rental", "style": "BADGE_STYLE_TYPE_YPC"}}],
+        }
+    }
+    assert Y.parse_any(paid_vr)["pay"] == ["Rental"]
+
+    members_tile = tile("vid00000033", "Members Tile")
+    members_tile["tileRenderer"]["metadata"]["tileMetadataRenderer"]["lines"][1]["lineRenderer"]["items"].insert(
+        0,
+        {"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {"label": "Members", "style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}}},
+    )
+    assert Y.parse_any(members_tile)["pay"] == ["Members"]
+
+    # suggest() raises YouTubeError on HTTP >= 400 and forwards per-call timeout
+    yt = Y.YouTube(data_dir=str(tmp_path), client=Y.TV_CLIENT, timeout=(1.0, 2.0))
+    seen_timeouts = []
+
+    class Resp:
+        def __init__(self, code, text):
+            self.status_code = code
+            self.text = text
+
+    monkeypatch.setattr(yt.s, "get", lambda url, params=None, timeout=None: (seen_timeouts.append(timeout), Resp(503, ""))[1])
+    with pytest.raises(Y.YouTubeError, match="503"):
+        yt.suggest("nasa", timeout=(0.5, 1.0))
+    assert seen_timeouts == [(0.5, 1.0)]
+
+    # use_cache=False bypasses and does not populate yt.cache
+    posts = []
+    monkeypatch.setattr(yt, "_post", lambda ep, body, **kw: (posts.append((ep, body)), {"contents": {}})[1])
+    yt.use_cache = False
+    yt.call("search", {"query": "nasa"})
+    yt.call("search", {"query": "nasa"})
+    assert len(posts) == 2 and yt.cache == {}
+
+
 def test_text_and_endpoints():
     assert Y.text({"runs": [{"text": "a"}, {"text": "b"}]}) == "ab" and Y.text({"simpleText": "x"}) == "x" and Y.text(None) == ""
     assert Y.endpoint({"watchEndpoint": {"videoId": "v", "startTimeSeconds": 61}}) == {"type": "video", "id": "v", "start": 61}

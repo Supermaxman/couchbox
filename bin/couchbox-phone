@@ -48,7 +48,7 @@ from urllib.parse import parse_qs, urlparse
 
 from evdev import UInput, ecodes as e
 
-from couchbox import appctl, apps, ipc, links, mediakeys, moments, paths, phone_backup, secrets, settings  # noqa: E402
+from couchbox import appctl, apps, ipc, links, mediakeys, moments, paths, phone_backup, phone_youtube, secrets, settings  # noqa: E402
 from couchbox.voice import cdp, tools  # noqa: E402
 
 PORT = 8791
@@ -221,6 +221,7 @@ def status_snapshot(now=None):
         "activeMoment": active_moment,
         "momentsCount": moments_count,
         "hostname": socket.gethostname(),
+        "features": phone_youtube.status_features(),
     }
 
 # US layout: character -> (key, shift)
@@ -928,6 +929,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self.paired():
                 return
             return self.status()
+        if path in ("/youtube/suggest", "/youtube/search", "/youtube/queue"):
+            if self.paired():
+                phone_youtube.handle_get(self, path)
+            return
         if path in ("/spotify/login", "/spotify/callback"):
             return self.spotify()
         if path in ("/key", "/key/"):
@@ -1059,7 +1064,7 @@ class Handler(BaseHTTPRequestHandler):
         given = self.headers.get("X-Couchbox-Token", "")
         if token and given and hmac.compare_digest(token, given):
             return True
-        self.reply(401, {"result": "Not paired."})
+        self.reply(401, {"ok": False, "result": "Not paired."})
         return False
 
     def pair(self):
@@ -1205,6 +1210,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_link()
         if self.path == "/queue":
             return self.queue_link()
+        if path == "/youtube/queue":
+            return phone_youtube.handle_post(self, path)
         if self.path in ("/moments", "/moments/start", "/moments/stop"):
             return self.moments()
         try:
