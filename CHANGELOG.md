@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/Supermaxman/couchbox/compare/v0.39.0...v0.40.0) (2026-12-24)
+
+
+### New
+
+* **phone:** add YouTube guest search, suggestions, and queue management ([#235](https://github.com/Supermaxman/couchbox/issues/235)) ([e890d7e](https://github.com/Supermaxman/couchbox/commit/e890d7e6b2759fb3000d88e79e7cd3d957c2526b))
+
 ## [0.39.0](https://github.com/Supermaxman/couchbox/compare/v0.38.3...v0.39.0) (2026-12-17)
 
 
