@@ -848,3 +848,86 @@ def test_leaving_catch_up_for_a_channel_shows_placeholders_where_its_videos_land
     card_top = min(tops(page, lambda c: c.property("item") is not None and c.height() > 100))
     assert not placeholders.isVisible()
     assert abs(card_top - placeholder_top) <= 2
+
+
+def test_tv_remote_card_menu_queue_entries_have_distinct_ids_and_metadata(demo_window):
+    """Adding the same video via the TV remote's CardMenu (Add to queue + Play next) assigns distinct
+    32-hex entry IDs and exposes real title, channel, and duration to queueRead."""
+    from PySide6.QtCore import Qt
+
+    win, _, control, wait_for, press = demo_window
+    control.window = win
+
+    def state():
+        return win.focusState().toVariant()
+
+    wait_for(lambda: state()["card"] and state()["card"]["type"] == "video")
+    card_id = state()["card"]["id"]
+    # Open CardMenu -> Play next (first option)
+    press(Qt.Key_Menu)
+    wait_for(lambda: state()["focus"].endswith("/cardmenu") and state()["detail"]["at"] == "next")
+    press(Qt.Key_Return)
+    wait_for(lambda: state()["queue"] == 1 and not state()["focus"].endswith("/cardmenu"))
+    # Open CardMenu again -> Down to Add to queue
+    press(Qt.Key_Menu)
+    wait_for(lambda: state()["focus"].endswith("/cardmenu") and state()["detail"]["at"] == "next")
+    press(Qt.Key_Down, Qt.Key_Return)
+    wait_for(lambda: state()["queue"] == 2 and not state()["focus"].endswith("/cardmenu"))
+
+    win.openTarget("video:demo0000009")
+    wait_for(lambda: control.apply_queue({"op": "queueRead"}).get("canEdit"))
+    snap = control.apply_queue({"op": "queueRead"})
+    assert snap["ok"] and len(snap["entries"]) == 2
+    e0, e1 = snap["entries"]
+    assert e0["id"] == card_id and e1["id"] == card_id
+    assert len(e0["entry"]) == 32 and len(e1["entry"]) == 32 and e0["entry"] != e1["entry"]
+    assert e0["title"] and e0["channel"] and isinstance(e0["seconds"], int) and e0["seconds"] > 0
+
+
+def test_queue_state_reports_loading_not_ended_when_advancing_with_autoplay_off(demo_window, monkeypatch):
+    """When advancing into the last queued video with autoplay off, stale video.ended during stream load
+    must report 'Loading the video on the TV.', not 'This video ended...'."""
+    win, backend, control, wait_for, _ = demo_window
+    control.window = win
+    # Turn autoplay off for the current viewer and reload viewer settings into QML
+    backend.run("setting", {"key": "autoplay", "value": False})
+    win.use("demo1:", "video:demo0000001")
+    wait_for(lambda: control.apply_queue({"op": "queueRead"}).get("canEdit"))
+    session = control.apply_queue({"op": "queueRead"})["session"]
+    add = control.apply_queue(
+        {
+            "op": "queueEdit",
+            "action": "add",
+            "session": session,
+            "requestId": "d1" * 16,
+            "video": {"id": "demo0000002", "title": "Last Queued", "channel": "Demo", "seconds": 60, "live": False},
+            "before": None,
+        }
+    )
+    assert add["ok"] and len(add["entries"]) == 1
+
+    # Hold the stream reply for demo0000002 so we can inspect queueStateJson while p.s is null and video.ended is still true
+    hold = threading.Event()
+    loading_seen = threading.Event()
+    real_stream = backend.stream
+
+    def slow_stream(vid, max_height=None, audio=""):
+        if vid == "demo0000002":
+            loading_seen.set()
+            assert hold.wait(5)
+        return real_stream(vid, max_height, audio)
+
+    monkeypatch.setattr(backend, "stream", slow_stream)
+    try:
+        control.command.emit(json.dumps({"op": "media", "action": "seek", "seconds": 3599}))
+        wait_for(lambda: loading_seen.is_set())
+        snap = control.apply_queue({"op": "queueRead"})
+        assert snap["ok"] and snap["session"] == session and snap["canEdit"] is False
+        assert snap["reason"] == "Loading the video on the TV."
+        assert snap["current"]["id"] == "demo0000002" and snap["entries"] == []
+    finally:
+        hold.set()
+    wait_for(
+        lambda: control.apply_queue({"op": "queueRead"}).get("canEdit")
+        and (control.apply_queue({"op": "queueRead"}).get("current") or {}).get("id") == "demo0000002"
+    )

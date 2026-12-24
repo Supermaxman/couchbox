@@ -1135,6 +1135,7 @@ FocusScope {
                 Text {
                     width: parent.width
                     text: player.label
+                    textFormat: Text.PlainText
                     color: Y.text
                     font.family: Y.font; font.pixelSize: 40 * Y.u; font.weight: Font.DemiBold
                     wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
@@ -1153,6 +1154,7 @@ FocusScope {
                     Text {
                         text: [player.v.channel || (player.s ? player.s.channel : "") || (player.seed.lines || [])[0] || "",
                                player.v.views || "", player.v.date || ""].filter(x => !!x).join(" • ")
+                        textFormat: Text.PlainText
                         color: Y.soft
                         font.family: Y.font; font.pixelSize: Y.tMeta
                     }

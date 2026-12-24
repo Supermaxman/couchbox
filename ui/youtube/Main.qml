@@ -60,8 +60,155 @@ ApplicationWindow {
             return "Play a video in the regular YouTube player on the TV, then try again.";
         return "";
     }
+    function makeQueueItem(it) {
+        const copy = Object.assign({}, it || {});
+        if (!copy.entry || !/^[0-9a-f]{32}$/.test(String(copy.entry)))
+            copy.entry = control.newQueueEntryId();
+        return copy;
+    }
+    function queueDurationSeconds(it) {
+        if (!it || it.live || it.type === "live") return null;
+        if (typeof it.seconds === "number" && isFinite(it.seconds) && it.seconds >= 0) return Math.round(it.seconds);
+        const dur = String(it.duration || "").trim();
+        if (!/^\d+(?::\d{1,2}){1,2}$/.test(dur)) return null;
+        return dur.split(":").reduce((n, part) => n * 60 + parseInt(part, 10), 0);
+    }
+    function queueStateJson() {
+        if (picking || selecting || !viewerReady)
+            return JSON.stringify({readable: false, canEdit: false, reason: "Choose a viewer on the TV, then play a video."});
+        if (!active || !playing)
+            return JSON.stringify({readable: false, canEdit: false, reason: "Play a video in Couchbox YouTube on the TV to use the queue."});
+        if (castPlaying)
+            return JSON.stringify({readable: false, canEdit: false, reason: "Use the casting phone to manage this queue."});
+        if (Y.queueAuto)
+            return JSON.stringify({readable: false, canEdit: false, reason: "A playlist is playing. Start a video outside the playlist to use the queue."});
+        const p = stack.currentItem;
+        if (!p || !p.start)
+            return JSON.stringify({readable: false, canEdit: false, reason: "Play a regular video in Couchbox YouTube on the TV to use the queue."});
+        if (p.message)
+            return JSON.stringify({readable: false, canEdit: false, reason: "Play a video in Couchbox YouTube on the TV to use the queue."});
+
+        let mutated = false;
+        const normalizedQueue = Y.queue.map(it => {
+            if (it && typeof it.entry === "string" && /^[0-9a-f]{32}$/.test(it.entry)) return it;
+            mutated = true;
+            return win.makeQueueItem(it);
+        });
+        if (mutated) Y.queue = normalizedQueue;
+
+        let canEdit = true;
+        let reason = null;
+        if (p.ending) {
+            canEdit = false;
+            reason = (Y.queue.length > 0 || Y.settings.autoplay !== false)
+                ? "Starting the next video on the TV."
+                : "This video ended. Play a video on the TV to edit the queue.";
+        } else if (!p.s || !video.hasFrame) {
+            canEdit = false;
+            reason = "Loading the video on the TV.";
+        } else if (video.ended) {
+            canEdit = false;
+            reason = (Y.queue.length > 0 || Y.settings.autoplay !== false)
+                ? "Starting the next video on the TV."
+                : "This video ended. Play a video on the TV to edit the queue.";
+        }
+
+        const curLive = !!p.live;
+        const curDur = p.duration > 0 ? Math.round(p.duration) : win.queueDurationSeconds(p.seed);
+        const curChannel = (p.v && p.v.channel) || (p.s && p.s.channel)
+            || (p.seed && (p.seed.channel || (p.seed.lines && p.seed.lines[0]))) || "";
+        const current = p.videoId ? {
+            id: String(p.videoId),
+            title: String(p.label || ""),
+            channel: String(curChannel || ""),
+            seconds: curLive ? null : curDur,
+            live: curLive
+        } : null;
+
+        const entries = Y.queue.map(it => {
+            const isLive = !!(it.live || it.type === "live");
+            return {
+                entry: String(it.entry || ""),
+                id: String(it.id || ""),
+                title: String(it.title || ""),
+                channel: String(it.channel || (it.lines && it.lines[0]) || ""),
+                seconds: isLive ? null : win.queueDurationSeconds(it),
+                live: isLive
+            };
+        });
+        return JSON.stringify({readable: true, canEdit: canEdit, reason: reason, current: current, entries: entries});
+    }
+    function applyPhoneQueueEdit(opJson: string) {
+        const req = JSON.parse(opJson);
+        const op = req.op;
+        if (op === "add") {
+            const v = req.video;
+            const isLive = !!v.live;
+            const secs = (!isLive && typeof v.seconds === "number") ? Math.round(v.seconds) : null;
+            const item = {
+                entry: req.entry,
+                type: isLive ? "live" : "video",
+                id: v.id,
+                title: v.title,
+                channel: v.channel,
+                lines: v.channel ? [v.channel] : [],
+                duration: (!isLive && secs !== null && secs > 0) ? Y.clock(secs) : "",
+                seconds: secs,
+                live: isLive,
+                thumb: demo ? "" : "https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg"
+            };
+            const list = Y.queue.slice();
+            if (req.before) {
+                const idx = list.findIndex(x => x && x.entry === req.before);
+                if (idx < 0) return "missing_before";
+                list.splice(idx, 0, item);
+            } else {
+                list.push(item);
+            }
+            Y.queue = list;
+            return "ok";
+        }
+        if (op === "move") {
+            const list = Y.queue.slice();
+            const fromIdx = list.findIndex(x => x && x.entry === req.entry);
+            if (fromIdx < 0) return "missing_entry";
+            if (req.before) {
+                if (req.before === req.entry) return "ok";
+                if (!list.some(x => x && x.entry === req.before)) return "missing_before";
+                const moved = list.splice(fromIdx, 1)[0];
+                const toIdx = list.findIndex(x => x && x.entry === req.before);
+                list.splice(toIdx, 0, moved);
+            } else {
+                const moved = list.splice(fromIdx, 1)[0];
+                list.push(moved);
+            }
+            Y.queue = list;
+            return "ok";
+        }
+        if (op === "remove") {
+            const list = Y.queue.slice();
+            const idx = list.findIndex(x => x && x.entry === req.entry);
+            if (idx < 0) return "missing_entry";
+            list.splice(idx, 1);
+            Y.queue = list;
+            return "ok";
+        }
+        if (op === "clear") {
+            Y.queue = [];
+            return "ok";
+        }
+        return "unknown_op";
+    }
     function appendPhoneVideo(id: string, seconds: int) {
-        Y.queue = Y.queue.concat([{type: "video", id: id, phoneStart: seconds, title: "Video from your phone"}]);
+        Y.queue = Y.queue.concat([win.makeQueueItem({
+            type: "video",
+            id: id,
+            phoneStart: seconds,
+            title: "Video from your phone",
+            channel: "",
+            lines: [],
+            thumb: demo ? "" : "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+        })]);
     }
     function clearViewerQueue() {
         control.resetQueueSession();
@@ -583,8 +730,8 @@ ApplicationWindow {
         anchors.fill: parent
         onPicked: (k, it) => {
             if (k === "catchUpHide" && subscriptionsL.item) subscriptionsL.item.hide(it);
-            else if (k === "next") { Y.queue = [it].concat(Y.queue); toast.show("Plays next: " + it.title); }
-            else if (k === "queue") { Y.queue = Y.queue.concat([it]); toast.show("Added to the queue (" + Y.queue.length + ")"); }
+            else if (k === "next") { Y.queue = [win.makeQueueItem(it)].concat(Y.queue); toast.show("Plays next: " + it.title); }
+            else if (k === "queue") { Y.queue = Y.queue.concat([win.makeQueueItem(it)]); toast.show("Added to the queue (" + Y.queue.length + ")"); }
             else if (k === "channel") win.push(channelC, {channelId: it.channelId});   // (the rest: the menu itself)
         }
     }
@@ -638,6 +785,7 @@ ApplicationWindow {
             width: parent.width - 48 * win.u
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             color: Y.text
             font.family: Y.font; font.pixelSize: 26 * win.u
         }

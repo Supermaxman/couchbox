@@ -272,7 +272,7 @@ def parse_tile(t: dict[str, Any]) -> dict[str, Any] | None:
                     continue  # the red bar says so: YouTube's TV app shows the card's usual lines
                 if label:
                     out["badges"].append(label)
-                    if b.get("style") == "BADGE_STYLE_TYPE_YPC":  # paid (Try now, Buy, Rent): green
+                    if b.get("style") in ("BADGE_STYLE_TYPE_YPC", "BADGE_STYLE_TYPE_MEMBERS_ONLY"):  # paid or members-only
                         out.setdefault("pay", []).append(label)
                 continue
             s = text(r.get("text")).strip()
@@ -313,7 +313,7 @@ def parse_tile(t: dict[str, Any]) -> dict[str, Any] | None:
                 if b.get("label"):
                     if b["label"] not in out["badges"]:
                         out["badges"].append(b["label"])
-                    if b.get("style") == "BADGE_STYLE_TYPE_YPC":
+                    if b.get("style") in ("BADGE_STYLE_TYPE_YPC", "BADGE_STYLE_TYPE_MEMBERS_ONLY"):
                         out.setdefault("pay", []).append(b["label"])
                 elif text(r.get("text")).strip(" •"):
                     words.append(text(r.get("text")).strip(" •"))
@@ -526,9 +526,13 @@ def parse_lockup(v: dict[str, Any]) -> dict[str, Any] | None:
         parts = [text(p.get("text")).strip() for p in row.get("metadataParts") or []]
         parts = [p for p in parts if p]
         for b in row.get("badges") or []:
-            label = dig(b, "badgeViewModel", "badgeText") or ""
+            bv = b.get("badgeViewModel") or {}
+            label = bv.get("badgeText") or ""
             if label:
                 out["badges"].append(label)
+                style = str(bv.get("badgeStyle") or "")
+                if any(k in style for k in ("COMMERCE", "YPC", "MEMBERS")):
+                    out.setdefault("pay", []).append(label)
         if parts:
             out["lines"].append(delim.join(parts))
     out["lines"] = split_channel(out["lines"])
@@ -564,9 +568,12 @@ def parse_video_renderer(r: dict[str, Any]) -> dict[str, Any] | None:
     if second:
         out["lines"].append(second)
     for b in r.get("badges") or []:
-        label = dig(b, "metadataBadgeRenderer", "label")
+        mbr = b.get("metadataBadgeRenderer") or {}
+        label = mbr.get("label")
         if label:
             out["badges"].append(label)
+            if mbr.get("style") in ("BADGE_STYLE_TYPE_YPC", "BADGE_STYLE_TYPE_MEMBERS_ONLY"):
+                out.setdefault("pay", []).append(label)
     if out["live"]:
         out["type"] = "live"
     return out if out["id"] and out["title"] else None
@@ -1398,12 +1405,21 @@ class YouTube:
     channels: ytauth). The guest's visitor id is kept, so YouTube sees the same TV each time (as a
     real one is)."""
 
-    def __init__(self, data_dir: str | None = None, hl: str = "en", gl: str = "US", client: dict[str, str] | None = None):
+    def __init__(
+        self,
+        data_dir: str | None = None,
+        hl: str = "en",
+        gl: str = "US",
+        client: dict[str, str] | None = None,
+        timeout: tuple[float, float] = TIMEOUT,
+    ):
         from couchbox.services import ytauth
 
         self.dir = data_dir or os.path.expanduser("~/.local/share/couchbox-yt")
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         self.client = dict(client or tv_client(), hl=hl, gl=gl)
+        self.timeout = timeout
+        self.use_cache = True
         self.s = requests.Session()
         self.s.headers.update(
             {
@@ -1443,10 +1459,11 @@ class YouTube:
 
     def _write(self, name, data):
         path = os.path.join(self.dir, name)
-        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
-        os.replace(path + ".tmp", path)
+        with self.lock:
+            fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f)
+            os.replace(path + ".tmp", path)
 
     # ---------------------------------------------------------------- who's watching
     def profiles(self) -> dict[str, Any]:
@@ -1515,7 +1532,12 @@ class YouTube:
                 headers["User-Agent"] = client["userAgent"]
             if as_client.get("clientNameId"):
                 headers["X-YouTube-Client-Name"] = as_client["clientNameId"]
-        r = self.s.post(f"{API}/{ep}?prettyPrint=false", json={"context": context, **body}, headers=headers, timeout=TIMEOUT)
+        r = self.s.post(
+            f"{API}/{ep}?prettyPrint=false",
+            json={"context": context, **body},
+            headers=headers,
+            timeout=getattr(self, "timeout", TIMEOUT),
+        )
         if r.status_code >= 400:
             try:  # YouTube's reason, for the log (its error message: no tokens in it)
                 why = (r.json().get("error") or {}).get("message") or ""
@@ -1545,9 +1567,10 @@ class YouTube:
         profile: dict | None = None,
     ) -> dict[str, Any]:
         prof = self.profile if profile is None else profile
+        use_cache = cache and getattr(self, "use_cache", True)
         key = json.dumps([prof.get("id", ""), self.restricted, ep, body, as_client], sort_keys=True)
-        hit = self.cache.get(key)
-        if cache and hit and time.time() - hit[0] < CACHE_SECONDS:
+        hit = self.cache.get(key) if use_cache else None
+        if use_cache and hit and time.time() - hit[0] < CACHE_SECONDS:
             return hit[1]
         if prof:
             token = self.auth.token(prof["account"])
@@ -1570,7 +1593,7 @@ class YouTube:
                 self.auth.set_premium(prof["account"], True)
         else:
             data = self._post(ep, body, as_client=as_client)
-        if cache:  # (only what may be read back: a watch page's or a player's answer is kept by no one)
+        if use_cache:  # (only what may be read back: a watch page's or a player's answer is kept by no one)
             with self.lock:
                 if len(self.cache) > 120:
                     self.cache.clear()
@@ -1687,7 +1710,7 @@ class YouTube:
         page["query"] = query
         return page
 
-    def suggest(self, query: str) -> list[str]:
+    def suggest(self, query: str, timeout: tuple[float, float] | None = None) -> list[str]:
         if not query.strip():
             return []
         r = self.s.get(
@@ -1701,8 +1724,10 @@ class YouTube:
                 "gl": self.client["gl"],
                 "q": query,
             },
-            timeout=TIMEOUT,
+            timeout=timeout or getattr(self, "timeout", TIMEOUT),
         )
+        if r.status_code >= 400:
+            raise YouTubeError(f"YouTube said {r.status_code} (suggest)", r.status_code)
         return parse_suggestions(r.text)[:10]
 
     def signature_timestamp(self) -> int:

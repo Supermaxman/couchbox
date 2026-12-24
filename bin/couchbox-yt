@@ -76,7 +76,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache  # noqa: 
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory, qmlRegisterType  # noqa: E402
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface  # noqa: E402
 
-from couchbox import keyguard, settings  # noqa: E402
+from couchbox import keyguard, phone_youtube, settings  # noqa: E402
 from couchbox.services import youtube, ytauth, ytcatchup, ytextras, ytmovie, ytnet, ytstream, yttiming, ytworker  # noqa: E402
 
 
@@ -1015,10 +1015,17 @@ class Control(QObject):
         self.resetQueueSession()
         self.queueRequest.connect(self.processQueue)
 
+    MAX_QUEUE_ENTRIES = 200
+
+    @Slot(result=str)
+    def newQueueEntryId(self):
+        return uuid.uuid4().hex
+
     @Slot()
     def resetQueueSession(self):
         self.queue_session = uuid.uuid4().hex
         self.added = {}
+        self.queue_requests = {}
 
     @Slot(object, object, float)
     def processQueue(self, req, reply, deadline):
@@ -1032,25 +1039,174 @@ class Control(QObject):
         except Exception as err:
             reply.set_exception(err)
 
+    @staticmethod
+    def _sanitize_queue_video(raw):
+        if not isinstance(raw, dict):
+            return None
+        vid = raw.get("id")
+        if not isinstance(vid, str) or not phone_youtube.VIDEO_ID_RE.fullmatch(vid):
+            return None
+        live = bool(raw.get("live"))
+        secs = raw.get("seconds")
+        if live or isinstance(secs, bool) or not isinstance(secs, int) or secs < 0 or secs > phone_youtube.MAX_SECONDS:
+            secs = None
+        return {
+            "id": vid,
+            "title": phone_youtube.clean_text(raw.get("title") or "", phone_youtube.TITLE_MAX),
+            "channel": phone_youtube.clean_text(raw.get("channel") or "", phone_youtube.CHANNEL_MAX),
+            "seconds": secs,
+            "live": live,
+        }
+
+    def _queue_snapshot(self):
+        if not self.window or self.window.property("queueViewerId") != self.backend.yt.profile.get("id", ""):
+            return {
+                "ok": True,
+                "session": None,
+                "canEdit": False,
+                "reason": "Choose a viewer on the TV, then play a video.",
+                "current": None,
+                "entries": [],
+            }
+        raw = json.loads(self.window.queueStateJson())
+        if not raw.get("readable"):
+            return {
+                "ok": True,
+                "session": None,
+                "canEdit": False,
+                "reason": raw.get("reason") or "Play a video in Couchbox YouTube on the TV to use the queue.",
+                "current": None,
+                "entries": [],
+            }
+        entries = []
+        for item in raw.get("entries") or []:
+            if not isinstance(item, dict):
+                continue
+            entry_id = item.get("entry")
+            video = self._sanitize_queue_video(item)
+            if not video or not isinstance(entry_id, str) or not phone_youtube.HEX32_RE.fullmatch(entry_id):
+                continue
+            entries.append({"entry": entry_id, **video})
+        can_edit = bool(raw.get("canEdit"))
+        return {
+            "ok": True,
+            "session": self.queue_session,
+            "canEdit": can_edit,
+            "reason": None if can_edit else (raw.get("reason") or "The queue can't be changed right now."),
+            "current": self._sanitize_queue_video(raw.get("current")),
+            "entries": entries,
+        }
+
+    @staticmethod
+    def _edit_fingerprint(req, video=None):
+        action = req.get("action")
+        if action == "add":
+            v = video or {}
+            return ("add", v.get("id"), v.get("title"), v.get("channel"), v.get("seconds"), bool(v.get("live")), req.get("before"))
+        if action == "move":
+            return ("move", req.get("entry"), req.get("before"))
+        if action == "remove":
+            return ("remove", req.get("entry"))
+        if action == "clear":
+            return ("clear",)
+        return None
+
+    def _remember_queue_request(self, key, fingerprint, result_text):
+        self.queue_requests[key] = (fingerprint, result_text)
+        while len(self.queue_requests) > 500:
+            self.queue_requests.pop(next(iter(self.queue_requests)))
+
+    def _apply_queue_edit(self, req):
+        snap = self._queue_snapshot()
+        if snap["session"] is None:
+            return {**snap, "ok": False, "result": snap["reason"]}
+        if req.get("session") != snap["session"]:
+            return {**snap, "ok": False, "result": "The viewing session changed. Check the TV and try again."}
+        key = req.get("requestId")
+        action = req.get("action")
+        if not isinstance(key, str) or not phone_youtube.HEX32_RE.fullmatch(key) or action not in ("add", "move", "remove", "clear"):
+            return {**snap, "ok": False, "result": "Invalid queue request."}
+        video = None
+        if action == "add":
+            video, err = phone_youtube.validate_video(req.get("video"))
+            if err or video is None:
+                return {**snap, "ok": False, "result": err or "Invalid video."}
+        if action in ("add", "move"):
+            before = req.get("before", None)
+            if before is not None and (not isinstance(before, str) or not phone_youtube.HEX32_RE.fullmatch(before)):
+                return {**snap, "ok": False, "result": "Invalid queue position."}
+        if action in ("move", "remove"):
+            entry = req.get("entry")
+            if not isinstance(entry, str) or not phone_youtube.HEX32_RE.fullmatch(entry):
+                return {**snap, "ok": False, "result": "Invalid queue entry."}
+        fp = self._edit_fingerprint(req, video=video)
+        if key in self.added:
+            return {**snap, "ok": False, "result": "This request was already used for a different queue change."}
+        if key in self.queue_requests:
+            prev_fp, prev_result = self.queue_requests[key]
+            if prev_fp != fp:
+                return {**snap, "ok": False, "result": "This request was already used for a different queue change."}
+            return {**snap, "ok": True, "result": prev_result}
+        if not snap["canEdit"]:
+            return {**snap, "ok": False, "result": snap["reason"] or "The queue can't be changed right now."}
+        if action == "add" and len(snap["entries"]) >= self.MAX_QUEUE_ENTRIES:
+            return {**snap, "ok": False, "result": "The YouTube queue is full."}
+        payload = {"op": action}
+        if action == "add":
+            payload.update({"entry": uuid.uuid4().hex, "video": video, "before": req.get("before", None)})
+        elif action == "move":
+            payload.update({"entry": req["entry"], "before": req.get("before", None)})
+        elif action == "remove":
+            payload["entry"] = req["entry"]
+        outcome = self.window.applyPhoneQueueEdit(json.dumps(payload))
+        after = self._queue_snapshot()
+        if outcome == "missing_entry":
+            return {**after, "ok": False, "result": "That video already started or is no longer in the queue."}
+        if outcome == "missing_before":
+            return {**after, "ok": False, "result": "That queue position changed. Refresh and try again."}
+        if outcome != "ok":
+            return {**after, "ok": False, "result": "Couldn't update the YouTube queue."}
+        if action == "add":
+            before_id = req.get("before")
+            if before_id and snap["entries"] and before_id == snap["entries"][0]["entry"]:
+                result_msg = "Added to play next."
+            else:
+                result_msg = "Added to the YouTube queue."
+        elif action == "move":
+            result_msg = "Updated the YouTube queue."
+        elif action == "remove":
+            result_msg = "Removed from the YouTube queue."
+        else:
+            result_msg = "Cleared the YouTube queue."
+        self._remember_queue_request(key, fp, result_msg)
+        return {**after, "ok": True, "result": result_msg}
+
     def apply_queue(self, req):
+        op = req.get("op")
+        if op == "queueRead":
+            return self._queue_snapshot()
+        if op == "queueEdit":
+            return self._apply_queue_edit(req)
         if not self.window or self.window.property("queueViewerId") != self.backend.yt.profile.get("id", ""):
             return {"ok": False, "result": "Choose a viewer on the TV, then play a video."}
-        if req["op"] == "queueAppend":
+        if op == "queueAppend":
             if req.get("session") != self.queue_session:
                 return {"ok": False, "result": "The viewing session changed. Check the TV before adding again."}
             key = req["requestId"]
             item = (req["id"], req["start"])
-            if key in self.added and self.added[key] != item:
+            if key in self.queue_requests or (key in self.added and self.added[key] != item):
                 return {"ok": False, "result": "This request was already used for another video."}
             if key in self.added:
                 return {"ok": True, "result": "Added to the YouTube queue."}
         problem = self.window.property("phoneQueueProblem")
         if problem:
             return {"ok": False, "result": problem}
-        if req["op"] == "queueSession":
+        if op == "queueSession":
             return {"ok": True, "session": self.queue_session}
         self.window.appendPhoneVideo(*item)
         self.added[key] = item
+        while len(self.added) > 500:
+            self.added.pop(next(iter(self.added)))
         return {"ok": True, "result": "Added to the YouTube queue."}
 
     def start(self):
@@ -1087,14 +1243,19 @@ class Control(QObject):
             return dict(self.state, site="YouTube")
         if op == "focus":
             return dict(self.focus, page=self.state.get("page", ""), timing=yttiming.recent(40))
-        if op in ("queueSession", "queueAppend"):
+        if op in ("queueSession", "queueAppend", "queueRead", "queueEdit"):
             reply = Future()
             self.queueRequest.emit(req, reply, time.monotonic() + 2)
             try:
                 return reply.result(timeout=2)
             except TimeoutError:
                 reply.cancel()
-                return {"ok": False, "unavailable": True, "result": "The TV didn't confirm. Try Add to queue again."}
+                msg = (
+                    "The TV didn't confirm. Try Add to queue again."
+                    if op in ("queueSession", "queueAppend")
+                    else "The TV's YouTube app didn't answer."
+                )
+                return {"ok": False, "unavailable": True, "result": msg}
         if op == "timing":
             return {"timing": yttiming.recent()}
         if op == "memory":  # where the memory goes (the box check's perf mode)
