@@ -346,7 +346,7 @@ def player_walk(r):
     remote("forward", "forward", "forward", gap=0.6)
     r.step("paused-seek-30", lambda f: (bool(d(f).get("paused")) and d(f).get("position", 0) >= 25, f"position {d(f).get('position')}"), settle=2.5)
     picture(r, "paused-seek-30-picture")
-    remote("playpause", "down")
+    remote("playpause")
     time.sleep(6)  # the controls hide
     r.step("controls-hidden", lambda f: (d(f).get("mode") == "hidden", f"mode {d(f).get('mode')}"), settle=0)
     # the bar as YouTube's TV app has it: hidden, Up shows the controls (on Play / Pause); Up again, the
@@ -516,16 +516,18 @@ def tabs_walk(r, live=True):
     f = r.step("live-player", lambda f: (f["page"] == "player" and bool(d(f).get("live")), f"live {d(f).get('live')}, {d(f).get('videoId')}"), settle=10)
     if d(f).get("live"):
         if d(focus()).get("mode") != "hidden":
-            remote("back")  # the controls hide: Left / Right seek (Back with them hidden leaves)
+            remote("back")  # the controls hide (Back with them hidden leaves)
             time.sleep(1)
+        remote("left")
+        r.step("live-bar", lambda f: (d(f).get("mode") == "bar" and not f.get("toast") and d(f).get("liveTarget", 0) < 0, f"mode {d(f).get('mode')}, toast {f.get('toast')!r}"), settle=1)
         remote("left")
         r.step("live-behind", lambda f: ("behind live" in (f.get("toast") or ""), f"toast {f.get('toast')!r}"), settle=1)
         remote("right", "right")
         r.step("live-forward", lambda f: (bool(f.get("toast")), f"toast {f.get('toast')!r}"), settle=1)
-        # a deep rewind: Left x6 (a minute back, past what mpv has read): a moment after the last
+        # a deep rewind: Left x7 (about a minute back, past what mpv has read): a moment after the last
         # press the stream comes from its segments that far back; it plays; Right back to live
         time.sleep(2)
-        remote(*["left"] * 6, gap=0.3)
+        remote(*["left"] * 7, gap=0.3)
         r.step("live-rewind-target", lambda f: ("behind live" in (f.get("toast") or ""), f"toast {f.get('toast')!r}, to {d(f).get('liveTarget')}"), settle=0.3)
         time.sleep(1.5)  # (the 1.2 s commit)
         f = r.step("live-rewound", lambda f: (d(f).get("dvrBehind", -1) > 25 and d(f).get("live"),

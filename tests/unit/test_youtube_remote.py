@@ -160,6 +160,18 @@ def test_rewind_forward_and_skips_from_elsewhere_stay_at_once(tv):
     assert tv.paused
 
 
+def test_first_press_on_a_live_stream_only_shows_the_bar(tv):
+    player = tv.watch(NO_CHAPTERS, 100)
+    player.setProperty("s", player.property("s").toVariant() | {"live": True, "dvr": 3600.0})
+    at = tv.position
+    tv.keys("left")
+    assert tv.mode == "bar" and tv.liveTarget == -1 and near(tv.position, at)
+    tv.keys(*["left"] * 6)  # then ten seconds each, with no marker to confirm
+    assert tv.liveTarget >= 30 and tv.scrub == -1 and not tv.paused
+    tv.keys("up")
+    assert tv.mode == "hidden"
+
+
 def test_buttons_do_what_they_show(tv):
     """YouTube's order, and each place in the row its own button."""
     tv.watch()
