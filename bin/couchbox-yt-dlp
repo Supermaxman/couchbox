@@ -3,7 +3,9 @@
 # /opt/couchbox/yt-dlp. YouTube changes how its players get stream addresses every few weeks and
 # yt-dlp follows within days; Ubuntu's package is often months behind. This fetches yt-dlp's own
 # release (one zip that Python imports; it bundles the "EJS" challenge scripts), checks it
-# against the release's SHA2-256SUMS and that it imports, and keeps the one before it.
+# against the release's SHA2-256SUMS and that it imports, and keeps the one before it. A release
+# whose EJS scripts the YouTube app's solver (ytjs.py) can't start waits, for up to a week, while
+# the installed one's do: yt-dlp 2026.12.06 changed them, and every video played as a guest's.
 # couchbox-yt-dlp.timer runs it daily (and soon after boot).
 #   sudo couchbox-yt-dlp              install or update to the latest release
 #   sudo couchbox-yt-dlp 2026.10.26   that release (pinned until the next run without one)
@@ -24,6 +26,8 @@ status() {
     done
     echo "JavaScript runtime: ${js:-none (install nodejs: YouTube offers fewer formats without one)}"
 }
+# solver FILE: the YouTube app's challenge solver starts with this release (no player, no network)
+solver() { COUCHBOX_YTDLP=$1 timeout -k 5 60 python3 -I -m couchbox.services.ytjs >&2; }
 if [ "${1:-}" = "--status" ]; then status; exit 0; fi
 [ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
 
@@ -53,6 +57,16 @@ if [ -z "$sum" ] || [ "$sum" != "$got" ]; then
     exit 1
 fi
 ver=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import yt_dlp; print(yt_dlp.version.__version__)' "$tmp/yt-dlp")
+if [ -z "${1:-}" ] && [ -f "$DIR/yt-dlp" ] && ! solver "$tmp/yt-dlp" && solver "$DIR/yt-dlp"; then
+    [ -f "$DIR/waiting" ] || touch "$DIR/waiting"
+    if [ -z "$(find "$DIR/waiting" -mtime +6)" ]; then
+        echo "couchbox-yt-dlp: the YouTube app can't use $ver yet (its solver doesn't start); keeping $have" >&2
+        exit 1
+    fi
+    # an old release stops working for guests too, within weeks
+    echo "couchbox-yt-dlp: the YouTube app's solver doesn't start with $ver; installing it after a week's wait" >&2
+fi
+rm -f "$DIR/waiting"
 install -d -m 755 "$DIR"
 [ -f "$DIR/yt-dlp" ] && cp -p "$DIR/yt-dlp" "$DIR/yt-dlp.previous"
 install -m 644 "$tmp/yt-dlp" "$DIR/yt-dlp.new"

@@ -26,7 +26,9 @@ Signed in, the app asks `/player` itself as the TV client, with the profile's to
 account gets no ads planned, so the DASH formats play at once (no waiting out ads that are never
 shown). The worker deciphers the formats' addresses (`ytjs`) and picks H.264 up to 1080p60 (the
 Pi decodes it in hardware; VP9 and AV1 with Settings → Video → H.264 only off). A guest's videos
-go through yt-dlp. Live streams play their HLS; without one, or to rewind past what mpv has read,
+go through yt-dlp. Both use the challenge scripts in yt-dlp's release, whose shape changes now and
+then: `couchbox-yt-dlp` installs a new release once the solver starts with it, and keeps the
+installed one for up to a week when it doesn't. Live streams play their HLS; without one, or to rewind past what mpv has read,
 their segments through `ytlive` (Left adds up 10 s steps, a moment later the stream comes from
 that far back, up to its DVR window).
 

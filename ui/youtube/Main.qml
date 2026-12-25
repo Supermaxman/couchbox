@@ -52,7 +52,7 @@ ApplicationWindow {
     onCastPlayingChanged: control.resetQueueSession()
     readonly property string phoneQueueProblem: {
         if (picking || selecting || !viewerReady) return "Choose a viewer on the TV, then play a video.";
-        if (!active || !playing) return "Play a video in Couchbox YouTube on the TV, then try again.";
+        if (!active || !playing) return control.queueHint();
         if (castPlaying) return "Use the casting phone to add to this queue.";
         if (Y.queueAuto) return "A playlist is playing. Start a video outside the playlist to add to the queue.";
         const p = stack.currentItem;
@@ -77,7 +77,7 @@ ApplicationWindow {
         if (picking || selecting || !viewerReady)
             return JSON.stringify({readable: false, canEdit: false, reason: "Choose a viewer on the TV, then play a video."});
         if (!active || !playing)
-            return JSON.stringify({readable: false, canEdit: false, reason: "Play a video in Couchbox YouTube on the TV to use the queue."});
+            return JSON.stringify({readable: false, canEdit: false, reason: control.queueHint()});
         if (castPlaying)
             return JSON.stringify({readable: false, canEdit: false, reason: "Use the casting phone to manage this queue."});
         if (Y.queueAuto)
@@ -86,7 +86,7 @@ ApplicationWindow {
         if (!p || !p.start)
             return JSON.stringify({readable: false, canEdit: false, reason: "Play a regular video in Couchbox YouTube on the TV to use the queue."});
         if (p.message)
-            return JSON.stringify({readable: false, canEdit: false, reason: "Play a video in Couchbox YouTube on the TV to use the queue."});
+            return JSON.stringify({readable: false, canEdit: false, reason: control.queueHint()});
 
         let mutated = false;
         const normalizedQueue = Y.queue.map(it => {

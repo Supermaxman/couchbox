@@ -472,7 +472,7 @@ def handle_get(handler: Any, path: str) -> None:
             if not isinstance(res, dict) or not isinstance(res.get("ok"), bool):
                 raise ValueError("invalid queue reply")
         except appctl.NotRunning:
-            return handler.reply(200, _empty_queue("Open Couchbox YouTube and play a video on the TV to use the queue."))
+            return handler.reply(200, _empty_queue(apps.queue_hint()))
         except (OSError, ValueError, RuntimeError):
             return handler.reply(503, {"ok": False, "result": "The TV's YouTube app didn't answer."})
         if not res["ok"] and res.pop("unavailable", False):
@@ -512,7 +512,7 @@ def handle_post(handler: Any, path: str) -> None:
     except appctl.NotRunning:
         return handler.reply(
             409,
-            _empty_queue("Open Couchbox YouTube and play a video on the TV to use the queue.", ok=False, include_result=True),
+            _empty_queue(apps.queue_hint(), ok=False, include_result=True),
         )
     except (OSError, ValueError, RuntimeError):
         return handler.reply(503, {"ok": False, "result": "The TV's YouTube app didn't answer."})

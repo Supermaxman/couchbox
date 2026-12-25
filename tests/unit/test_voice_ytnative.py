@@ -1,6 +1,8 @@
 """The voice tools with YouTube in Couchbox's own app: everything goes through its control socket
 (faked here with the app's made-up pages, youtube.Demo)."""
 
+import subprocess
+
 import pytest
 
 from couchbox import appctl
@@ -109,6 +111,42 @@ def test_not_running_starts_the_app_on_the_target(app, monkeypatch):
     monkeypatch.setattr(ytnative.time, "sleep", lambda s: None)
     assert tools.youtube("play", id="abcdefghijk") == "Playing video abcdefghijk."
     assert started == ["video:abcdefghijk"] and app.opened == []
+
+
+def test_only_a_video_pauses_the_other_apps_first(app, monkeypatch):
+    log = []
+    monkeypatch.setattr(ytnative.session, "pause_all", lambda but="": log.append(f"pause, not {but}") or [])
+    monkeypatch.setattr(ytnative, "launch", lambda target="": (log.append(f"start {target}"), setattr(app, "up", True)))
+    monkeypatch.setattr(ytnative.time, "sleep", lambda s: None)
+    for target in ("home", "search:tides", "playlist:PLabc12345678", "channel:UCdemo0000000000000orbit", "history"):
+        assert ytnative.show(target)
+    assert log == []
+    assert ytnative.show("video:abcdefghijk") and ytnative.show("video:abcdefghijk@90")
+    assert log == ["pause, not couchbox_yt"] * 2 and app.opened[-1] == "video:abcdefghijk@90"
+    app.up = False
+    assert ytnative.show("video:abcdefghijk")
+    assert log[2:] == ["pause, not couchbox_yt", "start video:abcdefghijk"]
+
+
+def test_pausing_leaves_the_named_player_and_outlasts_one_that_hangs(monkeypatch):
+    from couchbox import session
+
+    asked = []
+
+    def gdbus(*args, timeout=2):
+        name = args[1]
+        if name == "org.freedesktop.DBus":
+            names = "couchbox_yt", "vacuumtube.instance1", "hung", "refuses", "kdeconnect.phone", "jellyfin"
+            return subprocess.CompletedProcess(args, 0, "([" + ", ".join(f"'org.mpris.MediaPlayer2.{n}'" for n in names) + "],)")
+        asked.append(name.split(".", 3)[-1])
+        if name.endswith("hung"):
+            raise subprocess.TimeoutExpired("gdbus", 5)
+        return subprocess.CompletedProcess(args, int(name.endswith("refuses")), "()")
+
+    monkeypatch.setattr(session, "_gdbus", gdbus)
+    assert session.pause_all(but="couchbox_yt") == ["vacuumtube.instance1", "jellyfin"]
+    assert asked == ["vacuumtube.instance1", "hung", "refuses", "jellyfin"]
+    assert "couchbox_yt" in session.pause_all()
 
 
 def test_launch_runs_in_an_app_unit_as_the_tv_user(monkeypatch):

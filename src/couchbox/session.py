@@ -96,10 +96,16 @@ def anything_playing() -> bool:
     return False
 
 
-def pause_all() -> list[str]:
+def pause_all(but: str = "") -> list[str]:
+    """Pause every player on the TV (but the one named: "couchbox_yt")."""
     paused = []
     for name in players():
-        r = _gdbus("--dest", name, "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.mpris.MediaPlayer2.Player.Pause")
+        if but and name == f"org.mpris.MediaPlayer2.{but}":
+            continue
+        try:
+            r = _gdbus("--dest", name, "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.mpris.MediaPlayer2.Player.Pause")
+        except (OSError, subprocess.TimeoutExpired):  # (one that hangs: the others still pause)
+            continue
         if r.returncode == 0:
             paused.append(name.split(".", 3)[-1])
     return paused
