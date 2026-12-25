@@ -26,6 +26,8 @@
 | `codeql.yml` | weekly, PR | Python CodeQL |
 | `dependabot.yml` | weekly | GitHub Actions versions, Python dev tools |
 
+**New versions wait:** every action is pinned to a commit, with its version in a comment that Dependabot updates. pip in the CI image takes only packages that have been on PyPI for 24 hours.
+
 **Required checks on `main`:** `lint`, `unit`, `qml`, `package`, `encryption-loop`, `no-private-values`, `pr-title`. Branch protection also requires linear history (squash) and no force-pushes.
 
 **Caching:**

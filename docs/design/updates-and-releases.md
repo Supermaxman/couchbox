@@ -122,7 +122,8 @@ download (resumable, to /var/lib/couchbox/updates/X.Y.Z/) ─► verify signatur
 
 **OS and app updates:**
 - **Ubuntu:** stays with unattended-upgrades (`updates.os`, security updates by default). It reboots only for kernel updates, inside the window, with the TV in standby.
-- **Flatpak apps:** update weekly, also at an idle time.
+- **Flatpak apps:** update weekly, also at an idle time. Each app and runtime goes to its newest Flathub version that is at least 24 hours old, never to an older one than is installed (`couchbox.flatpaks`).
+- **yt-dlp:** daily, to the newest release that has been out for 24 hours and works with the YouTube app. `sudo couchbox-yt-dlp VERSION` installs one right away, for an urgent YouTube fix.
 - **Settings → Updates** shows the last run of each.
 
 **Forks:** `updates.source` points at another repo. The fork must ship its own key in its package, so a fork can't sign for the upstream repo, or the other way round.
