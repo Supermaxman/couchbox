@@ -543,6 +543,11 @@ def _lang_name(code: str) -> str:
     return LANG_NAMES.get(clean) or LANG_NAMES.get(clean.split("-")[0]) or clean
 
 
+def _is_vtt(t: dict[str, Any]) -> bool:
+    """A track that is a WebVTT file: yt-dlp also lists HLS playlists of captions, often first."""
+    return t.get("ext") == "vtt" and bool(t.get("url")) and not str(t.get("protocol") or "").startswith("m3u8")
+
+
 def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict[str, Any]]:
     """Captions to offer, as YouTube's TV app does: the video's own (every language), its
     automatic ones (whatever their language), and when nothing is in a wanted language, one
@@ -553,7 +558,7 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
     out = []
 
     def vtt_of(tracks):
-        return next((t for t in tracks or [] if t.get("ext") == "vtt" and t.get("url")), None)
+        return next((t for t in tracks or [] if _is_vtt(t)), None)
 
     def add(lang, vtt, auto, translated=False):
         name = vtt.get("name") or _lang_name(lang)
@@ -570,7 +575,7 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
     # spoken one as "xx-orig" (ours, from /player: the spoken one only, marked "orig")
     for lang, tracks in autos.items():
         vtt = vtt_of(tracks)
-        if not vtt:
+        if not vtt or vtt_of(autos.get(f"{lang}-orig")):  # (what's spoken is in "en-orig"; "en" may start with a dub's, translated)
             continue
         orig = lang.endswith("-orig") or vtt.get("orig")
         if orig or lang.split("-")[0] in want:
@@ -580,7 +585,7 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
                 and any(k.endswith("-orig") for k in autos)
                 and not any(k.removesuffix("-orig").split("-")[0] == lang.split("-")[0] and k.endswith("-orig") for k in autos)
             )
-            base_name = vtt.get("name") or _lang_name(spoken)
+            base_name = (vtt.get("name") or _lang_name(spoken)).removesuffix(" (Original)")
             add(spoken, dict(vtt, name=base_name + (" (auto-translated)" if translated else "")), True, translated)
     # nothing in a wanted language: YouTube's translation of a track that offers one (tlang)
     if not any(c["lang"].split("-")[0] in want for c in out):
@@ -627,7 +632,7 @@ def translate_base(info: dict[str, Any]) -> str:
         for lang, tracks in group.items():
             if lang == "live_chat":
                 continue
-            vtt = next((t for t in tracks or [] if t.get("ext") == "vtt" and t.get("url")), None)
+            vtt = next((t for t in tracks or [] if _is_vtt(t)), None)
             if vtt and "timedtext" in vtt["url"]:
                 return strip_tlang(vtt["url"])
     return ""

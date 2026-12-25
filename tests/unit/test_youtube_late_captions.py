@@ -98,6 +98,32 @@ def test_its_own_captions_name_the_generated_ones_in_their_language():
     ]
 
 
+def test_the_generated_ones_as_ytdlp_lists_them():
+    # as yt-dlp had them for a dubbed video (Dec 2026): HLS playlists first, then every dub's
+    # captions translated to English, the spoken ones among them; those are "en-orig"
+    def track(url, **more):
+        return {"ext": "vtt", "url": url, "name": "English", **more}
+
+    info = {
+        "subtitles": {"en-nP7-2PuUl7o": [track("own", name="English - en")]},
+        "automatic_captions": {
+            "en": [track("playlist", name=None, protocol="m3u8_native"), track("arabic"), track("asr")],
+            "en-orig": [track("asr", name="English (Original)")],
+        },
+    }
+    caps = S.captions(info)
+    assert [(c["name"], c["url"], c.get("spoken")) for c in caps] == [
+        ("English - en", "own", "asr"),
+        ("English (auto-generated)", "asr", None),
+    ]
+    del info["automatic_captions"]["en-orig"], info["subtitles"]["en-nP7-2PuUl7o"]
+    info["automatic_captions"]["en"] = [
+        track("https://m/hls_timedtext_playlist", protocol="m3u8_native"),
+        track("https://y/timedtext?lang=en"),
+    ]
+    assert [c["url"] for c in S.captions(info)] == ["https://y/timedtext?lang=en"] == [S.translate_base(info)]
+
+
 # ------------------------------------------------------------------ the app's back end
 @pytest.fixture(scope="module")
 def backend_class():
