@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.43.0](https://github.com/Supermaxman/couchbox/compare/v0.42.0...v0.43.0) (2026-12-25)
+
+
+### New
+
+* **updates:** yt-dlp and the TV apps wait until a new version has been out for a day ([#246](https://github.com/Supermaxman/couchbox/issues/246)) ([9fc8798](https://github.com/Supermaxman/couchbox/commit/9fc8798d80035e3f11d62d6ac4b773e69dda6b4f))
+
+
+### Fixed
+
+* **youtube:** captions keep time with the speech when a channel's own run late ([#244](https://github.com/Supermaxman/couchbox/issues/244)) ([8f0f30d](https://github.com/Supermaxman/couchbox/commit/8f0f30d9ca02edaa6c8d56be6d76d4a80d47fb46))
+
 ## [0.42.0](https://github.com/Supermaxman/couchbox/compare/v0.41.0...v0.42.0) (2026-12-25)
 
 
