@@ -408,8 +408,7 @@ ApplicationWindow {
         }
         if (section === "search" && searchL.item && searchL.item.back()) return;
         if (section === "subscriptions" && subscriptionsL.item && subscriptionsL.item.back()) return;
-        if (section === "search") { choose("home"); guide.forceActiveFocus(); return; }
-        guide.forceActiveFocus();
+        guide.forceActiveFocus();             // on the page's own entry (Search's too)
     }
     // a setting that changes what the pages hold (Hide Shorts, DeArrow): they load again next time
     property var lastSettings: ({})
@@ -579,9 +578,10 @@ ApplicationWindow {
             if (c.op === "open") { if (c.target) win.openTarget(c.target); win.raise(); win.requestActivate(); }
             else if (c.op === "media" && win.playing) {
                 const a = c.action, n = Number(c.seconds || 10);
+                const on = !!stack.currentItem.letGo && stack.currentItem.letGo();   // (the bar's marker was up: playing on again)
                 if (a === "play") video.setPaused(false);
                 else if (a === "pause") video.setPaused(true);
-                else if (a === "toggle") video.togglePause();
+                else if (a === "toggle") { if (!on) video.togglePause(); }
                 else if (a === "forward") video.seek(n);
                 else if (a === "back") video.seek(-n);
                 else if (a === "seek") video.seekTo(n);
@@ -662,13 +662,6 @@ ApplicationWindow {
                      sourceComponent: SettingsPage {} }
             Loader { id: libraryL; anchors.fill: parent; active: false; visible: win.section === "library" && Y.signedIn
                      sourceComponent: LibraryPage { objectName: "library" } }
-        }
-        Rectangle {                           // dims the page behind the open guide while it holds focus
-            anchors.fill: parent
-            color: "#000000"
-            opacity: Y.dimmed && !stack.depth ? 0.36 : 0
-            visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: Y.tMenu; easing.type: Easing.OutCubic } }
         }
         Guide {
             id: guide

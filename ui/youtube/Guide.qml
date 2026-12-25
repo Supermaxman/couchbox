@@ -1,8 +1,8 @@
 // The guide, left of every page: icons only, and with the focus the full guide with names
-// (who's watching at the top; Search, Home, Shorts | Music, Subscriptions, Library | Gaming, News,
-// Podcasts, Movies & TV, Live, Sports; Settings at the bottom, and at the end of the list when it's
-// open). Moving through it shows each page behind it, as YouTube's TV app does; OK or Right goes
-// into the page. OK on the picture at the top: who's watching.
+// (who's watching at the top; the pages in the order of YouTube's TV app, youtube.GUIDE; Settings at
+// the bottom, and at the end of the list when it's open: all of it on one screen, News and Sports
+// left out as YouTube's does). Moving through it shows each page behind it; OK or Right goes into
+// the page. OK on the picture at the top: who's watching.
 import QtQuick
 
 FocusScope {
@@ -17,8 +17,6 @@ FocusScope {
     readonly property bool open: activeFocus || pinned
     // the tabs Settings → Guide tabs leaves in (VacuumTube's "Guide tabs")
     readonly property var list: entries.filter(e => e.key !== "settings" && (Y.settings.guide_tabs || {})[e.key] !== false)
-    readonly property int groupEnd1: list.findIndex(e => e.key === "shorts")      // dividers after Shorts and after Library
-    readonly property int groupEnd2: list.findIndex(e => e.key === "library")
     signal chosen(string key)                 // moved onto an entry (the page behind follows)
     signal enter()                            // OK / Right: into the page
     width: open ? Y.guideOpen : Y.left
@@ -104,8 +102,9 @@ FocusScope {
     }
 
     // ------------------------------------------------------------------ the entries
-    // Open, the list runs to the bottom of the screen with Settings at its end (48 apart), and
-    // scrolls so the focused entry stays about two thirds down (y 700) until the end is in view.
+    // Open, the list runs to the bottom of the screen with Settings at its end (15 apart). With News
+    // or Sports added (Settings → Guide tabs) it's longer than the screen, and scrolls so the focused
+    // entry stays about two thirds down (y 700) until the end is in view.
     // Closed, the icons stop above Settings, which sits at the bottom on its own.
     Item {
         id: viewport
@@ -136,13 +135,8 @@ FocusScope {
             Column {
                 id: column
                 width: parent.width
-                function topOf(i) {
-                    let yy = 0;
-                    for (let k = 0; k < i && k < guide.list.length; k++)
-                        yy += 78 * Y.u + (guide.open && (k === guide.groupEnd1 || k === guide.groupEnd2) ? 39 * Y.u : 0);
-                    return yy + (i >= guide.list.length ? 48 * Y.u : 0);      // Settings, after its gap
-                }
-                readonly property real full: topOf(guide.list.length) + 78 * Y.u + 58 * Y.u
+                function topOf(i) { return i * 78 * Y.u + (i >= guide.list.length ? 15 * Y.u : 0); }   // (Settings, after its gap)
+                readonly property real full: topOf(guide.list.length) + 78 * Y.u + 53 * Y.u
                 // pinned beside Settings: scrolled to its end, Settings in view
                 readonly property int at: guide.pinned && !guide.activeFocus ? guide.list.length : guide.cur
                 readonly property real curY: topOf(Math.min(at, guide.list.length))
@@ -157,7 +151,7 @@ FocusScope {
                         readonly property bool sel: guide.section === modelData.key
                         readonly property bool on: guide.activeFocus && guide.cur === index
                         width: column.width
-                        height: 78 * Y.u + (guide.open && (index === guide.groupEnd1 || index === guide.groupEnd2) ? 39 * Y.u : 0)
+                        height: 78 * Y.u
                         Icon {
                             x: 58 * Y.u; y: 19 * Y.u
                             name: entry.modelData.key
@@ -189,20 +183,12 @@ FocusScope {
                                 color: entry.on ? Y.ink : "#b5dfff"
                             }
                         }
-                        Rectangle {            // a divider between the groups
-                            opacity: guide.open && (entry.index === guide.groupEnd1 || entry.index === guide.groupEnd2) ? 1 : 0
-                            visible: opacity > 0
-                            Behavior on opacity { NumberAnimation { duration: guide.open ? Y.tMenu : 90; easing.type: Easing.OutCubic } }
-                            x: 33 * Y.u; y: 78 * Y.u + 18 * Y.u
-                            width: 444 * Y.u; height: 3 * Y.u
-                            color: Y.raised2
-                        }
                     }
                 }
                 Item {                         // Settings, the open list's last entry
                     visible: guide.open
-                    width: column.width; height: 48 * Y.u + 78 * Y.u
-                    SettingsEntry { y: 48 * Y.u; usesSharedPill: true }
+                    width: column.width; height: 15 * Y.u + 78 * Y.u
+                    SettingsEntry { y: 15 * Y.u; usesSharedPill: true }
                 }
             }
         }

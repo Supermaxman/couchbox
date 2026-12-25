@@ -114,7 +114,7 @@ QtObject {
     // the dark bar), for the progress bar
     readonly property var segmentColors: ({sponsor: "#00d400", selfpromo: "#ffff00", interaction: "#cc00ff", intro: "#00ffff",
                                            outro: "#4a5cff", preview: "#008fd6", hook: "#395699", filler: "#7300ff", music_offtopic: "#ff9900"})
-    property bool dimmed: false               // the guide has the focus: the page behind it greys
+    property bool dimmed: false               // the guide has the focus: the rows' names behind it grey
     property real lastKey: Date.now()         // the last key pressed (couchbox-yt's key filter)
     property bool homeShown: false            // (the app's start: timing)
     // how far each video was watched in this run (the cards' red bars, up to date on the way back

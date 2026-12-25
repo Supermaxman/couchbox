@@ -88,7 +88,8 @@ DEFAULTS: dict[str, Any] = {
     # each switch blanks the TV for a second or two, too often for YouTube's short videos
     "match_rate": "off",
     "cast": True,  # the TV as a cast target for the YouTube phone app (couchbox-yt-cast, DIAL and the Lounge)
-    "guide_tabs": {"music": True, "gaming": True, "news": True, "podcasts": True, "movies": True, "live": True, "sports": True},
+    # the guide's tabs: those YouTube's TV app lists, so all of it fits the screen; News and Sports when turned on
+    "guide_tabs": {"music": True, "live": True, "movies": True, "gaming": True, "podcasts": True, "news": False, "sports": False},
 }
 
 
@@ -186,7 +187,10 @@ class Settings:
             if k == "skip" and isinstance(v, dict):
                 out["skip"].update({c: bool(on) for c, on in v.items() if c in CATEGORIES})
             elif k == "guide_tabs" and isinstance(v, dict):
-                out["guide_tabs"].update({t: bool(on) for t, on in v.items() if t in DEFAULTS["guide_tabs"]})
+                tabs = {t: bool(on) for t, on in v.items() if t in DEFAULTS["guide_tabs"]}
+                # every tab on: a file from when they all were by default (up to 0.40), nothing chosen
+                if not all(tabs.get(t) for t in DEFAULTS["guide_tabs"]):
+                    out["guide_tabs"].update(tabs)
             elif k == "caption_style" and isinstance(v, dict):
                 for ck, cv in v.items():
                     if ck in CAPTION_STYLE_CHOICES and str(cv) in CAPTION_STYLE_CHOICES[ck]:
@@ -227,8 +231,10 @@ class Settings:
                 cur[key] = type(DEFAULTS[key])(value)
             else:
                 raise ValueError(f"no setting {key}")
+            # only the tabs that aren't at their default: a file with every tab on is an old one (get())
+            tabs = {t: on for t, on in cur["guide_tabs"].items() if on != DEFAULTS["guide_tabs"][t]}
             try:
-                _save_json(self.path, cur)
+                _save_json(self.path, dict(cur, guide_tabs=tabs))
             except OSError as err:
                 raise ValueError("Couldn’t save this TV’s settings. Try the change again.") from err
             return cur

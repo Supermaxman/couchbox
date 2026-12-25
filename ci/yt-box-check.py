@@ -323,49 +323,66 @@ def player_walk(r):
     # the clock moves
     p1 = d(focus()).get("position", 0)
     r.step("clock", lambda f: (d(f).get("position", 0) > p1, f"position {p1} -> {d(f).get('position')}"), settle=3)
-    # paused seeks still show a picture (not black): back into the middle (the bar, Left, OK), back
-    # to 0:00 and forward to 30 s (Left / Right with the controls hidden: 10 s at once)
+    # paused seeks still show a picture (not black): back 10 s, to 0:00 and forward to 30 s (Rewind and
+    # Fast-forward: 10 s at once, paused or not)
     remote("playpause")
     f = r.step("paused", lambda f: (bool(d(f).get("paused")), f"paused at {d(f).get('position')}"), settle=1)
     picture(r, "paused-picture")
     at = d(f).get("position", 0)
-    # Up: the bar (from hidden, Up shows the controls first: Up twice)
-    remote(*(["up", "up"] if d(focus()).get("mode") == "hidden" else ["up"]), *(["left", "ok"] if at >= 12 else ["back"]))   # (OK: there; Back: the bar down)
+    if at >= 12:
+        remote("rewind")
     r.step("paused-seek-mid", lambda f: (bool(d(f).get("paused")), f"position {at} -> {d(f).get('position')}"), settle=2.5)
     mid = picture(r, "paused-seek-mid-picture")
-    for _ in range(30):  # back to 0:00 (a resumed video starts minutes in): Left, 4 at a time (real 10 s seeks), until there
-        g = d(focus())  # (where it's going: a scrub goes there on OK or a moment after the last press)
-        if (g.get("scrub", -1) if g.get("scrub", -1) >= 0 else g.get("position", 99)) <= 1:
+    if at > 60:  # a resumed video starts minutes in: the marker held back to 0:00, then OK (it plays: paused again)
+        show_controls()
+        remote("up", "left@6", "ok")
+        remote("playpause")
+    for _ in range(8):  # the rest of the way
+        if d(focus()).get("position", 99) <= 1:
             break
-        remote("left", "left", "left", "left", gap=0.3)
-        time.sleep(0.8)
+        remote("rewind", gap=0.6)
     r.step("paused-seek-0", lambda f: (d(f).get("position", 99) <= 1 and bool(d(f).get("paused")), f"position {d(f).get('position')}"), settle=2.5)
     picture(r, "paused-seek-0-picture", ref=mid)
-    remote("right", "right", "right")
-    r.step("paused-seek-30", lambda f: (bool(d(f).get("paused")), f"position {d(f).get('position')}"), settle=2.5)
+    remote("forward", "forward", "forward", gap=0.6)
+    r.step("paused-seek-30", lambda f: (bool(d(f).get("paused")) and d(f).get("position", 0) >= 25, f"position {d(f).get('position')}"), settle=2.5)
     picture(r, "paused-seek-30-picture")
     remote("playpause", "down")
     time.sleep(6)  # the controls hide
     r.step("controls-hidden", lambda f: (d(f).get("mode") == "hidden", f"mode {d(f).get('mode')}"), settle=0)
-    # Up as YouTube's TV app has it: hidden, Up shows the controls (on Play / Pause); Up again,
-    # the bar (scrubbing); Up there, back to the video, playing, with the controls hidden
+    # the bar as YouTube's TV app has it: hidden, Up shows the controls (on Play / Pause); Up again, the
+    # bar; Up there, back to the video. Hidden, Left / Right: the bar, the video playing on
     remote("up")
     r.step("up-controls", lambda f: (d(f).get("mode") == "controls" and d(f).get("button") == "play", f"mode {d(f).get('mode')}, on {d(f).get('button')}"), settle=0.6)
     remote("up")
-    r.step("up-bar", lambda f: (d(f).get("mode") in ("bar",), f"mode {d(f).get('mode')}"), settle=0.6)
+    r.step("up-bar", lambda f: (d(f).get("mode") == "bar", f"mode {d(f).get('mode')}"), settle=0.6)
+    remote("up")
+    r.step("bar-up", lambda f: (d(f).get("mode") == "hidden", f"mode {d(f).get('mode')}"), settle=0.6)
+
+    def marker(f):
+        return f"mode {d(f).get('mode')}, position {p0} -> {d(f).get('position')}, marker {d(f).get('scrub')}, paused {d(f).get('paused')}"
+
     p0 = d(focus()).get("position", 0)
-    remote("right", "right", gap=0.4)  # scrubbing: where it would go (only OK jumps)
-    r.step("scrub", lambda f: (d(f).get("mode") == "bar" and d(f).get("scrub", -1) > p0, f"mode {d(f).get('mode')}, to {d(f).get('scrub')}"), settle=0.6)
-    remote("up")  # the chapters (when the video has some), else back to the video, the scrub undone
-    f = r.step("scrub-up", lambda f: (d(f).get("mode") == "chapters"
-                                      or (d(f).get("mode") == "hidden" and d(f).get("scrub", -1) < 0 and abs(d(f).get("position", 0) - p0) < 8),
-                                      f"mode {d(f).get('mode')}, position {p0} -> {d(f).get('position')}, scrub {d(f).get('scrub')}"), settle=1)
-    if d(f).get("mode") == "chapters":
-        remote("up")  # Up from the chapters: back to the video
-        r.step("chapters-up", lambda f: (d(f).get("mode") == "hidden" and not d(f).get("paused"), f"mode {d(f).get('mode')}, paused {d(f).get('paused')}"), settle=1)
-    p1 = d(focus()).get("position", 0)
-    remote("right")  # hidden: a quick seek, at once
-    r.step("quick-seek", lambda f: (d(f).get("position", 0) >= p1 + 8, f"position {p1} -> {d(f).get('position')}"), settle=1.5)
+    remote("right")
+    r.step("bar-first-press", lambda f: (d(f).get("mode") == "bar" and d(f).get("scrub", 0) < 0 and not d(f).get("paused")
+                                         and d(f).get("position", 0) < p0 + 6, marker(f)), settle=1)
+    # the next presses: a marker, 10 s each, the video waiting for as long as it's up; Back plays on
+    remote("right", "right", gap=0.4)
+    r.step("marker", lambda f: (d(f).get("scrub", -1) >= p0 + 18 and bool(d(f).get("paused")) and d(f).get("position", 0) < p0 + 8, marker(f)), settle=1)
+    r.step("marker-waits", lambda f: (d(f).get("scrub", -1) >= p0 + 18 and bool(d(f).get("paused")), marker(f)), settle=7)
+    remote("back")
+    r.step("marker-back", lambda f: (d(f).get("mode") == "bar" and d(f).get("scrub", 0) < 0 and not d(f).get("paused")
+                                     and d(f).get("position", 0) < p0 + 12, marker(f)), settle=1.5)
+    remote("right", "up")  # the chapters (when the video has some), else on from where it was
+    f = r.step("marker-up", lambda f: ((d(f).get("mode") == "chapters" and bool(d(f).get("paused")))
+                                       or (d(f).get("mode") == "bar" and not d(f).get("paused") and d(f).get("scrub", 0) < 0), marker(f)), settle=1.5)
+    remote("up")
+    r.step("marker-gone", lambda f: (d(f).get("mode") == "hidden" and not d(f).get("paused") and d(f).get("scrub", 0) < 0, marker(f)), settle=1.5)
+    p0 = d(focus()).get("position", 0)
+    remote("right", "right", "right", "ok", gap=0.4)  # OK: from there, playing, nothing over it
+    r.step("marker-ok", lambda f: (d(f).get("mode") == "hidden" and not d(f).get("paused") and p0 + 15 <= d(f).get("position", 0) <= p0 + 32, marker(f)), settle=2)
+    p0 = d(focus()).get("position", 0)
+    remote("forward")  # the remote's own key: at once
+    r.step("forward-key", lambda f: (d(f).get("position", 0) >= p0 + 8 and not d(f).get("paused"), marker(f)), settle=1.5)
     remote("back")
     time.sleep(1)
     remote("down")  # hidden: the controls (on Play / Pause)
@@ -588,7 +605,9 @@ def guest(r):
     r.step("search-typed", lambda f: (d(f).get("query") == "sky", f"query {d(f).get('query')!r}"))
     remote("KEY_ENTER")
     r.step("search-enter", lambda f: (bool(d(f).get("results")) and d(f).get("query") == "sky", f"results for {d(f).get('query')!r}"), settle=4)
-    remote("left", "ok")  # the guide (on Search), OK: Search again
+    remote("back", "back")  # its keys, then the guide, still on Search
+    r.step("search-back", lambda f: (f.get("section") == "search" and f.get("guideAt") == "search", f"section {f.get('section')}, the guide on {f.get('guideAt')!r}"), settle=1)
+    remote("ok")  # Search again
     r.step("search-reopen", lambda f: ("keys" in f["focus"] and not d(f).get("results"), "Search again: the keys"))
 
     # the one guest video: it plays, or YouTube asks for a sign-in and the player offers one
@@ -675,12 +694,15 @@ def card_to(match, keys=("right",), tries=8):
 
 
 def button_to(name):
-    """The player's control `name`, one Left / Right at a time (controls showing: else they seek)."""
+    """The player's control `name`, one Left / Right at a time (controls showing: else they go to the bar)."""
     show_controls()
-    order = ["channel", "description", "bell", "prev", "play", "next", "cc", "captionSize", "like", "dislike", "comments", "save", "settings"]
+    order = ["channel", "description", "bell", "prev", "play", "next", "like", "dislike", "comments", "save", "cc", "captionSize", "settings"]
     for _ in range(16):
         f = focus()
         b = d(f).get("button")
+        if d(f).get("mode") == "bar" and not d(f).get("panel"):  # (they hid just before the last press: it went to the bar)
+            remote("down")
+            continue
         if d(f).get("mode") != "controls" or d(f).get("panel"):
             return False
         if b == name:

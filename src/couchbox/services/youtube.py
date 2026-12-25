@@ -46,19 +46,20 @@ TV_CLIENT = {
 }
 TIMEOUT = (8, 20)
 CACHE_SECONDS = 300
-# The guide (left of every page): (key, label, browseId). Search, Shorts and Settings are the app's own.
+# The guide (left of every page): (key, label, browseId), in the order of YouTube's TV app, which has no
+# News or Sports (Settings → Guide tabs adds them). Search, Shorts and Settings are the app's own.
 GUIDE = [
     ("search", "Search", ""),
     ("home", "Home", "FEtopics"),
     ("shorts", "Shorts", ""),
-    ("music", "Music", "FEtopics_music"),
-    ("subscriptions", "Subscriptions", "FEsubscriptions"),
     ("library", "Library", "FElibrary"),
-    ("gaming", "Gaming", "FEtopics_gaming"),
-    ("news", "News", "FEtopics_news"),
-    ("podcasts", "Podcasts", "FEtopics_podcasts"),
-    ("movies", "Movies & TV", "FEtopics_movies"),
+    ("subscriptions", "Subscriptions", "FEsubscriptions"),
+    ("music", "Music", "FEtopics_music"),
     ("live", "Live", "FEtopics_live"),
+    ("movies", "Movies & TV", "FEtopics_movies"),
+    ("gaming", "Gaming", "FEtopics_gaming"),
+    ("podcasts", "Podcasts", "FEtopics_podcasts"),
+    ("news", "News", "FEtopics_news"),
     ("sports", "Sports", "FEtopics_sports"),
     ("settings", "Settings", ""),
 ]
