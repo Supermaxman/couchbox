@@ -983,6 +983,8 @@ def cast_code(demo):
     except appctl.NotRunning:
         start_cast()
         return {"error": "Casting is starting: try again in a moment."}
+    except OSError:  # (no answer in 25 s)
+        return {"error": "YouTube didn't give a code. Try again later."}
 
 
 def qr_png(text, path):

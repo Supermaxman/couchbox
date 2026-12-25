@@ -9,7 +9,9 @@ DIAL (the phone finds TVs on the Wi-Fi):
     screen meet in a "lounge".
 
 The Lounge (the phone and the TV talk through YouTube's servers):
-  * a screen id (generate_screen_id, kept), a lounge token for it (get_lounge_token_batch);
+  * a screen id and its secret (generate_screen_id, both kept), a lounge token for it
+    (get_lounge_token_batch). Since December 2026 YouTube refuses a screen that doesn't send its
+    secret, with every pairing and bind request;
   * bind: a session (SID, gsessionid), then a long poll that streams the phone's commands
     (setPlaylist, setVideo, play, pause, seekTo, setVolume, next, previous, stopVideo...);
   * the TV answers on the same channel: nowPlaying, onStateChange, onVolumeChanged;
@@ -57,6 +59,7 @@ LOUNGE = "https://www.youtube.com/api/lounge"
 APP = "lb-v4"  # the TV ("leanback") app, as the phone knows it
 TIMEOUT = (8, 20)
 POLL_TIMEOUT = (8, 330)  # the long poll: YouTube holds it open for minutes
+NEW_SCREEN_EVERY = 86400  # a refused screen is replaced at most once a day (phones linked by code lose it)
 SSDP_ADDR, SSDP_PORT = "239.255.255.250", 1900
 DIAL_ST = "urn:dial-multiscreen-org:service:dial:1"
 HTTP_PORT = 56789
@@ -149,18 +152,57 @@ def outgoing(cmds: list[tuple[str, dict[str, Any]]], ofs: int) -> dict[str, str]
     return form
 
 
+# ------------------------------------------------------------------ YouTube's refusals
+class LoungeError(RuntimeError):
+    """YouTube answered with an error. Its text is safe to log and show: never the request's
+    address, which carries the token and the secret."""
+
+
+class ScreenRefused(LoungeError):
+    """This screen's secret is missing or no longer good."""
+
+
+def check(r: requests.Response) -> requests.Response:
+    """The answer, or YouTube's own reason for refusing (the error page's title, when it's plain words)."""
+    if r.status_code < 400:
+        return r
+    m = re.search(r"<title>([^<]*)</title>", r.text[:4000], re.I)
+    title = " ".join(m.group(1).split()).rstrip(".") if m else ""
+    if not re.fullmatch(r"[A-Za-z ,.'()-]{3,100}", title) or max(map(len, title.split())) > 20:
+        title = ""
+    refused = r.status_code == 403 and "screen id secret" in title.lower()
+    raise (ScreenRefused if refused else LoungeError)(f"YouTube answered {r.status_code}" + (f": {title}" if title else ""))
+
+
+def reason(err: Exception) -> str:
+    """What to log of an error: requests' own texts hold the address, so only their kind."""
+    return str(err) if isinstance(err, LoungeError) else type(err).__name__
+
+
 def zx() -> str:
     return "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(12))
 
 
 # ------------------------------------------------------------------ the screen's side
 class Lounge:
-    """The TV's end of the Lounge: its screen id and token, a session, the long poll, replies.
-    on_command(name, args) is called (on the poll's thread) for each command from a phone."""
+    """The TV's end of the Lounge: its screen (id, secret and token), a session, the long poll, replies.
+    on_command(name, args) is called (on the poll's thread) for each command from a phone;
+    on_screen() when YouTube gave a new screen, to keep its id, secret and time."""
 
-    def __init__(self, name: str, screen_id: str = "", device_id: str = "", session: requests.Session | None = None):
+    def __init__(
+        self,
+        name: str,
+        screen_id: str = "",
+        device_id: str = "",
+        session: requests.Session | None = None,
+        *,
+        secret: str = "",
+        screen_made: float = 0.0,
+    ):
         self.name = name
-        self.screen_id = screen_id
+        self.screen_id, self.secret = (screen_id, secret) if secret else ("", "")  # one without a secret is refused
+        self.screen_made = screen_made
+        self.screen_lock = threading.RLock()  # DIAL, a TV code and the poll each may need the screen first
         self.device_id = device_id or str(uuid.uuid4())
         self.s = session or requests.Session()
         self.s.headers.setdefault("User-Agent", "Mozilla/5.0 (Linux; couchbox) Cobalt/25 YouTube TV")
@@ -172,63 +214,103 @@ class Lounge:
         self.ofs = 0
         self.lock = threading.Lock()
         self.on_command: Callable[[str, dict[str, Any]], None] = lambda name, args: None
+        self.on_screen: Callable[[], None] = lambda: None
         self.stopping = False
 
     # pairing
+    def _new_screen(self) -> None:
+        r = check(
+            self.s.get(f"{LOUNGE}/pairing/generate_screen_id", params={"enable_screen_id_secret_generation": "true"}, timeout=TIMEOUT)
+        )
+        try:
+            new = r.json()
+        except ValueError:
+            new = None
+        if not isinstance(new, dict) or not new.get("screenId") or not new.get("screenIdSecret"):
+            raise LoungeError("YouTube gave no screen with a secret")
+        self.screen_id, self.secret = str(new["screenId"]), str(new["screenIdSecret"])
+        self.screen_made = time.time()
+        self.token, self.token_expires = "", 0.0
+        self.sid = self.gsession = ""
+        self.on_screen()
+
     def ensure_screen(self) -> str:
-        if not self.screen_id:
-            r = self.s.get(f"{LOUNGE}/pairing/generate_screen_id", timeout=TIMEOUT)
-            r.raise_for_status()
-            self.screen_id = r.text.strip()
-        return self.screen_id
+        if self.screen_id:  # DIAL's answer doesn't wait for a slow token
+            return self.screen_id
+        with self.screen_lock:
+            if not self.screen_id:
+                self._new_screen()
+            return self.screen_id
 
     def ensure_token(self) -> str:
-        if not self.token or time.time() > self.token_expires - 600:
-            r = self.s.post(f"{LOUNGE}/pairing/get_lounge_token_batch", data={"screen_ids": self.ensure_screen()}, timeout=TIMEOUT)
-            r.raise_for_status()
-            scr = (r.json().get("screens") or [{}])[0]
-            self.token = scr.get("loungeToken") or ""
-            self.token_expires = (scr.get("expiration") or 0) / 1000 or time.time() + 3600
-            if not self.token:
-                raise RuntimeError("YouTube gave no lounge token")
-        return self.token
+        with self.screen_lock:
+            if not self.token or time.time() > self.token_expires - 600:
+                r = check(
+                    self.s.post(f"{LOUNGE}/pairing/get_lounge_token_batch", data={"screen_ids": self.ensure_screen()}, timeout=TIMEOUT)
+                )
+                scr = (r.json().get("screens") or [{}])[0]
+                self.token = scr.get("loungeToken") or ""
+                self.token_expires = (scr.get("expiration") or 0) / 1000 or time.time() + 3600
+                if not self.token:
+                    raise LoungeError("YouTube gave no lounge token")
+            return self.token
+
+    def _screen(self) -> dict[str, str]:
+        """This screen's id and secret, together, as the pairing requests send them."""
+        with self.screen_lock:
+            return {"screen_id": self.ensure_screen(), **self._secret()}
+
+    def _secret(self) -> dict[str, str]:
+        return {"screenIdSecret": self.secret, "enforce_screen_id_secret_validation": "true"}  # as YouTube's own TV app sends it
+
+    def replace_screen(self, refused: str) -> bool:
+        """YouTube refused the screen with this secret: whether there's another to try now."""
+        with self.screen_lock:
+            if self.secret == refused:
+                if 0 <= time.time() - self.screen_made < NEW_SCREEN_EVERY:
+                    return False
+                log.info("lounge: YouTube refused this screen: asking for a new one")
+                self._new_screen()
+            return True
+
+    def _paired(self, ask: Callable[[], requests.Response]) -> requests.Response:
+        """A pairing request, once more with a new screen when YouTube refuses this one."""
+        secret = self.secret
+        try:
+            return check(ask())
+        except ScreenRefused:
+            if not self.replace_screen(secret):
+                raise
+            return check(ask())
 
     def pairing_code(self) -> str:
         """12 digits for the phone app's "Link with TV code" (valid a few minutes)."""
-        r = self.s.get(
-            f"{LOUNGE}/pairing/get_pairing_code",
-            params={
-                "ctx": "pair",
-                "access_type": "permanent",
-                "app": APP,
-                "lounge_token": self.ensure_token(),
-                "screen_id": self.screen_id,
-                "screen_name": self.name,
-                "device_id": self.device_id,
-            },
-            timeout=TIMEOUT,
-        )
-        r.raise_for_status()
-        code = re.sub(r"\D", "", r.text)
+
+        def ask() -> requests.Response:
+            with self.screen_lock:
+                params = {"lounge_token": self.ensure_token(), **self._screen()}
+            params.update(ctx="pair", access_type="permanent", app=APP, screen_name=self.name, device_id=self.device_id)
+            return self.s.get(f"{LOUNGE}/pairing/get_pairing_code", params=params, timeout=TIMEOUT)
+
+        code = re.sub(r"\D", "", self._paired(ask).text)
         if len(code) != 12:
-            raise RuntimeError("YouTube gave no pairing code")
+            raise LoungeError("YouTube gave no pairing code")
         return code
 
     def register(self, pairing_code: str) -> None:
         """A phone launching us over DIAL sends a code: registering it puts the phone in our lounge."""
-        r = self.s.post(
-            f"{LOUNGE}/pairing/register_pairing_code",
-            data={
+
+        def ask() -> requests.Response:
+            data = {
                 "access_type": "permanent",
                 "app": APP,
                 "pairing_code": pairing_code,
-                "screen_id": self.ensure_screen(),
                 "screen_name": self.name,
                 "device_id": self.device_id,
-            },
-            timeout=TIMEOUT,
-        )
-        r.raise_for_status()
+            }
+            return self.s.post(f"{LOUNGE}/pairing/register_pairing_code", data={**data, **self._screen()}, timeout=TIMEOUT)
+
+        self._paired(ask)
 
     # the bind channel
     def _params(self, **more) -> dict[str, Any]:
@@ -242,10 +324,11 @@ class Lounge:
             "app": APP,
             "name": self.name,
             "id": self.device_id,
-            "loungeIdToken": self.ensure_token(),
             "zx": zx(),
             "t": "1",
         }
+        with self.screen_lock:
+            p.update(loungeIdToken=self.ensure_token(), **self._secret())
         if self.sid:
             p.update({"SID": self.sid, "gsessionid": self.gsession, "AID": str(self.aid)})
         p.update(more)
@@ -259,10 +342,9 @@ class Lounge:
         r = self.s.post(
             f"{LOUNGE}/bc/bind", params=self._params(RID=str(self.rid), CVER="1", AID="42"), data={"count": "0"}, timeout=TIMEOUT
         )
-        r.raise_for_status()
-        self._handle(parse_chunks(r.text))
+        self._handle(parse_chunks(check(r).text))
         if not self.sid:
-            raise RuntimeError("the lounge gave no session")
+            raise LoungeError("the lounge gave no session")
 
     def send(self, *cmds: tuple[str, dict[str, Any]]) -> None:
         if not self.sid or not cmds:
@@ -276,8 +358,12 @@ class Lounge:
             r = self.s.post(f"{LOUNGE}/bc/bind", params=self._params(RID=str(rid)), data=form, timeout=TIMEOUT)
             if r.status_code in (400, 404, 410):  # the session's gone: the poll binds again
                 self.sid = ""
-        except requests.RequestException as err:
-            log.warning("lounge: couldn't send %s (%s)", cmds[0][0], type(err).__name__)
+                return
+            check(r)
+        except (requests.RequestException, LoungeError) as err:
+            log.warning("lounge: couldn't send %s (%s)", cmds[0][0], reason(err))
+            if isinstance(err, ScreenRefused):  # the poll binds again, and gets a new screen if it may
+                self.sid = ""
 
     def poll_once(self) -> None:
         """One long poll: commands as they stream in, until YouTube closes it."""
@@ -285,7 +371,7 @@ class Lounge:
         if r.status_code in (400, 404, 410):
             self.sid = ""
             return
-        r.raise_for_status()
+        check(r)
         buf = ""
         for piece in r.iter_content(chunk_size=None, decode_unicode=True):
             if self.stopping:
@@ -313,6 +399,7 @@ class Lounge:
         """Bind and poll for as long as it runs, binding again after errors (with a pause)."""
         delay = 2
         while not self.stopping:
+            secret = self.secret
             try:
                 if not self.sid:
                     self.bind()
@@ -320,8 +407,14 @@ class Lounge:
                 self.poll_once()
                 delay = 2
             except (requests.RequestException, RuntimeError, ValueError) as err:
-                log.warning("lounge: %s; again in %d s", type(err).__name__, delay)
+                log.warning("lounge: %s; again in %d s", reason(err), delay)
                 self.sid = ""
+                if isinstance(err, ScreenRefused):
+                    try:
+                        if self.replace_screen(secret):
+                            delay = 2
+                    except (requests.RequestException, LoungeError) as again:
+                        log.warning("lounge: no new screen (%s)", reason(again))
                 time.sleep(delay)
                 delay = min(60, delay * 2)
 
