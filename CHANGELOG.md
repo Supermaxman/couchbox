@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.41.0](https://github.com/Supermaxman/couchbox/compare/v0.40.1...v0.41.0) (2026-12-25)
+
+
+### New
+
+* **youtube:** the remote, menu and Search as YouTube's TV app has them ([#240](https://github.com/Supermaxman/couchbox/issues/240)) ([9bb9756](https://github.com/Supermaxman/couchbox/commit/9bb97567965a9f063b7ac4268d51893cb588636c))
+
+
+### Fixed
+
+* **youtube:** phones can cast to the TV again, with the screen secret YouTube now asks for ([#239](https://github.com/Supermaxman/couchbox/issues/239)) ([caa0915](https://github.com/Supermaxman/couchbox/commit/caa091526a3a23bf5022da921666e469233b80ec))
+
 ## [0.40.1](https://github.com/Supermaxman/couchbox/compare/v0.40.0...v0.40.1) (2026-12-25)
 
 
