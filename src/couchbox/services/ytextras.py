@@ -81,6 +81,7 @@ DEFAULTS: dict[str, Any] = {
     "remaining_time": False,  # the time left instead of the length
     "captions_always": True,  # captions on for every video, English first (VacuumTube's keep_captions)
     "caption_style": dict(CAPTION_STYLE_DEFAULTS),
+    "previews": True,  # Home's focused card plays its video in its picture, without sound (YouTube's Previews)
     "autoplay": True,  # the next video plays by itself when one ends (YouTube's Autoplay next video)
     "restricted": False,  # YouTube's Restricted mode (InnerTube's safety mode) for every profile on this TV
     "parent_code": "",  # a parent code's hash: Restricted mode and the code itself change only with it

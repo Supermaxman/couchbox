@@ -217,7 +217,7 @@ def test_only_cue_selection_uses_fractional_exact_seek():
 
     log = []
     mpv = SimpleNamespace(seekable=True, command=lambda *args: log.append(args))
-    video = SimpleNamespace(mpv=mpv, _has_frame=True, _dur=30, _after_seek=lambda _detail: None)
+    video = SimpleNamespace(mpv=mpv, _has_frame=True, _dur=30, _after_seek=lambda _detail: None, _settle=lambda: None)
     assert MpvVideo.seekToCue(video, 5.21) is True
     mpv.seekable = False
     assert MpvVideo.seekToCue(video, 8) is False

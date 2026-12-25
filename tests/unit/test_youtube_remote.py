@@ -294,3 +294,86 @@ def test_news_and_sports_are_left_out_until_chosen(tmp_path):
         ytextras.Settings(str(tmp_path)).set("tab." + tab, True)
     ytextras.Settings(str(tmp_path)).set("autoplay", False)
     assert tabs() == set(every)  # every tab turned on stays on
+
+
+@pytest.fixture
+def shorts(tv):
+    """The menu resting on Shorts, the first one beside it."""
+    tv.wait(lambda: tv.state["card"])
+    tv.keys("left", "down")
+    assert tv.state["guideAt"] == "shorts" and not tv.win.property("playing")  # not while just passing
+    tv.wait(lambda: tv.win.property("playing") and tv.state["detail"].get("videoId"))
+    return tv
+
+
+def shown(tv, item):
+    from PySide6.QtQuick import QQuickItem
+
+    return next(i for i in tv.win.findChildren(QQuickItem, item))
+
+
+def test_a_short_waits_beside_the_menu_and_ok_plays_it(shorts):
+    tv = shorts
+    assert tv.state["guideOpen"] and tv.behind and shown(tv, "guide").isVisible()
+    tv.wait(lambda: tv.paused)  # still, as in YouTube's TV app
+    short = tv.videoId
+    tv.keys("ok")
+    # the same one, playing now
+    assert (tv.videoId, tv.behind, tv.paused) == (short, False, False) and tv.state["focus"].endswith("/shorts")
+    assert not shown(tv, "guide").isVisible()
+    tv.keys("down")
+    another = tv.videoId
+    assert another != short
+    tv.keys("back")  # the menu again, over the one it got to
+    assert tv.state["guideAt"] == "shorts" and tv.behind and tv.videoId == another
+    tv.wait(lambda: tv.paused)
+    tv.keys("back")
+    assert tv.state["guideAt"] == "home" and tv.state["section"] == "home" and not tv.win.property("playing")
+
+
+@pytest.mark.parametrize("keys, at", [(("down",), "library"), (("up",), "home"), (("up", "up", "up"), "who")])
+def test_moving_on_in_the_menu_stops_the_short(shorts, keys, at):
+    tv = shorts
+    tv.keys(*keys)
+    tv.wait(lambda: not tv.win.property("playing"))
+    assert tv.state["guideAt"] == at and tv.state["guideOpen"]
+    tv.ticks(0.4)
+    assert tv.state["section"] == ("home" if at == "who" else at)
+    if at != "who":
+        tv.keys("ok")
+        assert not tv.state["guideOpen"] and not tv.win.property("playing")
+
+
+def test_play_by_voice_goes_to_the_short_beside_the_menu(shorts):
+    tv = shorts
+    tv.wait(lambda: tv.paused)
+    tv.control.command.emit('{"op": "media", "action": "pause"}')
+    assert tv.behind and tv.paused
+    tv.control.command.emit('{"op": "media", "action": "play"}')
+    assert (tv.behind, tv.paused) == (False, False) and not tv.state["guideOpen"]
+
+
+def leave_the_player(tv):
+    """Back once, or twice while its controls still show."""
+    for _ in range(2):
+        if tv.win.property("playing"):
+            tv.keys("back")
+
+
+def test_a_video_from_a_phone_takes_over_from_the_short(shorts):
+    tv = shorts
+    tv.win.openTarget(f"video:{VIDEO}@1500")
+    tv.wait(lambda: tv.state["detail"].get("videoId") == VIDEO)
+    assert "player" in tv.state["focus"] and not tv.state["guideOpen"]
+    leave_the_player(tv)
+    assert not tv.win.property("playing") and tv.state["section"] == "home" and not tv.state["guideOpen"]
+
+
+def test_back_from_a_short_opened_elsewhere_leaves_the_menu_closed(shorts):
+    """Only a Short opened from the menu goes back to it: not one a link opened afterwards."""
+    tv = shorts
+    tv.keys("ok")
+    tv.win.openTarget("shorts:demo0000101")
+    tv.wait(lambda: tv.videoId == "demo0000101")
+    tv.keys("back")
+    assert not tv.win.property("playing") and not tv.state["guideOpen"] and tv.state["section"] == "home"

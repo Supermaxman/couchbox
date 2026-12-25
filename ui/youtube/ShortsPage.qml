@@ -11,6 +11,9 @@ FocusScope {
     id: page
     objectName: "shorts"
     property string startId: ""                // opened from a card: that Short first
+    property bool fromGuide: false             // Back returns to the guide
+    property bool behind: false                // beside the guide, which has the focus: the Short waits, still
+    onBehindChanged: if (s && ownsPlayback) video.setPaused(behind)
     property var items: []                     // [{id, thumb, color}]
     property string more: ""
     property int index: 0
@@ -35,7 +38,7 @@ FocusScope {
     Behavior on videoX { enabled: !Y.shot; NumberAnimation { duration: Y.tPanel; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
     readonly property rect place: Qt.rect(videoX, 8 * Y.u, 609 * Y.u, 1064 * Y.u)
     readonly property string videoId: cur.id || ""
-    function focusDetail() { return {videoId: videoId, index: index, area: area, side: side, position: Math.round(video.position), paused: video.paused}; }
+    function focusDetail() { return {videoId: videoId, index: index, area: area, side: side, behind: behind, position: Math.round(video.position), paused: video.paused}; }
     signal closed()
 
     function suspendPlayback() {
@@ -51,9 +54,10 @@ FocusScope {
     function loadCurrent() {
         const saved = returnPlayback;
         returnPlayback = null;
-        const options = ["loop-file=inf", saved && saved.position > 0 ? "hr-seek=yes" : "", saved && saved.paused ? "pause=yes" : ""].filter(Boolean).join(",");
+        const wait = behind || !!(saved && saved.paused);
+        const options = ["loop-file=inf", saved && saved.position > 0 ? "hr-seek=yes" : "", wait ? "pause=yes" : ""].filter(Boolean).join(",");
         video.loadWith(s.url, saved ? saved.position : 0, options);
-        if (saved && saved.paused) video.setPaused(true);
+        if (wait) video.setPaused(true);
     }
     StackView.onActivated: {
         if (returnPlayback) {
@@ -218,7 +222,7 @@ FocusScope {
         radius: 36 * Y.u
         color: "transparent"
         border.width: 8 * Y.u
-        border.color: page.area === "video" && page.activeFocus ? Y.text : "#717171"
+        border.color: page.behind ? Qt.lighter(page.tint, 1.07) : page.area === "video" && page.activeFocus ? Y.text : "#717171"
         Behavior on border.color { ColorAnimation { duration: Y.tFocus } }
     }
     Rectangle {
@@ -229,8 +233,8 @@ FocusScope {
         onWantChanged: { coverFade.stop(); if (want) opacity = 1; else coverFade.start(); }
         NumberAnimation { id: coverFade; target: shortCover; property: "opacity"; to: 0; duration: 200; easing.type: Easing.OutCubic }
         gradient: Gradient {
-            GradientStop { position: 0; color: Qt.hsla(Y.hue(page.info.title || page.cur.id), 0.4, 0.3, 1) }
-            GradientStop { position: 1; color: Qt.hsla((Y.hue(page.info.title || page.cur.id) + 0.2) % 1, 0.5, 0.1, 1) }
+            GradientStop { position: 0; color: page.videoId ? Qt.hsla(Y.hue(page.info.title || page.cur.id), 0.4, 0.3, 1) : Qt.lighter(page.tint, 1.3) }
+            GradientStop { position: 1; color: page.videoId ? Qt.hsla((Y.hue(page.info.title || page.cur.id) + 0.2) % 1, 0.5, 0.1, 1) : page.tint }
         }
         Image {
             anchors.fill: parent
@@ -288,7 +292,7 @@ FocusScope {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 96 * Y.u
         spacing: 0
-        opacity: page.commentsOpen ? 0 : 1
+        opacity: page.commentsOpen || (page.behind && !page.info.title) ? 0 : 1    // (beside the guide: once there's something to say)
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         transform: Translate { y: page.shiftY * 0.5 }

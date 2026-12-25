@@ -383,7 +383,8 @@ def test_remote_settings_and_unqueued_player_end_for_two_channels(demo_window):
         win.openTarget("profiles")
         wait_for(
             lambda: (
-                win.focusState().toVariant()["detail"].get("area") == "row"
+                win.focusState().toVariant()["detail"].get("loaded")
+                and win.focusState().toVariant()["detail"].get("area") == "row"
                 and win.focusState().toVariant()["detail"].get("id") == backend.yt.profile["id"]
             )
         )

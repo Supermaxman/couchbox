@@ -805,7 +805,7 @@ def ok_on(check, what):
 
 def guide_to(key):
     """The guide, then Up / Down to its entry `key` (None if it isn't in the guide)."""
-    for _ in range(4):  # Left until the guide opens (from a page's first card)
+    for _ in range(20):  # Left until the guide opens (from any card of a row)
         if focus().get("guideAt"):
             break
         remote("left")

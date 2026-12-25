@@ -36,6 +36,12 @@ Item {
     property bool wide: false                 // drawn 16:9 whatever its shape (a hero shelf's row)
     readonly property string shape: wide ? "wide" : item.shape || "wide"   // wide | poster | square | hero | topic | round
     readonly property bool topic: shape === "topic"
+    // Home's preview: the app's video moves under the picture's place, and the picture fades out over it
+    readonly property Item picture: art
+    readonly property bool moving: Y.previewCard === card && Y.video.hasFrame && !Y.video.ended
+    property real still: 1                    // the picture's share: 0 with only the video
+    onMovingChanged: { reveal.stop(); if (moving) reveal.start(); else still = 1; }   // (back at once: the video is gone with the focus)
+    NumberAnimation { id: reveal; target: card; property: "still"; to: 0; duration: 400; easing.type: Easing.InOutQuad }
     readonly property real corner: topic ? 18 * Y.u : Y.radius   // (a topic's: 12 px of 1280)
     readonly property bool round: kind === "channel" || shape === "round"
     readonly property bool pillar: kind === "short" && shape === "wide"   // its upright picture whole, not cut to 16:9
@@ -52,6 +58,7 @@ Item {
         height: card.thumbH
         Rectangle {                          // its picture on its way: a quiet grey
             anchors.fill: parent
+            visible: card.still === 1
             radius: card.round ? width / 2 : card.corner
             // (one that didn't come, no internet: YouTube's TV app's grey, #212121, measured)
             color: card.topic || img.status === Image.Error ? "#212121" : Y.raised
@@ -59,6 +66,7 @@ Item {
         Loader {                             // no picture at all (the demo): the title's colours
             anchors.fill: parent
             active: !card.thumb
+            opacity: card.still
             sourceComponent: Rectangle {
                 radius: card.round ? width / 2 : card.corner
                 gradient: Gradient {
@@ -91,23 +99,27 @@ Item {
             color: "black"
             visible: card.pillar && img.visible
         }
-        Image {
-            id: img
+        Item {
             anchors.fill: parent
-            source: card.thumb
-            fillMode: card.pillar ? Image.PreserveAspectFit : Image.PreserveAspectCrop
-            asynchronous: true
-            sourceSize: Y.sz(card.fullArtW, card.fullThumbH)
-            // a picture that's been shown stays while another loads in its place (DeArrow's, a new size)
-            retainWhileLoading: true
-            property bool had: false
-            onStatusChanged: { if (status === Image.Ready) had = true; else if (status !== Image.Loading) had = false; }
-            visible: had && !card.overVideo
-            opacity: had ? 1 : 0                      // (fading in as it comes, not popping)
-            // online again: one that didn't come, asked for again
-            property int retry: Y.retry
-            onRetryChanged: if (status === Image.Error) { source = ""; source = Qt.binding(() => card.thumb); }
-            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            opacity: card.still
+            Image {
+                id: img
+                anchors.fill: parent
+                source: card.thumb
+                fillMode: card.pillar ? Image.PreserveAspectFit : Image.PreserveAspectCrop
+                asynchronous: true
+                sourceSize: Y.sz(card.fullArtW, card.fullThumbH)
+                // a picture that's been shown stays while another loads in its place (DeArrow's, a new size)
+                retainWhileLoading: true
+                property bool had: false
+                onStatusChanged: { if (status === Image.Ready) had = true; else if (status !== Image.Loading) had = false; }
+                visible: had && !card.overVideo
+                opacity: had ? 1 : 0                      // (fading in as it comes, not popping)
+                // online again: one that didn't come, asked for again
+                property int retry: Y.retry
+                onRetryChanged: if (status === Image.Error) { source = ""; source = Qt.binding(() => card.thumb); }
+                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            }
         }
         Loader {
             anchors.fill: parent

@@ -30,6 +30,7 @@ QtObject {
     readonly property int tOut: 140           // anything closing (faster than it opened)
     readonly property var curve: [0.2, 0, 0, 1, 1, 1]   // YouTube TV's deceleration bezier
     property rect videoRect: Qt.rect(0, 0, 0, 0)   // somewhere else entirely (Shorts: upright, mid-screen)
+    property Item previewCard: null           // Home's card whose video moves in its picture now
     property var queue: []                    // the viewer's manual additions, kept when a playlist closes
     readonly property string playQueueLabel: queue.length ? "Play queue (" + queue.length + ")" : ""
     signal playQueue()
