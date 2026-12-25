@@ -119,6 +119,8 @@ class Backend(QObject):
         self.yt = youtube.Demo(profile if profile is not None else "demo1:") if demo else youtube.YouTube(client=youtube.TV_CLIENT)
         self.yt.on_event = lambda name, data: self.event.emit(name, json.dumps(data))
         self.pool = ThreadPoolExecutor(max_workers=6)
+        self.vtts = {}  # caption tracks as fetched, by url (vtt)
+        self.vtt_lock = threading.Lock()
         self.trailer_lookup = None  # belongs to one open menu; a worker cannot authorize a later menu
         self.reports = ThreadPoolExecutor(max_workers=1)  # keep play, progress and stop in playback order
         if demo:  # a made-up TV's settings, fresh each time
@@ -639,14 +641,57 @@ class Backend(QObject):
     def momentDictation(self):
         return self.find_dictation
 
+    def vtt(self, url, waits=(0, 1, 3), timeout=(8, 20)):
+        """A caption track (WebVTT) as YouTube has it: (text, "") or ("", why not). Again after 1 and
+        3 s when YouTube says 429 (too many requests). The last two are kept (a video's own and its
+        generated one: compared, then one of them shown)."""
+        import requests
+
+        with self.vtt_lock:
+            if url in self.vtts:
+                return self.vtts[url], ""
+        last = ""
+        for wait in waits:
+            time.sleep(wait)
+            try:
+                r = self.yt.s.get(url, timeout=timeout)
+            except requests.RequestException as err:
+                last = type(err).__name__
+                continue
+            if r.status_code == 200 and r.text.lstrip().startswith("WEBVTT"):
+                with self.vtt_lock:
+                    self.vtts[url] = r.text
+                    while len(self.vtts) > 2:
+                        self.vtts.pop(next(iter(self.vtts)))
+                return r.text, ""
+            last = f"YouTube said {r.status_code}"
+            if r.status_code not in (429, 500, 502, 503):
+                break
+        return "", last
+
+    def captions_late(self, vid, own, spoken):
+        """Whether a video's own captions run behind the speech, by its generated ones ({late}; and
+        unsure: one of the two didn't come, so ask again). One try each, side by side: the captions
+        wait for the answer."""
+        if self.demo or not (own.startswith("https://") and spoken.startswith("https://")):
+            return {"late": own.endswith("-late")}
+        got = {}
+        other = threading.Thread(target=lambda: got.update(text=self.vtt(spoken, (0,), (3, 5))[0]), daemon=True)
+        other.start()
+        text = self.vtt(own, (0,), (3, 5))[0]
+        other.join(5)
+        if not text or not got.get("text"):
+            return {"late": False, "unsure": True}
+        by = ytstream.late_by(text, got["text"])
+        late = by is not None and by >= ytstream.LATE
+        if late:
+            print(f"yt {vid}: captions: the channel's run {by} s late, so YouTube's generated ones", flush=True)
+        return {"late": late}
+
     def captions(self, url, scope=""):
-        """A caption track (WebVTT) as a local file for mpv: fetched here, again after 1 and 3 s when
-        YouTube says 429 (too many requests), kept for the session."""
+        """A caption track as a local file for mpv, kept for the session."""
         import hashlib
         import tempfile
-        import time
-
-        import requests
 
         if self.demo or not url.startswith("https://"):
             return {"path": url}
@@ -655,26 +700,16 @@ class Backend(QObject):
         path = os.path.join(folder, hashlib.sha256(url.encode()).hexdigest()[:20] + "-3.vtt")  # (-3: rolling_vtt for QML caption overlay)
         if os.path.exists(path):
             return {"path": path}
-        last = ""
-        for wait in (0, 1, 3):
-            time.sleep(wait)
-            try:
-                r = self.yt.s.get(url, timeout=(8, 20))
-            except requests.RequestException as err:
-                last = str(err)
-                continue
-            if r.status_code == 200 and r.text.lstrip().startswith("WEBVTT"):
-                if scope and len(r.content) <= 4 * 1024 * 1024:
-                    self.captionSource.emit(scope, url, r.text)
-                with open(path + ".tmp", "w") as f:
-                    f.write(ytstream.rolling_vtt(r.text))  # word by word as spoken; QML draws each line's box
-                os.replace(path + ".tmp", path)
-                return {"path": path}
-            last = f"YouTube said {r.status_code}"
-            if r.status_code not in (429, 500, 502, 503):
-                break
-        print(f"captions: {last}", flush=True)
-        return {"error": "Captions aren't available right now."}
+        text, last = self.vtt(url)
+        if not text:
+            print(f"captions: {last}", flush=True)
+            return {"error": "Captions aren't available right now."}
+        if scope and len(text.encode()) <= 4 * 1024 * 1024:
+            self.captionSource.emit(scope, url, text)
+        with open(path + ".tmp", "w") as f:
+            f.write(ytstream.rolling_vtt(text))  # word by word as spoken; QML draws each line's box
+        os.replace(path + ".tmp", path)
+        return {"path": path}
 
     def prefetch(self, vid):
         """A card that has the focus (or what plays next): its stream worked out now, kept for OK;
@@ -873,6 +908,7 @@ class Backend(QObject):
             "stream": lambda: self.stream(a["id"], a.get("max_height"), a.get("audio") or ""),
             "prefetch": lambda: self.prefetch(a["id"]),
             "captions": lambda: self.captions(a["url"], a.get("scope", "")),
+            "captionsLate": lambda: self.captions_late(a["id"], a["own"], a["spoken"]),
             "mark": lambda: (started(a.get("step", "")), self.warm_once() if a.get("step") == "home-shown" else None, {"ok": True})[2],
             "playerProbe": lambda: self.probe(a["id"], a.get("profile")),  # measuring (the control socket's call)
             "historyRemove": lambda: self.history_remove(a.get("ids") or [], bool(a.get("dryRun", True)), a.get("profile")),

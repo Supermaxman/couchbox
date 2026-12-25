@@ -2677,6 +2677,7 @@ def demo_stream(video_id: str, audio: str = "") -> dict[str, Any]:
     n = int(video_id[4:]) if video_id.startswith("demo") and video_id[4:].isdigit() else 0
     names = ["Intro", "The question", "First try", "What went wrong", "Second try", "The answer", "Wrapping up"]
     has_captions = video_id != "demonocaps1"
+    late = "-late" if video_id == "demolatecaps1" else ""  # the channel's own captions run behind the speech
     return {
         "id": video_id,
         "url": "demo://" + video_id,
@@ -2697,7 +2698,13 @@ def demo_stream(video_id: str, audio: str = "") -> dict[str, Any]:
         else [{"start": i * 3600 / len(names) + (i * 97) % 200 * (1 if i else 0), "title": t} for i, t in enumerate(names)],
         "storyboard": None,
         "captions": [
-            {"lang": "en", "name": "English", "url": "demo://captions/en", "auto": False},
+            {
+                "lang": "en",
+                "name": "English - CC1" if late else "English",
+                "url": "demo://captions/en" + late,
+                "auto": False,
+                "spoken": "demo://captions/en-auto",
+            },
             {"lang": "en", "name": "English (auto-generated)", "url": "demo://captions/en-auto", "auto": True},
         ]
         if has_captions
