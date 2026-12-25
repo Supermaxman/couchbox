@@ -3,7 +3,7 @@
 couchbox-input and the compositor), a screenshot after each step (couchbox-screenshot) and what
 had the focus then (the app's control socket: {"op": "focus"}).
 
-  sudo python3 ci/yt-box-check.py [--profile auto|guest|pick|ACCOUNT[:PAGE]] [--out /tmp/yt-check] [--keep] [--perf]
+  sudo python3 ci/yt-box-check.py [--profile auto|guest|pick|ACCOUNT[:PAGE]] [--out /tmp/yt-check] [--keep] [--perf] [--cast]
   sudo python3 ci/yt-box-check.py --clean-history RUNDIR [--profile ACCOUNT] [--ids ID,ID...] [--dry-run]
 
 It starts couchbox-yt muted (COUCHBOX_MUTE=1, as the TV user, replacing one that's running) and
@@ -23,7 +23,8 @@ OUT/history-before.json.
 
 --profile guest: a guest's walk, light on YouTube: Home, Search typed and entered, one video (it
 plays, or the player offers a sign-in), the pages that ask to sign in, the tabs, Settings' rows,
-Who's watching; and casting's control socket, DIAL and SSDP.
+Who's watching; and casting's control socket, DIAL and SSDP, and a pretend phone that links by the
+TV code and over the Wi-Fi, plays, pauses, jumps and sets the volume. --cast: only the casting part.
 
 --clean-history RUNDIR removes from the account's History the videos that run played (from
 RUNDIR/app.log) that weren't in it before (RUNDIR/history-before.json), only among today's
@@ -120,6 +121,147 @@ def cast_checks(r):
         f"others: {', '.join(others) or 'none'}",
         flush=True,
     )
+
+
+class Phone:
+    """A phone's YouTube app, as far as casting goes: the remote's side of YouTube's Lounge. It
+    finds the TV by a pairing code (typed, or registered by the TV after a DIAL launch)."""
+
+    def __init__(self):
+        import requests
+
+        self.s, self.rid, self.ofs, self.token = requests.Session(), 1, 0, ""
+        self.session = {}
+
+    def find(self, code, tries=10):
+        """The screen behind the code, once YouTube knows it: its lounge token."""
+        from couchbox.services import ytcast
+
+        for _ in range(tries):
+            a = self.s.post(f"{ytcast.LOUNGE}/pairing/get_screen", data={"pairing_code": code}, timeout=20)
+            if a.ok:
+                self.token = a.json()["screen"]["loungeToken"]
+                return True
+            time.sleep(1)
+        return False
+
+    def bind(self, data=None, **more):
+        from couchbox.services import ytcast
+
+        p = {"device": "REMOTE_CONTROL", "app": "youtube-desktop", "name": "Couchbox check", "id": "couchbox-check", "VER": "8", "v": "2"}
+        p.update(loungeIdToken=self.token, zx=ytcast.zx(), **self.session, **more)
+        url = f"{ytcast.LOUNGE}/bc/bind"
+        return self.s.get(url, params=p, stream=True, timeout=(8, 8)) if data is None else self.s.post(url, params=p, data=data, timeout=20)
+
+    def join(self):
+        from couchbox.services import ytcast
+
+        a = self.bind({"count": "0"}, RID=str(self.rid), CVER="1")
+        a.raise_for_status()
+        for e in ytcast.parse_chunks(a.text):
+            _id, name, _args = ytcast.command(e)
+            if name in ("c", "S"):
+                self.session["SID" if name == "c" else "gsessionid"] = e[1][1]
+
+    def say(self, name, **args):
+        from couchbox.services import ytcast
+
+        self.rid += 1
+        a = self.bind(ytcast.outgoing([(name, args)], self.ofs), RID=str(self.rid), AID="5")
+        self.ofs += 1
+        a.raise_for_status()
+
+    def listen(self):
+        """What the TV told the phone so far (names and arguments), until it's quiet for 8 s."""
+        import requests
+
+        from couchbox.services import ytcast
+
+        buf, got = "", []
+        try:
+            for piece in self.bind(RID="rpc", CI="0", TYPE="xmlhttp", AID="0").iter_content(chunk_size=None):
+                buf += piece.decode("utf-8", "replace")
+                entries, buf = ytcast.split_chunks(buf)
+                got += [ytcast.command(e)[1:] for e in entries]
+        except requests.RequestException:
+            pass
+        return got
+
+
+def phone_checks(r, video="aqz-KE-bpKQ"):
+    """A phone casts to the TV, for real: linked by the TV code it plays a video, pauses it, plays on,
+    jumps and sets the volume (put back after), and the TV tells it so; then one that found the TV on the
+    Wi-Fi (DIAL) links and plays. The app is muted throughout."""
+    import urllib.parse
+    import urllib.request
+    import uuid
+
+    from couchbox import appctl
+
+    def say(name, ok, saw):
+        r.n += 1
+        r.failed += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'} {r.n:02d} {name}: {saw}", flush=True)
+        return ok
+
+    def app():
+        try:
+            return appctl.call("yt", {"op": "state"}, timeout=5)
+        except Exception as err:  # noqa: BLE001
+            return {"error": str(err)}
+
+    def until(ok, seconds=15):
+        end = time.time() + seconds
+        while not ok(st := app()) and time.time() < end:
+            time.sleep(0.5)
+        return ok(st), {k: st.get(k) for k in ("videoId", "position", "paused", "error") if k in st}
+
+    def volume(*set_to):
+        sink = "@DEFAULT_AUDIO_SINK@"
+        if set_to:
+            subprocess.run([*tv_env(), "wpctl", "set-volume", sink, f"{set_to[0]:.2f}"], check=False)
+        out = subprocess.run([*tv_env(), "wpctl", "get-volume", sink], capture_output=True, text=True, check=False).stdout
+        return float(out.split()[1])
+
+    try:
+        code = appctl.call("yt-cast", {"op": "code"}, timeout=30)["code"].replace(" ", "")
+    except Exception as err:  # noqa: BLE001
+        say("cast-code", False, err)
+        return
+    phone = Phone()
+    if not say("cast-code", len(code) == 12 and phone.find(code), "a phone that typed the TV code found the TV"):
+        return
+    phone.join()
+    before = volume()
+    try:
+        phone.say("setPlaylist", videoId=video, currentTime="30", currentIndex="0", videoIds=video)
+        say("cast-play", *until(lambda s: s.get("videoId") == video and s.get("position", 0) > 31 and not s.get("paused"), 30))
+        phone.say("pause")
+        say("cast-pause", *until(lambda s: s.get("paused")))
+        phone.say("play")
+        say("cast-play-on", *until(lambda s: not s.get("paused")))
+        phone.say("seekTo", newTime="120")
+        say("cast-seek", *until(lambda s: s.get("position", 0) >= 119))
+        phone.say("setVolume", volume="25")
+        time.sleep(2)
+        say("cast-volume", abs(volume() - 0.25) < 0.01, f"{before} -> {volume()}")
+        told = phone.listen()
+        names = sorted({n for n, _ in told if n})
+        heard = any(n == "nowPlaying" and a.get("videoId") == video for n, a in told) and any(
+            n == "onVolumeChanged" and str(a.get("volume")) == "25" for n, a in told
+        )
+        say("cast-feedback", heard, f"the TV told the phone: {', '.join(names)}")
+    finally:
+        volume(before)
+
+    pairing = str(uuid.uuid4())
+    launch = urllib.request.Request("http://127.0.0.1:56789/apps/YouTube", data=urllib.parse.urlencode({"pairingCode": pairing}).encode())
+    status = urllib.request.urlopen(launch, timeout=10).status
+    phone = Phone()
+    if say("cast-wifi", phone.find(pairing), f"launched over the Wi-Fi ({status}), the phone found the TV's screen"):
+        phone.join()
+        phone.say("setPlaylist", videoId=video, currentTime="60", currentIndex="0", videoIds=video)
+        say("cast-wifi-play", *until(lambda s: s.get("videoId") == video and 60 < s.get("position", 0) < 100 and not s.get("paused"), 30))
 
 
 def save_log(unit, out):
@@ -1411,8 +1553,11 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="with --clean-history: only list what would be removed")
     ap.add_argument("--ids", help="with --clean-history: these videos (comma-separated) instead of the run's, History before it or not")
     ap.add_argument("--menu-test", action="store_true", help="signed in: save a Home video to Watch later through the card menu, then remove it (a write: only with the owner's OK)")
+    ap.add_argument("--cast", action="store_true", help="only casting, from the phone's side too (as a guest)")
     ap.add_argument("--perf", action="store_true", help="time the app instead (COUCHBOX_YT_TIMING): start, 3 videos, Search, Home's rows")
     a = ap.parse_args()
+    if a.cast:  # (a guest's: casting is the TV's, whoever watches)
+        a.profile = "guest"
     if a.profile == "auto":  # signed in when there's an account: YouTube bot-checks a TV's many guest streams
         a.profile = first_account() or "guest"
         print(f"(profile: {a.profile})", flush=True)
@@ -1423,7 +1568,7 @@ def main():
     want = "" if a.profile in ("guest", "pick") else a.profile if ":" in a.profile else a.profile + ":"
 
     # a fresh app, muted, as the TV user in its session
-    subprocess.run(["pkill", "-u", TV_USER, "-f", APP], check=False)
+    subprocess.run(["pkill", "-u", TV_USER, "-f", APP + "( |$)"], check=False)
     time.sleep(1)
     unit = f"{UNIT}-{int(time.time())}"
     subprocess.run(
@@ -1462,11 +1607,13 @@ def main():
     elif want:
         account(r, want)
     else:
-        guest(r)
+        if not a.cast:
+            guest(r)
         cast_checks(r)
+        phone_checks(r)
     save_log(unit, a.out)
     if not a.keep:
-        subprocess.run(["pkill", "-u", TV_USER, "-f", APP], check=False)
+        subprocess.run(["pkill", "-u", TV_USER, "-f", APP + "( |$)"], check=False)
     print(f"{r.n - r.failed}/{r.n} passed; screenshots and focus in {a.out}" + (f", timings in {a.out}/perf.json" if a.perf else ""))
     sys.exit(1 if r.failed else 0)
 
