@@ -108,7 +108,7 @@ FocusScope {
     property bool ending: false                // the end screen is up
     readonly property real duration: video.duration || (s ? s.duration : 0) || 0
     readonly property bool onBar: mode === "bar" || mode === "chapters"
-    readonly property bool seeking: scrub >= 0 || mode === "chapters"    // the marker moved: its picture (or the chapters) in place of the title and buttons
+    readonly property bool seeking: scrub >= 0 || landing >= 0 || mode === "chapters"    // the marker moved: its picture (or the chapters) in place of the title and buttons
 
     // the bar's marker (-1: none, where the video is). Held, Left / Right move it about ten times a second
     // and after a while further each time, at the pace of YouTube's TV app
@@ -118,7 +118,11 @@ FocusScope {
     property int quickAccum: 0                 // accumulated quick-seek delta shown in the feedback pill
     property int quickDir: 1                   // -1 left | 1 right
     Timer { id: quickPillTimer; interval: 900; onTriggered: player.quickAccum = 0 }
-    readonly property real shownPos: scrub >= 0 ? scrub : pos
+    // where OK plays from, while the bar fades out: the video takes a moment to get there, and the
+    // marker doesn't go back in the meantime
+    property real landing: -1
+    Timer { interval: 400; running: player.landing >= 0; onTriggered: player.landing = -1 }
+    readonly property real shownPos: scrub >= 0 ? scrub : landing >= 0 ? landing : pos
     function scrubBy(dir, held) {
         if (!s || duration <= 0) return;
         const now = Date.now();
@@ -131,6 +135,7 @@ FocusScope {
     }
     function playFrom(to) {                     // OK on the marker or a chapter: on from there, the picture alone
         dropScrub();
+        landing = to;
         video.seekTo(to);
         video.setPaused(false);
         mode = "hidden";
@@ -794,7 +799,7 @@ FocusScope {
     readonly property bool captionsShown: (mode !== "related" && !seeking) || captionPreview
     onCaptionsShownChanged: if (ownsPlayback) video.setSubtitleShown(captionsShown)
     onModeChanged: {
-        if (mode === "hidden") dropScrub();
+        if (mode === "hidden") dropScrub(); else landing = -1;
         if (mode === "related") { if (activeFocus) related.forceActiveFocus(); }
         else if (mode === "captionSize") { if (activeFocus) sizePicker.forceActiveFocus(); }
         else { if (activeFocus && !panel && !ending) ctl.forceActiveFocus(); related.index = 0; }

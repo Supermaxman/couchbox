@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """couchbox-yt: YouTube as a native TV app (the YouTube tile, through couchbox-youtube-tv), built to
-look and work like YouTube's own TV app: the guide on the left (Search, Home, Shorts, Music, Subscriptions, Library,
-Gaming, News, Podcasts, Movies & TV, Live, Sports, Settings), shelves of videos, search with
+look and work like YouTube's own TV app: the guide on the left (Search, Home, Shorts, Library, Subscriptions, Music,
+Live, Movies & TV, Gaming, Podcasts, News, Sports, Settings), shelves of videos, search with
 suggestions, channel pages, and the player (libmpv, couchbox.player) with YouTube's controls and
 the related videos under them.
 

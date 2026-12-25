@@ -94,6 +94,21 @@ def test_marker_waits_for_ok(tv, keys, to):
     assert (tv.mode, tv.paused, tv.scrub) == ("hidden", False, -1) and near(tv.position, to)
 
 
+def test_marker_stays_put_while_the_bar_fades_out(tv):
+    """The video needs a moment to get there: no marker back at the old place, no title and buttons."""
+    player, seen = tv.watch(), []
+
+    def landing():
+        if player.property("landing") >= 0:
+            player.setProperty("pos", 1500.0)  # the video's old place, once more
+        seen.append((player.property("seeking"), player.property("shownPos")))
+
+    player.landingChanged.connect(landing)
+    tv.keys("right", "right", "right", "right", "ok")
+    tv.wait(lambda: len(seen) == 2)
+    assert seen[0][0] and near(seen[0][1], 1530) and not seen[1][0]
+
+
 @pytest.mark.parametrize("video, key", [(VIDEO, "back"), (VIDEO, "down"), (NO_CHAPTERS, "up"), (VIDEO, "play")])
 def test_leaving_the_marker_plays_on_from_where_it_was(tv, video, key):
     tv.watch(video)

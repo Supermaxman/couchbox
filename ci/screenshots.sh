@@ -176,7 +176,7 @@ shot yt-home-topics couchbox-yt --keys down,down,down,down
 shot yt-home-topics-second couchbox-yt --keys down,down,down,down,right
 shot yt-home-refresh couchbox-yt --keys down,down,down,down,down
 shot yt-home-refreshed couchbox-yt --keys down,down,down,down,down,ok,wait:1
-shot yt-guide-tab couchbox-yt --keys left,down,down,down,down,down,down
+shot yt-guide-tab couchbox-yt --keys left,down,down,down,down
 shot yt-gaming couchbox-yt --open gaming
 shot yt-search couchbox-yt --keys left,up,ok
 shot yt-search-typed couchbox-yt --open typing:sky --keys down
@@ -271,7 +271,7 @@ shot yt-music couchbox-yt --open music
 shot yt-player-scrub couchbox-yt --open video:demo0000003@1500 --keys back,right
 shot yt-results-cluster couchbox-yt --open "search:sky" --keys down,down,right
 shot yt-search-landing couchbox-yt --keys left,up,ok,down,down,down
-shot yt-guide-movies couchbox-yt --keys left,down,down,down,down,down,down,down,down
+shot yt-guide-movies couchbox-yt --keys left,down,down,down,down,down,down
 # ... round 2's, with the keys as the box sends them (press, release, gaps; ok@1.5 held with its
 # repeats): Search opened from the guide with OK held (nothing typed), typing on a keyboard and
 # Enter, Description and Back (the focus on Description), the related row and Up, the Shorts tab

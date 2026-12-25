@@ -48,6 +48,11 @@ Rectangle {
             text: card.phoneUrl.replace(/^https?:\/\//, "").replace(/:\d+$/, "").replace(/\/$/, "")
             color: "#9aa3c0"; font.family: Y.font; font.pixelSize: Y.tSmall; elide: Text.ElideRight
         }
-        Text { text: "or press the mic button and say it"; color: "#c9cde0"; font.family: Y.font; font.pixelSize: Y.tSmall }
+        Text {
+            width: parent.width
+            text: "or press the mic button and say it"
+            color: "#c9cde0"; font.family: Y.font; font.pixelSize: Y.tSmall
+            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12 * Y.u
+        }
     }
 }
