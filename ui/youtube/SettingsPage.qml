@@ -122,9 +122,9 @@ FocusScope {
                     body: page.codeProblem || (page.tvCode ? "In the YouTube app on your phone: Settings, Watch on TV, Enter TV code." : "Getting a code…"),
                     rows: [{key: "newcode", label: "Get a new code", button: true}]};
         if (item.key === "guide") {
-            const tabs = [["music", "Music"], ["gaming", "Gaming"], ["news", "News"], ["podcasts", "Podcasts"], ["movies", "Movies & TV"], ["live", "Live"], ["sports", "Sports"]];
+            const tabs = [["music", "Music"], ["live", "Live"], ["movies", "Movies & TV"], ["gaming", "Gaming"], ["podcasts", "Podcasts"], ["news", "News"], ["sports", "Sports"]];
             const gt = st.guide_tabs || {};
-            return {title: "Guide tabs", body: "The tabs the guide lists (Search, Home, Shorts, Subscriptions and Library always are).", facts: [],
+            return {title: "Guide tabs", body: "The tabs the guide lists (Search, Home, Shorts, Library and Subscriptions always are).", facts: [],
                     rows: tabs.map(t => ({key: "tab." + t[0], label: t[1], on: gt[t[0]] !== false}))};
         }
         if (item.key === "ads")

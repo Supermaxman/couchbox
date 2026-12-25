@@ -38,12 +38,19 @@ reported back so History and "resume" follow on every device.
 
 ## What's YouTube's and what's extra
 
-As YouTube's TV app: Who's watching, Home, the guide's tabs (Music, Gaming, News, Podcasts,
-Movies & TV, Live, Sports), Search with its keys and suggestions, Subscriptions, Library and its
-lists, channels, the player's controls (like, dislike, save, captions, quality and speed,
-chapters with their pictures, the storyboard while scrubbing, Description, comments and their
-replies, the channel's panel and notifications), the card menu (hold OK), Shorts, Cast from
-phones and Link with TV code, Restricted mode and a parent code, Autoplay next video.
+As YouTube's TV app: Who's watching, Home, the guide in its order on one screen (Search, Home,
+Shorts, Library, Subscriptions, Music, Live, Movies & TV, Gaming, Podcasts, Settings; News and
+Sports when Settings → Guide tabs adds them), Search with its keys and suggestions, channels,
+the player's controls (like, dislike, save, captions, quality and speed, chapters with their
+pictures, the storyboard at the bar's marker, Description, comments and their replies, the
+channel's panel and notifications), the card menu (hold OK), Shorts, Cast from phones and Link
+with TV code, Restricted mode and a parent code, Autoplay next video.
+
+The remote on a playing video, measured on YouTube's TV app in December 2026: the first Left or
+Right only shows the controls, on the bar. The next ones move a marker 10 s each (faster while
+held) with that moment's picture, and the video waits. OK plays from there; Back or Down (or Up,
+without chapters), and Play, go on from where the video was. With the focus on the bar and no
+marker, OK pauses. The remote's Rewind and Fast-forward keys and skips by voice act at once.
 
 Ours: Autoplay next video is also a row in the player's settings menu (On / Off, the same
 setting as Settings'), and Up next says AUTOPLAY IS OFF when it won't count down. YouTube's TV

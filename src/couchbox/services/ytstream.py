@@ -579,7 +579,7 @@ def heights(formats: list[dict[str, Any]], h264: bool = True) -> list[int]:
 
 def storyboard(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The video's storyboard (the frames the bar shows while seeking): the largest of yt-dlp's
-    "storyboard" formats, as {width, height, cols, rows, sheets: [{url, start, end}]} (each sheet
+    "storyboard" formats, as {width, height, cols, rows, step, sheets: [{url, start, end}]} (each sheet
     a grid of cols x rows frames, in order, covering start..end seconds)."""
     best = None
     for f in formats:
@@ -600,11 +600,16 @@ def storyboard(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
         at += d
     if not sheets:
         return None
+    per = int(best["columns"]) * int(best["rows"])
+    # seconds from one frame to the next: the last sheet holds only the frames that are left, so its
+    # length says nothing (nor does the only sheet of a short video)
+    step = 1 / float(best["fps"]) if best.get("fps") else (sheets[0]["end"] - sheets[0]["start"]) / per
     return {
         "width": int(best.get("width") or 0),
         "height": int(best.get("height") or 0),
         "cols": int(best["columns"]),
         "rows": int(best["rows"]),
+        "step": step,
         "sheets": sheets,
     }
 
@@ -698,6 +703,7 @@ def _storyboard_formats(pr: dict[str, Any], duration: float) -> list[dict[str, A
                 "height": h,
                 "columns": cols,
                 "rows": rows,
+                "fps": 1 / step if step else 0,
                 "fragments": frags,
                 "url": frags[0]["url"] if frags else "",
                 "vcodec": "none",

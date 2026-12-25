@@ -1,21 +1,23 @@
 // The player, laid out as YouTube's TV app's: the title (up to 2 lines) and channel top left; the
 // time and chapter, the progress bar (cut into the video's chapters, with SponsorBlock markers)
 // and the length; the controls (channel, Description, bell/Subscribe | prev, play/pause, next |
-// captions, caption size | like, dislike, comments, save | settings) with focused button tooltips; and the
-// related videos under them, rows of three.
-// The remote:
-//   OK            with the controls hidden: show them (it doesn't pause); on them: the focused one
-//   Left / Right  hidden: back / forward 10 s at once (bar + quick-seek pill show)
-//   Up / Down     hidden: controls on Play / Pause; Down again: related videos; Up from controls:
-//                 the bar, scrubbing (Left / Right accelerate while held; only OK jumps); Up there:
-//                 the chapters when it has some, else back to the video
+// like, dislike, comments, save | captions, caption size, settings) with focused button tooltips; and
+// the related videos under them, rows of three.
+// The remote, as YouTube's TV app has it:
+//   OK            with the controls hidden: show them (it doesn't pause); on them: the focused one;
+//                 on the bar: pause and play
+//   Left / Right  hidden: the controls, on the bar, the video playing on. On the bar: a marker moves
+//                 10 s a press (faster while held) with the picture of that moment, the video waiting;
+//                 OK plays from there, Back or Down plays on from where it was
+//   Up / Down     hidden: controls on Play / Pause; Down again: related videos; Up from the controls:
+//                 the bar; Up there: back to the video, or with the marker moved the chapters
+//   Rewind / Fast-forward, and skips by voice: at once (10 s; a pill says how far)
 //   Back          from related to controls, then hide them, then leave the player
 // Description and comments open beside the video; the settings menu has Quality, Playback speed,
 // Captions (with full Caption style customization + live preview + Auto-translated), Audio track,
 // Autoplay next video, Repeat, and Stats for nerds.
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 import CouchKit
 
 FocusScope {
@@ -105,29 +107,51 @@ FocusScope {
     onStatsOnChanged: if (statsOn && video && video.stats) statSnap = video.stats()
     property bool ending: false                // the end screen is up
     readonly property real duration: video.duration || (s ? s.duration : 0) || 0
-    readonly property bool seeking: mode === "bar" || mode === "chapters"
+    readonly property bool onBar: mode === "bar" || mode === "chapters"
+    readonly property bool seeking: scrub >= 0 || landing >= 0 || mode === "chapters"    // the marker moved: its picture (or the chapters) in place of the title and buttons
 
-    // Scrubbing with progressive acceleration when Left / Right are held
+    // the bar's marker (-1: none, where the video is). Held, Left / Right move it about ten times a second
+    // and after a while further each time, at the pace of YouTube's TV app
     property real scrub: -1
     property int scrubRepeats: 0
-    property bool quickSeek: false
+    property double scrubbedAt: 0
     property int quickAccum: 0                 // accumulated quick-seek delta shown in the feedback pill
     property int quickDir: 1                   // -1 left | 1 right
     Timer { id: quickPillTimer; interval: 900; onTriggered: player.quickAccum = 0 }
-    readonly property real shownPos: scrub >= 0 ? scrub : pos
+    // where OK plays from, while the bar fades out: the video takes a moment to get there, and the
+    // marker doesn't go back in the meantime
+    property real landing: -1
+    Timer { interval: 400; running: player.landing >= 0; onTriggered: player.landing = -1 }
+    readonly property real shownPos: scrub >= 0 ? scrub : landing >= 0 ? landing : pos
     function scrubBy(dir, held) {
+        if (!s || duration <= 0) return;
+        const now = Date.now();
+        if (held && now - scrubbedAt < 75) return;
+        scrubbedAt = now;
         scrubRepeats = held ? scrubRepeats + 1 : 0;
-        const step = scrubRepeats < 8 ? 10 : scrubRepeats < 20 ? 30 : scrubRepeats < 35 ? 60 : 120;
+        const step = Math.min(scrubRepeats < 20 ? 10 : scrubRepeats < 34 ? 60 : 180, Math.max(10, duration / 60));
+        if (scrub < 0) video.setPaused(true);   // the video waits, for as long as the marker is up
         scrub = Math.max(0, Math.min(Math.max(0, duration - 1), (scrub >= 0 ? scrub : pos) + dir * step));
-        hide.restart();
     }
-    function commitScrub() {
-        if (scrub < 0) return;
-        const to = scrub;
-        scrub = -1; scrubRepeats = 0;
+    function playFrom(to) {                     // OK on the marker or a chapter: on from there, the picture alone
+        dropScrub();
+        landing = to;
         video.seekTo(to);
+        video.setPaused(false);
+        mode = "hidden";
     }
-    function cancelScrub() { scrub = -1; scrubRepeats = 0; }
+    // The marker goes and the video plays on from where it was. Also for what comes from elsewhere
+    // while it's up (the remote's media keys, voice, a phone, Home): true when it was up.
+    function letGo() {
+        if (scrub < 0) return false;
+        dropScrub();
+        video.setPaused(false);
+        if (mode === "chapters") mode = "bar";
+        hide.restart();
+        return true;
+    }
+    function cancelScrub() { letGo(); mode = "bar"; }
+    function dropScrub() { scrub = -1; scrubRepeats = 0; }
     readonly property int chapter: Y.chapterAt(chapters, shownPos)
     readonly property bool watching: !!s && !video.paused && !video.ended
     readonly property string label: brandTitle || v.title || (s ? s.title : "") || seed.title || ""
@@ -209,7 +233,7 @@ FocusScope {
         videoId = id;
         startAt = at || 0;
         s = null; meta = {}; message = ""; waitLeft = 0; pos = 0; panel = ""; panelMemory = {}; reported = false; lastReport = 0;
-        related.rows = []; related.index = 0; cancelScrub(); dvrBehind = -1; liveTarget = -1; liveGo.stop();
+        related.rows = []; related.index = 0; dropScrub(); dvrBehind = -1; liveTarget = -1; liveGo.stop();
         quickAccum = 0; quickPillTimer.stop();
         repeatVideo = false; savedHere = false;
         if (video.setLoop) video.setLoop(false);
@@ -370,7 +394,8 @@ FocusScope {
         enabled: player.ownsPlayback
         ignoreUnknownSignals: true
         function onCommand(name, arg) {
-            if (name === "playpause") video.togglePause();
+            const on = player.letGo();
+            if (name === "playpause") { if (!on) video.togglePause(); }
             else if (name === "play") video.setPaused(false);
             else if (name === "pause") video.setPaused(true);
             else if (name === "seek" || name === "previous") player.skip(arg);
@@ -741,6 +766,7 @@ FocusScope {
     }
     function skip(d) {
         if (!s) return;
+        letGo();
         video.seek(d);
         if (!live) {
             const dir = d >= 0 ? 1 : -1;
@@ -759,8 +785,8 @@ FocusScope {
         if (panel === "caption_style" || panel === "captions_translate") { switchPanel("captions", -1); return; }
         if (panel === "quality" || panel === "speed" || panel === "captions" || panel === "audio") { switchPanel("settings", -1); return; }
         if (panel) { panel = ""; return; }
-        if (mode === "chapters") { mode = "bar"; hide.restart(); return; }
-        if (scrub >= 0) { cancelScrub(); mode = "hidden"; return; }
+        if (mode === "chapters") { mode = "bar"; return; }
+        if (scrub >= 0) { cancelScrub(); return; }
         if (mode === "related") { mode = "controls"; hide.restart(); return; }
         if (mode !== "hidden" && s && !message && !(fromSearch && mode === "controls")) { mode = "hidden"; return; }
         finished();
@@ -773,7 +799,7 @@ FocusScope {
     readonly property bool captionsShown: (mode !== "related" && !seeking) || captionPreview
     onCaptionsShownChanged: if (ownsPlayback) video.setSubtitleShown(captionsShown)
     onModeChanged: {
-        if (mode === "hidden") { quickSeek = false; cancelScrub(); }
+        if (mode === "hidden") dropScrub(); else landing = -1;
         if (mode === "related") { if (activeFocus) related.forceActiveFocus(); }
         else if (mode === "captionSize") { if (activeFocus) sizePicker.forceActiveFocus(); }
         else { if (activeFocus && !panel && !ending) ctl.forceActiveFocus(); related.index = 0; }
@@ -787,9 +813,9 @@ FocusScope {
     readonly property var controls: [
         {key: "channel"}, {key: "description", label: "Description"}, {key: "bell", icon: "bell"},
         {key: "prev", icon: "prev"}, {key: "play"}, {key: "next", icon: "next"},
-        {key: "cc", icon: "cc"}, {key: "captionSize"},
         {key: "like", icon: "like"}, {key: "dislike", icon: "dislike"}, {key: "comments", icon: "comments-round"},
-        {key: "save", icon: "save"}, {key: "settings", icon: "settings"}
+        {key: "save", icon: "save"},
+        {key: "cc", icon: "cc"}, {key: "captionSize"}, {key: "settings", icon: "settings"}
     ]
     function tipFor(key) {
         if (key === "channel") return v.channel || (s ? s.channel : "") || "Channel";
@@ -849,7 +875,8 @@ FocusScope {
         if (k === Qt.Key_C && !(e.modifiers & Qt.ControlModifier)) { toggleCaptions(); e.accepted = true; return; }
         if (k === Qt.Key_M && !(e.modifiers & Qt.ControlModifier)) { Y.toast(video.toggleMute() ? "Sound off" : "Sound on"); e.accepted = true; return; }
         if (k === Qt.Key_MediaTogglePlayPause || k === Qt.Key_MediaPlay || k === Qt.Key_MediaPause || k === Qt.Key_Space) {
-            video.togglePause(); showControls();
+            if (!letGo()) video.togglePause();
+            showControls();
         } else if (k === Qt.Key_AudioRewind || k === Qt.Key_MediaPrevious) {
             skip(-10);
         } else if (k === Qt.Key_AudioForward || k === Qt.Key_MediaNext) {
@@ -857,34 +884,34 @@ FocusScope {
         } else if (mode === "hidden") {
             if ((k === Qt.Key_Return || k === Qt.Key_Enter) && skipNotice) undoSkip();
             else if (k === Qt.Key_Return || k === Qt.Key_Enter) { mode = "controls"; button = 4; hide.restart(); }
-            else if (k === Qt.Key_Left) { if (live) liveSkip(-10); else { skip(-10); quickSeek = true; } }
-            else if (k === Qt.Key_Right) { if (live) liveSkip(10); else { skip(10); quickSeek = true; } }
+            else if (k === Qt.Key_Left || k === Qt.Key_Right) { mode = "bar"; button = 4; hide.restart(); }
             else if (k === Qt.Key_Up || k === Qt.Key_Down) { mode = "controls"; button = 4; hide.restart(); }
             else return;
         } else if (mode === "bar") {
-            if (k === Qt.Key_Left) { if (live) liveSkip(-10); else if (quickSeek) skip(-10); else scrubBy(-1, e.isAutoRepeat); }
-            else if (k === Qt.Key_Right) { if (live) liveSkip(10); else if (quickSeek) skip(10); else scrubBy(1, e.isAutoRepeat); }
-            else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && scrub >= 0) { commitScrub(); mode = "hidden"; }
-            else if (k === Qt.Key_Return || k === Qt.Key_Enter) { video.togglePause(); hide.restart(); }
-            else if (k === Qt.Key_Down) { cancelScrub(); mode = "controls"; hide.restart(); }
-            else if (k === Qt.Key_Up) {
-                if (chapters.length > 1 && !quickSeek) { chapterPick = Math.max(0, chapter); mode = "chapters"; hide.restart(); }
-                else { cancelScrub(); mode = "hidden"; }
+            const ok = k === Qt.Key_Return || k === Qt.Key_Enter;
+            if (k === Qt.Key_Left || k === Qt.Key_Right) {
+                const dir = k === Qt.Key_Left ? -1 : 1;
+                if (live) liveSkip(dir * 10); else scrubBy(dir, e.isAutoRepeat);
             }
+            else if (ok && scrub >= 0) playFrom(scrub);
+            else if (ok) { video.togglePause(); hide.restart(); }
+            else if (k === Qt.Key_Up && scrub >= 0 && chapters.length > 1) { chapterPick = Math.max(0, chapter); mode = "chapters"; }
+            else if ((k === Qt.Key_Up || k === Qt.Key_Down) && scrub >= 0) cancelScrub();
+            else if (k === Qt.Key_Down) { mode = "controls"; hide.restart(); }
+            else if (k === Qt.Key_Up) mode = "hidden";
             else return;
         } else if (mode === "chapters") {
-            hide.restart();
             if (k === Qt.Key_Left) chapterPick = Math.max(0, chapterPick - 1);
             else if (k === Qt.Key_Right) chapterPick = Math.min(chapters.length - 1, chapterPick + 1);
-            else if (k === Qt.Key_Return || k === Qt.Key_Enter) { cancelScrub(); video.seekTo(chapters[chapterPick].start); mode = "bar"; }
+            else if (k === Qt.Key_Return || k === Qt.Key_Enter) playFrom(chapters[chapterPick].start);
             else if (k === Qt.Key_Down) mode = "bar";
-            else if (k === Qt.Key_Up) { cancelScrub(); mode = "hidden"; }
+            else if (k === Qt.Key_Up) { letGo(); mode = "hidden"; }
             else return;
         } else if (mode === "controls") {
             hide.restart();
             if (k === Qt.Key_Left) button = Math.max(0, button - 1);
             else if (k === Qt.Key_Right) button = Math.min(controls.length - 1, button + 1);
-            else if (k === Qt.Key_Up) { if (!live) { quickSeek = false; mode = "bar"; } }
+            else if (k === Qt.Key_Up) mode = "bar";
             else if (k === Qt.Key_Down) { if (related.count) mode = "related"; }
             else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
                 if (!e.isAutoRepeat || controls[button].key !== "description") act(controls[button].key);
@@ -1096,7 +1123,9 @@ FocusScope {
         Text {
             id: quickText
             anchors.centerIn: parent
-            text: player.quickAccum > 0 ? "+" + player.quickAccum + " s" : player.quickAccum + " s"
+            property int said: 0                // (kept while the pill fades)
+            Connections { target: player; function onQuickAccumChanged() { if (player.quickAccum) quickText.said = player.quickAccum; } }
+            text: (said > 0 ? "+" : "") + said + " s"
             color: Y.text; font.family: Y.font; font.pixelSize: 32 * Y.u; font.weight: Font.Bold
         }
     }
@@ -1207,12 +1236,12 @@ FocusScope {
                     color: Y.dim
                     font.family: Y.font; font.pixelSize: 24 * Y.u; font.weight: Font.Medium
                 }
-                Item {                         // the bar, cut at the chapters; thickens cleanly while seeking
+                Item {                         // the bar, cut at the chapters; thickens cleanly with the focus
                     id: bar
                     visible: !player.live
                     y: 59 * Y.u - height / 2
                     width: parent.width
-                    height: player.seeking ? 12 * Y.u : 8 * Y.u
+                    height: player.onBar ? 12 * Y.u : 8 * Y.u
                     Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                     readonly property real frac: player.duration > 0 ? Math.min(1, player.shownPos / player.duration) : 0
                     readonly property var cuts: {
@@ -1244,7 +1273,7 @@ FocusScope {
                                 width: Math.max(0, Math.min(parent.width, bar.frac * bar.width - parent.x))
                                 height: parent.height
                                 radius: height / 2
-                                color: player.seeking ? Y.red : Y.text
+                                color: player.onBar ? Y.red : Y.text
                                 Behavior on color { ColorAnimation { duration: 150 } }
                             }
                         }
@@ -1261,9 +1290,9 @@ FocusScope {
                             color: Y.segmentColors[modelData.category] || Y.sponsor
                         }
                     }
-                    Rectangle {                // the playhead while seeking (scales smoothly in/out)
+                    Rectangle {                // the playhead with the focus on the bar (scales smoothly in/out)
                         visible: scale > 0.01
-                        scale: player.seeking ? 1 : 0
+                        scale: player.onBar ? 1 : 0
                         Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
                         x: bar.frac * bar.width - width / 2
                         anchors.verticalCenter: parent.verticalCenter
@@ -1278,34 +1307,13 @@ FocusScope {
                 id: frameAt
                 visible: player.seeking && player.chapters.length <= 1 && !player.live
                 width: parent.width; height: parent.height
-                readonly property var sb: player.s ? player.s.storyboard : null
                 readonly property real cardW: 336 * Y.u
                 readonly property real anchorX: Math.max(96 * Y.u + cardW / 2, Math.min(width - 96 * Y.u - cardW / 2, barArea.x + bar.frac * bar.width))
-                readonly property var sheet: sb ? sb.sheets.find(g => player.shownPos >= g.start && player.shownPos < g.end) || sb.sheets[sb.sheets.length - 1] : null
-                readonly property int tile: sheet && sb ? Math.min(sb.cols * sb.rows - 1, Math.floor((player.shownPos - sheet.start) / Math.max(0.001, sheet.end - sheet.start) * sb.cols * sb.rows)) : 0
-                Item {
-                    visible: !!frameAt.sheet && !!frameAt.sb
+                BarFrame {
                     x: frameAt.anchorX - frameAt.cardW / 2; y: 387 * Y.u
                     width: frameAt.cardW; height: 189 * Y.u
-                    clip: true
-                    layer.enabled: visible
-                    layer.effect: MultiEffect { maskEnabled: true; maskSource: frameMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
-                    Image {
-                        source: frameAt.sheet ? frameAt.sheet.url : ""
-                        width: frameAt.sb ? frameAt.sb.cols * parent.width : 0
-                        height: frameAt.sb ? frameAt.sb.rows * parent.height : 0
-                        x: frameAt.sb ? -(frameAt.tile % frameAt.sb.cols) * parent.width : 0
-                        y: frameAt.sb ? -Math.floor(frameAt.tile / frameAt.sb.cols) * parent.height : 0
-                        asynchronous: true
-                        cache: true
-                        smooth: true
-                    }
-                }
-                Rectangle {
-                    id: frameMask
-                    width: frameAt.cardW; height: 189 * Y.u; radius: 8 * Y.u
-                    visible: false
-                    layer.enabled: true
+                    board: player.s ? player.s.storyboard : null
+                    at: player.shownPos
                 }
                 Text {
                     x: frameAt.anchorX - width / 2
@@ -1353,6 +1361,12 @@ FocusScope {
                                 cover: true
                                 source: chap.modelData.thumb || ""
                                 visible: !!chap.modelData.thumb
+                            }
+                            BarFrame {         // the marker's own moment, in its chapter's place
+                                anchors.fill: parent
+                                radius: 12 * Y.u
+                                board: chap.cur && !chap.picking && player.s ? player.s.storyboard : null
+                                at: player.shownPos
                             }
                             Rectangle {
                                 opacity: chap.picking ? 1 : 0
@@ -1450,47 +1464,46 @@ FocusScope {
                     }
                     CtlButton { id: btn5; icon: "next"; on: row.on(5); anchors.verticalCenter: parent.verticalCenter }
                 }
-                Row {                          // captions, caption size | like, dislike, comments, save | settings
+                Row {                          // like, dislike, comments, save | captions, caption size, settings
                     id: rightGroup
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     spacing: 14 * Y.u
+                    Rectangle {
+                        width: actions.implicitWidth; height: 72 * Y.u; radius: height / 2
+                        color: "#1fffffff"
+                        Row {
+                            id: actions
+                            CtlButton { id: likeButton; icon: player.v.like === "like" ? "like-filled" : "like"; on: row.on(6); plain: true }
+                            CtlButton { id: dislikeButton; icon: player.v.like === "dislike" ? "dislike-filled" : "dislike"; on: row.on(7); plain: true }
+                            CtlButton { id: commentsButton; icon: "comments"; on: row.on(8); plain: true }
+                            CtlButton { id: saveButton; icon: player.savedHere ? "save-filled" : "save"; on: row.on(9); plain: true }
+                        }
+                    }
                     Rectangle {
                         width: captionButtons.implicitWidth; height: 72 * Y.u; radius: height / 2
                         color: "#1fffffff"
                         Row {
                             id: captionButtons
-                            CtlButton { id: ccButton; icon: player.captionsOn ? "cc-filled" : "cc"; on: row.on(6); plain: true; marked: !!player.captionsOn }
+                            CtlButton { id: ccButton; icon: player.captionsOn ? "cc-filled" : "cc"; on: row.on(10); plain: true; marked: !!player.captionsOn }
                             CtlButton {
                                 id: sizeButton
-                                on: row.on(7); plain: true
+                                on: row.on(11); plain: true
                                 Text {
                                     anchors.centerIn: parent
                                     text: "Aa"; color: sizeButton.on ? Y.ink : Y.text
                                     font.family: Y.font; font.pixelSize: 32 * Y.u; font.weight: Font.DemiBold
                                 }
                             }
+                            CtlButton { id: settingsButton; icon: "settings"; on: row.on(12); plain: true }
                         }
                     }
-                    Rectangle {
-                        id: actionsPill
-                        width: actions.implicitWidth; height: 72 * Y.u; radius: height / 2
-                        color: "#1fffffff"
-                        Row {
-                            id: actions
-                            CtlButton { id: likeButton; icon: player.v.like === "like" ? "like-filled" : "like"; on: row.on(8); plain: true }
-                            CtlButton { id: dislikeButton; icon: player.v.like === "dislike" ? "dislike-filled" : "dislike"; on: row.on(9); plain: true }
-                            CtlButton { id: commentsButton; icon: "comments"; on: row.on(10); plain: true }
-                            CtlButton { id: saveButton; icon: player.savedHere ? "save-filled" : "save"; on: row.on(11); plain: true }
-                        }
-                    }
-                    CtlButton { id: settingsButton; icon: "settings"; on: row.on(12) }
                 }
 
                 // Focused button tooltip directly below the active button (as YouTube TV shows it)
                 Text {
                     id: ctlTip
                     readonly property var targets: [btn0, btn1, btn2Bell.visible ? btn2Bell : btn2Sub, btn3, btn4, btn5,
-                                                    ccButton, sizeButton, likeButton, dislikeButton, commentsButton, saveButton, settingsButton]
+                                                    likeButton, dislikeButton, commentsButton, saveButton, ccButton, sizeButton, settingsButton]
                     readonly property Item activeBtn: targets[player.button] || null
                     readonly property string said: row.live ? player.tipFor((player.controls[player.button] || {}).key || "") : ""
                     property string last: ""

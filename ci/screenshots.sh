@@ -176,7 +176,7 @@ shot yt-home-topics couchbox-yt --keys down,down,down,down
 shot yt-home-topics-second couchbox-yt --keys down,down,down,down,right
 shot yt-home-refresh couchbox-yt --keys down,down,down,down,down
 shot yt-home-refreshed couchbox-yt --keys down,down,down,down,down,ok,wait:1
-shot yt-guide-tab couchbox-yt --keys left,down,down,down,down,down,down
+shot yt-guide-tab couchbox-yt --keys left,down,down,down,down
 shot yt-gaming couchbox-yt --open gaming
 shot yt-search couchbox-yt --keys left,up,ok
 shot yt-search-typed couchbox-yt --open typing:sky --keys down
@@ -203,7 +203,7 @@ shot yt-library-history couchbox-yt --open library --keys ok
 shot yt-player-channel couchbox-yt --open video:demo0000006 --keys left,left,left,left,ok
 shot yt-player-notify couchbox-yt --open video:demo0000006 --keys left,left,ok
 yt_settings=right,right,right,right,right,right,right,right,ok
-shot yt-player-save couchbox-yt --open video:demo0000006 --keys right,right,right,right,right,right,right,ok
+shot yt-player-save couchbox-yt --open video:demo0000006 --keys right,right,right,right,right,ok
 # a video YouTube auto-dubs: Settings with its Audio track row, and the tracks (the original, then "Auto-dubbed")
 shot yt-player-settings-audio couchbox-yt --open video:demo0000003 --keys $yt_settings,down,down,down
 shot yt-player-audio couchbox-yt --open video:demo0000003 --keys $yt_settings,down,down,down,ok
@@ -216,7 +216,7 @@ shot yt-shorts couchbox-yt --open shorts:
 shot yt-shorts-side couchbox-yt --open shorts: --keys right
 shot yt-shorts-comments couchbox-yt --open shorts: --keys right,down,right,right,ok
 shot yt-player-seek couchbox-yt --open video:demo0000003 --keys up
-shot yt-player-chapters couchbox-yt --open video:demo0000003 --keys up,up,right,right
+shot yt-player-chapters couchbox-yt --open video:demo0000003 --keys up,right,up,right,right
 shot yt-player-description couchbox-yt --open video:demo0000003 --keys left,left,left,ok
 shot yt-player-comments couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,down,down,ok
 # a comment's own page (OK on it): Like, Dislike and Report under it, the focus on Like, then the
@@ -232,7 +232,7 @@ shot yt-player-captions couchbox-yt --open video:demo0000003 --keys $yt_settings
 shot yt-player-caption-style couchbox-yt --open video:demo0000003 --keys $yt_settings,down,down,ok,up,up,ok
 shot yt-player-caption-color couchbox-yt --open video:demo0000003 --keys $yt_settings,down,down,ok,up,up,ok,down,ok
 shot yt-player-stats couchbox-yt --open video:demo0000003 --keys $yt_settings,down,down,down,down,down,down,ok,back
-shot yt-player-cc couchbox-yt --open video:demo0000003 --keys right,right,ok
+shot yt-player-cc couchbox-yt --open video:demo0000003 --keys right,right,right,right,right,right,ok
 # Exercise the actual picker and settings write using the demo app's isolated settings.
 size_shot() { # name, video, remote keys, expected player state (jq)
   case "$1" in ${ONLY:-}*) ;; *) return 0;; esac
@@ -241,17 +241,17 @@ size_shot() { # name, video, remote keys, expected player state (jq)
     echo "!! $1: expected $4"; fail=1
   fi
 }
-# The initial Back sets up hidden controls. Up through the final OK is seven taps.
-preview150=back,up,right,right,right,ok,right
+# The initial Back sets up hidden controls.
+preview150=back,up,right,right,right,right,right,right,right,ok,right
 size_shot yt-size-preview demo0000003 "$preview150,wait:6" \
   '.mode == "captionSize" and .captionSize == "100" and .previewSize == "150" and .position >= 6'
 size_shot yt-size-applied demo0000003 "$preview150,ok,back" \
   '.mode == "hidden" and .captionSize == "150" and .captions == "English" and (.subText | length) > 0'
 size_shot yt-size-cancelled demo0000003 "$preview150,back" \
   '.mode == "controls" and .button == "captionSize" and .captionSize == "100" and .previewSize == ""'
-size_shot yt-size-captions-off demo0000003 right,right,ok,right,ok,right,ok \
+size_shot yt-size-captions-off demo0000003 right,right,right,right,right,right,ok,right,ok,right,ok \
   '.mode == "controls" and .button == "captionSize" and .captionSize == "150" and .captions == ""'
-size_shot yt-size-no-tracks demonocaps1 right,right,ok,right,ok,right,right,right,right \
+size_shot yt-size-no-tracks demonocaps1 right,right,right,right,right,right,ok,right,ok,right,right,right,right \
   '.mode == "captionSize" and .previewSize == "300" and .captionSize == "100" and .captions == ""'
 # ... Autoplay next video in it (the same switch as Settings'), focused, and flipped off
 shot yt-player-autoplay couchbox-yt --open video:demo0000003 --keys $yt_settings,down,down,down,down
@@ -271,7 +271,7 @@ shot yt-music couchbox-yt --open music
 shot yt-player-scrub couchbox-yt --open video:demo0000003@1500 --keys back,right
 shot yt-results-cluster couchbox-yt --open "search:sky" --keys down,down,right
 shot yt-search-landing couchbox-yt --keys left,up,ok,down,down,down
-shot yt-guide-movies couchbox-yt --keys left,down,down,down,down,down,down,down,down
+shot yt-guide-movies couchbox-yt --keys left,down,down,down,down,down,down
 # ... round 2's, with the keys as the box sends them (press, release, gaps; ok@1.5 held with its
 # repeats): Search opened from the guide with OK held (nothing typed), typing on a keyboard and
 # Enter, Description and Back (the focus on Description), the related row and Up, the Shorts tab
