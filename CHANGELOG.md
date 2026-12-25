@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.1](https://github.com/Supermaxman/couchbox/compare/v0.40.0...v0.40.1) (2026-12-25)
+
+
+### Fixed
+
+* **youtube:** play signed in again with yt-dlp's new challenge scripts ([#237](https://github.com/Supermaxman/couchbox/issues/237)) ([86bc44c](https://github.com/Supermaxman/couchbox/commit/86bc44ca41aeca6e8b120cd0529e963284eba1f3))
+
 ## [0.40.0](https://github.com/Supermaxman/couchbox/compare/v0.39.0...v0.40.0) (2026-12-24)
 
 
