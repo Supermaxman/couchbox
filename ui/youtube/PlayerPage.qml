@@ -567,7 +567,7 @@ FocusScope {
             return [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(x => ({label: x === 1 ? "Normal" : x + "×", checked: speed === x, x: x}));
         if (p === "captions") {
             const list = [{label: "Caption style", sub: "Change text, color, and background style", chevron: true, key: "caption_style"},
-                          {label: "Off", checked: !captionsOn, key: "off"}]
+                          {label: "Off", checked: !captionsLit, key: "off"}]
                 .concat(((s && s.captions) || []).map(c => ({label: c.name, sub: captionsFrom(c), checked: captionsOn === c.name, c: c})));
             if (s && s.translateBase) {
                 const tl = Y.translateLanguages.find(l => l[0] === translateLang);

@@ -417,6 +417,7 @@ def test_another_page_during_the_check_doesnt_lose_them(player):
     page = begin()
     wait(lambda: backend.held)
     assert page.property("captionsLit") and page.optionsFor("settings").toVariant()[2]["sub"] == "On"
+    assert not any(o.get("checked") for o in page.optionsFor("captions").toVariant())  # not "Off", nor one of them yet
     win.away()
     backend.answer({"late": True})  # nobody's asking now
     QGuiApplication.processEvents()
@@ -428,6 +429,8 @@ def test_another_page_during_the_check_doesnt_lose_them(player):
     win.back()
     wait(lambda: page.property("ownsPlayback"))
     assert shown(page) == "English (auto-generated)" and not backend.held  # known by now
+    fetched = [args["url"] for op, args in backend.calls if op == "captions"]
+    assert fetched and set(fetched) == {"demo://captions/asr"}
 
 
 def test_the_next_video_is_checked_afresh(player):
