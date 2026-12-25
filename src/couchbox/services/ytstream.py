@@ -21,9 +21,11 @@ or QuickJS, found on the PATH or in /opt/couchbox. Without one yt-dlp still play
 client that needs no JavaScript (visionOS: HLS only), so videos start, with fewer formats.
 """
 
+import html
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import threading
@@ -427,6 +429,62 @@ def rolling_vtt(text: str) -> str:
     return "\n\n".join(out) + "\n"
 
 
+LATE = 2.0  # seconds behind the speech: a video's own captions in time start before the words, broadcast ones 4 to 10 s after
+_COMPARED = 20 * 60  # seconds of a video compared: a stream's hours of captions would take the Pi a second
+_RUN = 4  # words
+
+
+def _said(text: str) -> dict[tuple[str, ...], float]:
+    """Every run of four words that occurs once in a caption track, and when it's shown."""
+    words: list[tuple[float, str]] = []
+    above: list[str] = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        rows = block.strip("\n").split("\n")
+        i = next((k for k, row in enumerate(rows) if "-->" in row), None)
+        m = re.match(r"\s*(\d+:\d\d:\d\d\.\d{3})\s", rows[i]) if i is not None else None
+        if not m:
+            continue
+        start = _vtt_secs(m[1])
+        if start > _COMPARED:
+            break
+        shown = []
+        for row in rows[i + 1 :]:
+            line = html.unescape(re.sub(r"<[^>]*>", "", row)).strip()
+            if not line:
+                continue
+            shown.append(line)
+            if line in above:  # (carried over from the cue before, as rolling captions do)
+                continue
+            # a word may be cut in two, each part with its time (<00:00:02.034><c>S</c>): it counts from its first
+            said, at = "", []
+            for k, part in enumerate(_WORD_AT.split(_C_TAG.sub("", row))):
+                if k % 2:
+                    start = _vtt_secs(part)
+                else:
+                    part = html.unescape(part)
+                    said += part
+                    at += [start] * len(part)
+            words += [(at[w.start()], w[0].lower()) for w in re.finditer(r"[^\W_]+", said)]
+        above = shown
+    runs: dict[tuple[str, ...], float] = {}
+    twice = set()
+    for i in range(len(words) - _RUN + 1):
+        run = tuple(w for _, w in words[i : i + _RUN])
+        if run in runs:
+            twice.add(run)
+        runs[run] = words[i][0]
+    return {run: at for run, at in runs.items() if run not in twice}
+
+
+def late_by(own: str, spoken: str) -> float | None:
+    """How many seconds a video's own captions run behind the speech, by YouTube's generated ones
+    (which have each word's time); None when the two have too little in common to tell. A TV
+    station's clips often carry the captions typed live for the broadcast, seconds late."""
+    a, b = _said(own), _said(spoken)
+    behind = [a[run] - b[run] for run in a.keys() & b.keys()]
+    return round(statistics.median(behind), 1) if len(behind) >= 10 else None
+
+
 def lines_apart(text: str) -> str:
     """Each line of a caption as a cue of its own, the bottom one first: mpv stacks them, and
     each gets its own box as YouTube draws them (one cue's lines share a box as wide as the
@@ -489,7 +547,9 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
     """Captions to offer, as YouTube's TV app does: the video's own (every language), its
     automatic ones (whatever their language), and when nothing is in a wanted language, one
     translated to it by YouTube ("auto-translated"): [{lang, name, url, auto, translated}]
-    (WebVTT, which mpv reads); the video's own first, the wanted languages first among them."""
+    (WebVTT, which mpv reads); the video's own first, the wanted languages first among them.
+    One of its own that has a generated one in the same language names it too ("spoken", its
+    url): what tells whether it runs late (late_by)."""
     out = []
 
     def vtt_of(tracks):
@@ -543,6 +603,10 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
             seen.add(key)
             uniq.append(c)
     uniq.sort(key=lambda c: (c["auto"], c["lang"].split("-")[0] not in want, c["translated"], c["lang"]))  # the video's own first
+    heard = {c["lang"].split("-")[0]: c["url"] for c in reversed(uniq) if c["auto"] and not c["translated"]}
+    for c in uniq:
+        if not c["auto"] and c["lang"].split("-")[0] in heard:
+            c["spoken"] = heard[c["lang"].split("-")[0]]
     return uniq[:12]
 
 

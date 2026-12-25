@@ -392,12 +392,33 @@ class YouTubePlaying(Playing):
         return {"captions": ytstream.captions(info), "chapters": ytstream.chapters(info)}
 
     def cues(self):
-        return cached(("youtube-cues", self.vid), self._cues)
+        self.unsure = False
+        got = cached(("youtube-cues", self.vid), self._cues)
+        if self.unsure:  # (read without knowing whether they run late: the next question asks again)
+            _cache.pop(("youtube-cues", self.vid), None)
+        return got
 
     def _cues(self):
-        for c in (self.info().get("captions") or [])[:3]:  # the video's own first, English first
+        from couchbox.services import ytstream
+
+        texts = {}
+
+        def text(url, timeout=20):
+            if url not in texts:
+                texts[url] = http_get(url, timeout=timeout).text
+            return texts[url]
+
+        tracks = self.info().get("captions") or []  # the video's own first, English first
+        if tracks and tracks[0].get("spoken"):  # its own run late: the generated ones, as the player shows
             try:
-                got = parse(http_get(c["url"]).text)
+                by = ytstream.late_by(text(tracks[0]["url"]), text(tracks[0]["spoken"], 5))
+                if by is not None and by >= ytstream.LATE:
+                    tracks = [c for c in tracks if c.get("auto")]
+            except Exception:  # noqa: BLE001 - one of the two didn't come: its own, as they are
+                self.unsure = True
+        for c in tracks[:3]:
+            try:
+                got = parse(text(c["url"]))
             except Exception:  # noqa: BLE001 - YouTube said 429, or the address went stale
                 continue
             if got:

@@ -74,6 +74,14 @@ kind), DeArrow, Return YouTube Dislike, Hide Shorts, H.264 only, Unlock resoluti
 Resolution, Show remaining time, Pause on blur, Block "Continue watching?", the guide's tabs,
 Always show captions (English first: the video's own, generated, or YouTube's translation).
 
+A video's own captions aren't always in time. TV stations upload clips with the captions typed
+live for the broadcast, 4 to 10 seconds behind the speech. Before the player picks a video's own
+captions by itself, it compares their times with YouTube's generated ones in the same language
+(`ytstream.late_by`: the four-word runs both have, the median difference, the first 20 minutes).
+At 2 seconds or more behind, the generated ones are shown. Find a moment and the voice assistant's
+jumps and recaps follow the same rule. The player's Captions menu says where each track comes from,
+and which one is late; one picked there is shown as it is.
+
 The TV's refresh rate stays as it is by default: each change blanks the TV for a second or two,
 too often for YouTube. Settings → Video → Match the TV to the video's frame rate: Film only
 follows a film (23.976, 24, 25 or 50 fps, over 5 minutes; not 59.94 or 29.97), Always every
