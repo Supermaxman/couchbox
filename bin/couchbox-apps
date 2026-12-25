@@ -16,7 +16,7 @@ flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/
 total=$(echo $APPS | wc -w); n=0
 for app in $APPS; do
   status installing "$app" "$n" "$total"
-  flatpak info --system "$app" >/dev/null 2>&1 || flatpak install --system --noninteractive -y flathub "$app"
+  flatpak info --system "$app" >/dev/null 2>&1 || python3 -m couchbox.flatpaks "$app"
   n=$((n + 1))
 done
 status "done" "" "$n" "$total"

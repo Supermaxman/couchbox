@@ -298,4 +298,4 @@ def test_the_apps_bring_yt_dlp_first():
     from pathlib import Path
 
     apps = (Path(__file__).resolve().parents[2] / "bin/couchbox-apps").read_text()
-    assert apps.index("couchbox-yt-dlp") < apps.index("flatpak install")
+    assert apps.index("couchbox-yt-dlp") < apps.index("couchbox.flatpaks")

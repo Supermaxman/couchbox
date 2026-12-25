@@ -1,7 +1,10 @@
 """The YouTube app's challenge solver (ytjs) and yt-dlp's scripts, whose shape changed with EJS 0.9
 (yt-dlp 2026.12.06): made-up scripts of each shape, on the box's real JavaScript runtimes. And
-couchbox-yt-dlp, which keeps an installed release that works over a new one that doesn't."""
+couchbox-yt-dlp, which keeps an installed release that works over a new one that doesn't, and
+takes only releases that have been out for a day."""
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -105,16 +108,22 @@ class Updater:
         self.script = tmp / "couchbox-yt-dlp"
         self.script.write_text(script)
         for name, body in {
-            # curl ... -o OUT URL, and the address releases/latest leads to
+            # curl ... -o OUT URL: GitHub's list of releases, or a release's file
             "curl": f'for a; do case "$p" in -o) out=$a;; esac; p=$a; done\n'
-            f'case "$p" in */latest) cat {self.releases}/latest;; *) cp "{self.releases}/$(basename "$(dirname "$p")")/$(basename "$p")" "$out";; esac',
+            f'case "$p" in */releases) p=api/releases.json;; esac\n'
+            f'cp "{self.releases}/$(basename "$(dirname "$p")")/$(basename "$p")" "$out"',
             # (the package installs couchbox where python3 -I finds it)
             "python3": f'shift; PYTHONPATH={ROOT / "src"} exec {shutil.which("python3")} "$@"',
         }.items():
             (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
             (bin_ / name).chmod(0o755)
 
-    def release(self, version, scripts):
+        (self.releases / "api").mkdir()
+        self.api = self.releases / "api/releases.json"
+        self.listed = []
+
+    def release(self, version, scripts=NEW, hours=48, replaced=None, prerelease=False):
+        """One that came out that many hours ago, its files replaced since (replaced: hours ago)."""
         d = self.releases / version
         d.mkdir()
         with zipfile.ZipFile(d / "yt-dlp", "w") as z:
@@ -125,7 +134,16 @@ class Updater:
             z.writestr("yt_dlp_ejs/yt/solver/__init__.py", f"lib = lambda: {scripts[0]!r}\ncore = lambda: {scripts[1]!r}")
         sums = subprocess.run(["sha256sum", "yt-dlp"], cwd=d, capture_output=True, text=True, check=True).stdout
         (d / "SHA2-256SUMS").write_text(sums)
-        (self.releases / "latest").write_text(f"https://example.org/releases/tag/{version}")
+
+        def ago(h):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - h * 3600))
+
+        assets = [
+            {"name": f.name, "updated_at": ago(replaced or hours), "digest": f"sha256:{hashlib.sha256(f.read_bytes()).hexdigest()}"}
+            for f in sorted(d.iterdir())
+        ]
+        self.listed.insert(0, {"tag_name": version, "draft": False, "prerelease": prerelease, "published_at": ago(hours), "assets": assets})
+        self.api.write_text(json.dumps(self.listed))
 
     def run(self, *args):
         r = subprocess.run(["sh", self.script, *args], env=self.env, capture_output=True, text=True, timeout=60)
@@ -173,3 +191,46 @@ def test_a_release_doesnt_wait_when_the_installed_one_is_no_better_or_its_asked_
     updater.release("2026.03.01", NEW)
     assert updater.run()[:2] == (0, "2026.03.01")
     assert updater.run("2026.02.01")[:2] == (0, "2026.02.01")
+
+
+@needs_js
+def test_the_newest_release_that_is_a_day_old_is_taken(updater):
+    updater.release("2026.01.01", hours=900)
+    updater.release("2026.02.01", hours=25)
+    updater.release("2026.03.01", hours=23)
+    updater.release("2026.03.02", hours=48, prerelease=True)
+    assert updater.run()[:2] == (0, "2026.02.01")  # (a new box too)
+    assert updater.run("2026.03.01")[:2] == (0, "2026.03.01")  # by name: right away
+    assert updater.run() == (0, "2026.03.01", "")  # and it stays: never back to an older one
+
+
+@needs_js
+def test_a_release_whose_files_were_just_replaced_isnt_a_day_old(updater):
+    updater.release("2026.01.01", hours=900)
+    updater.release("2026.02.01", hours=90, replaced=3)
+    assert updater.run()[:2] == (0, "2026.01.01")
+
+
+@needs_js
+def test_a_file_other_than_the_listed_one_isnt_installed(updater):
+    updater.release("2026.01.01")
+    updater.run()
+    updater.release("2026.02.01")
+    listed = updater.api.read_text()
+    updater.release("2026.03.01")  # (swapped after the list was read: file and checksums agree, the list doesn't)
+    updater.api.write_text(listed)
+    for name in ("yt-dlp", "SHA2-256SUMS"):
+        shutil.copy(updater.releases / "2026.03.01" / name, updater.releases / "2026.02.01" / name)
+    code, have, err = updater.run()
+    assert (code, have) == (1, "2026.01.01") and "doesn't match" in err
+
+
+@needs_js
+@pytest.mark.parametrize("answer", [None, '{"message": "API rate limit exceeded"}'], ids=["no-answer", "refused"])
+def test_the_installed_release_stays_when_the_list_cant_be_read(updater, answer):
+    updater.release("2026.01.01")
+    updater.run()
+    updater.release("2026.02.01")
+    updater.api.unlink() if answer is None else updater.api.write_text(answer)
+    code, have, err = updater.run()
+    assert (code, have) == (1, "2026.01.01") and "keeping 2026.01.01" in err
