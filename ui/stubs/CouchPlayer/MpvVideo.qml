@@ -15,7 +15,7 @@ Rectangle {
     property string subTextValue: subtitle > 0 ? "And as we look closer at how it works,\nevery part clicks into place." : ""
     property string error: ""
     property bool hasFrame: false                 // the file's first picture drawn (a moment after it opens)
-    function load(url, start) { position = start; duration = 3600; paused = false; ended = false; hasFrame = false; firstFrame.restart(); }
+    function load(url, start) { ready = ""; previewing = false; position = start; duration = 3600; paused = false; ended = false; hasFrame = false; firstFrame.restart(); }
     function loadWith(url, start, opts) { load(url, start); }
     function loadLive(url) { position = 0; duration = 86400; paused = false; }
     function addSubtitle(url) {}
@@ -32,8 +32,13 @@ Rectangle {
     function stop() { hasFrame = false; firstFrame.stop(); position = 0; duration = 0; ended = false; }   // (nothing plays on)
     Timer { id: firstFrame; interval: 400; onTriggered: parent.hasFrame = true }
     function warmUp() {}
-    function preload(url, start, opts) {}
-    function cancelPreload() {}
+    property string ready: ""                      // preload()'s file, and whether preview() moves it
+    property bool previewing: false
+    property real readyAt: 0
+    function preload(url, start, opts) { if (ready === url) return; ready = url; readyAt = start; previewing = false; position = start; duration = 3600; paused = true; hasFrame = false; }
+    function preview(url) { if (!url || ready !== url) return false; previewing = true; paused = false; hasFrame = false; firstFrame.restart(); return true; }
+    function endPreview() { if (previewing) { previewing = false; paused = true; position = readyAt; } }
+    function cancelPreload() { ready = ""; previewing = false; }
     function videoInfo() { return "1920x1080@30 avc1"; }
     function subText() { return subTextValue; }
     function setLoop(on) {}

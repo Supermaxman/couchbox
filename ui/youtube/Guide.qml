@@ -1,8 +1,8 @@
 // The guide, left of every page: icons only, and with the focus the full guide with names
 // (who's watching at the top; the pages in the order of YouTube's TV app, youtube.GUIDE; Settings at
 // the bottom, and at the end of the list when it's open: all of it on one screen, News and Sports
-// left out as YouTube's does). Moving through it shows each page behind it; OK or Right goes into
-// the page. OK on the picture at the top: who's watching.
+// left out as YouTube's does). Moving through it shows each page behind it (on Shorts, the first one, still);
+// OK or Right goes into the page. OK on the picture at the top: who's watching.
 import QtQuick
 
 FocusScope {

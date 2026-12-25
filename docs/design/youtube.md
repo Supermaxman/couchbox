@@ -36,6 +36,14 @@ The focused card's stream is worked out and preloaded (paused, muted) so OK star
 0.1 s; part-watched videos start where YouTube says they were left, and what's watched is
 reported back so History and "resume" follow on every device.
 
+A video card on Home that keeps the focus for 3 s plays that preloaded file in its own picture,
+until the focus leaves it or for a minute and a half (Settings → Player → Previews turns it off).
+YouTube's TV app does so for a guest (signed in, it may show only the still picture); there the
+preview has sound and OK goes on from its moment, here it is silent and OK plays the video from its
+start (or where it was left). Nothing more is asked of
+YouTube for it and nothing goes into History. mpv is never waited for while a preview ends: it may
+be waiting for the window's thread to draw its picture, and OK then took 0.4 s longer.
+
 ## What's YouTube's and what's extra
 
 As YouTube's TV app: Who's watching, Home, the guide in its order on one screen (Search, Home,
@@ -51,6 +59,10 @@ Right only shows the controls, on the bar. The next ones move a marker 10 s each
 held) with that moment's picture, and the video waits. OK plays from there; Back or Down (or Up,
 without chapters), and Play, go on from where the video was. With the focus on the bar and no
 marker, OK pauses. The remote's Rewind and Fast-forward keys and skips by voice act at once.
+
+Resting on Shorts in the guide shows the first Short beside it, still, with its title and buttons.
+OK or Right goes into it and it plays; Back opens the guide again and the Short waits where it was
+until another tab is chosen.
 
 Ours: Autoplay next video is also a row in the player's settings menu (On / Off, the same
 setting as Settings'), and Up next says AUTOPLAY IS OFF when it won't count down. YouTube's TV

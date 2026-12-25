@@ -40,7 +40,7 @@ ApplicationWindow {
     property bool selecting: false
     property bool picking: false               // "Who's watching" is up
     property int pickerDepth: 0                // Add account opens a sign-in page above the picker
-    property bool shortsFromGuide: false       // Shorts opened from the guide: Back returns to it
+    property bool shortsBehind: false          // Shorts opened from the guide, waiting beside it: the guide has the focus
     // Library's tiles that need no account (a guest's Library shows them over its sign-in note)
     readonly property var guestTiles: [{title: "Movies & TV", id: "FEstorefront", colors: ["#7a5600", "#d6a10a"]},
                                        {title: "Podcasts", id: "FEtopics_podcasts", colors: ["#6a0f6a", "#b0209a"]}]
@@ -307,7 +307,14 @@ ApplicationWindow {
     }
     function entry(key) { return (guide.entries || []).find(e => e.key === key) || {key: key, label: key, browse: ""}; }
     function choose(key) {
-        if (key === "shorts") return;          // no page of its own: the one behind stays (OK opens the player)
+        if (key === "shorts") {                // the first one waits beside the guide, as in YouTube's TV app; OK or Right plays it
+            if (stack.depth) return;
+            shortsBehind = true;
+            Y.open({type: "shorts", id: "-"});
+            stack.currentItem.fromGuide = true;
+            return;
+        }
+        leaveShorts();
         section = key;
         const e = entry(key);
         if (key === "home") { if (!home.loaded && !homeLater) home.load(); }
@@ -321,8 +328,7 @@ ApplicationWindow {
             message.facts = [];
             message.action = "";
             message.tiles = key === "library" && !Y.signedIn ? win.guestTiles : [];
-            if (key === "shorts") { message.title = ""; message.body = ""; }   // OK on it opens the Shorts player (onEnter)
-            else if (key === "subscriptions" || key === "library") {
+            if (key === "subscriptions" || key === "library") {
                 message.title = e.label;
                 message.body = key === "library" ? "Sign in to see your history, Watch later, playlists and the videos you've liked." : "Sign in to see the latest from the channels you subscribe to.";
                 message.action = "Sign in";
@@ -338,22 +344,38 @@ ApplicationWindow {
     }
     function push(c, props) {
         stack.push(c, props, win.shot ? StackView.Immediate : StackView.Transition);
+        if (shortsBehind && c !== shortsC) shortsBehind = false;     // (a link or a phone opened something over it)
+        if (!shortsBehind) stack.currentItem.forceActiveFocus();
+        updateState();
+    }
+    function enterShort() {                    // from the guide to the Short beside it, which plays
+        shortsBehind = false;
         stack.currentItem.forceActiveFocus();
         updateState();
     }
+    function leaveShorts() {                   // the guide moved on from Shorts: none is beside it any more
+        if (!shortsBehind) return;
+        shortsBehind = false;
+        if (Y.playbackOwner) Y.playbackOwner.releasePlayback();
+        stack.clear(StackView.Immediate);
+    }
+    onPickingChanged: if (picking) leaveShorts()
     function endPlaylist() { Y.playlist = null; }
     function pop() {
+        if (!shortsBehind && stack.depth === 1 && stack.currentItem instanceof ShortsPage && stack.currentItem.fromGuide) {
+            shortsBehind = true;               // back on the guide, on Shorts, which waits beside it
+            guide.forceActiveFocus();
+            guide.cur = Math.max(0, guide.list.findIndex(e => e.key === "shorts"));
+            updateState();
+            return;
+        }
         if (win.playing) endPlaylist();
         if (win.playing && Y.playbackOwner === stack.currentItem) Y.playbackOwner.releasePlayback();
         if (stack.depth > 1) stack.pop(win.shot ? StackView.Immediate : StackView.Transition);
         else stack.clear(StackView.Immediate);            // pop() never takes the last page off
         if (!stack.depth && homeLater) { homeLater = false; if (section === "home" && !home.loaded) home.load(); }
-        if (!stack.depth && shortsFromGuide) {                // back on the guide, on Shorts
-            shortsFromGuide = false;
-            guide.forceActiveFocus();
-            guide.cur = Math.max(0, guide.list.findIndex(e => e.key === "shorts"));
-        }
-        else focusPage();
+        if (!stack.depth) shortsBehind = false;
+        focusPage();
         updateState();
     }
     function play(id, at, seed, castOwned) {
@@ -399,10 +421,10 @@ ApplicationWindow {
             if (button) button.forceActiveFocus();
             return;
         }
-        if (stack.depth) { pop(); return; }
+        if (stack.depth && !shortsBehind) { pop(); return; }
         if (guide.activeFocus) {
             // Back from the guide goes Home first (also when it's only been moved off Home)
-            if (section !== "home" || guide.keyAt(guide.cur) !== "home") { choose("home"); guide.sync(); return; }
+            if (shortsBehind || section !== "home" || guide.keyAt(guide.cur) !== "home") { choose("home"); guide.sync(); return; }
             Qt.quit();
             return;
         }
@@ -447,7 +469,6 @@ ApplicationWindow {
             if (win.headerSearch && !win.picking) {
                 const q = win.headerSearch.query;
                 stack.clear(StackView.Immediate);
-                win.shortsFromGuide = false;
                 pg(searchL).query = q;
                 win.choose("search");
             }
@@ -493,6 +514,7 @@ ApplicationWindow {
             Y.call("profiles", {}, r => win.use((r.profiles || []).some(p => p.id === r.last) ? r.last : "", o), () => win.use("", o));
             return;
         }
+        leaveShorts();
         const i = o.indexOf(":"), k = i < 0 ? o : o.slice(0, i), rest = i < 0 ? "" : o.slice(i + 1);
         if (k === "video" || k === "cast") {
             const m = rest.match(/^([\w-]{1,20})(?:@(\d+(?:\.\d+)?))?$/);
@@ -578,6 +600,7 @@ ApplicationWindow {
             if (c.op === "open") { if (c.target) win.openTarget(c.target); win.raise(); win.requestActivate(); }
             else if (c.op === "media" && win.playing) {
                 const a = c.action, n = Number(c.seconds || 10);
+                if (win.shortsBehind) { if (a === "play" || a === "toggle") win.enterShort(); return; }
                 const on = !!stack.currentItem.letGo && stack.currentItem.letGo();   // (the bar's marker was up: playing on again)
                 if (a === "play") video.setPaused(false);
                 else if (a === "pause") video.setPaused(true);
@@ -608,18 +631,19 @@ ApplicationWindow {
             readonly property string ratePolicy: Y.settings.match_rate || "off"
             onRatePolicyChanged: setRatePolicy(ratePolicy)
             Component.onCompleted: setRatePolicy(ratePolicy)
-            readonly property bool placed: Y.videoRect.width > 0          // Shorts
+            readonly property rect place: Y.previewCard ? win.previewRect : Y.videoRect
+            readonly property bool placed: place.width > 0                // Shorts, Home's preview
             // a panel beside the player: the video glides into its place left of it (scaled, not
             // resized: mpv keeps drawing the same picture, nothing reallocated on the way)
             property real side: Y.videoSide && !placed ? 1 : 0
             Behavior on side { NumberAnimation { duration: Y.tPanel; easing.type: Easing.Bezier; easing.bezierCurve: Y.curve } }
             transformOrigin: Item.TopLeft
             scale: 1 - side * (1 - Y.sideRect.width / win.width)
-            x: placed ? Y.videoRect.x : side * Y.sideRect.x
-            y: placed ? Y.videoRect.y : side * Y.sideRect.y
-            width: warming ? 2 : placed ? Y.videoRect.width : parent.width
-            height: warming ? 2 : placed ? Y.videoRect.height : parent.height
-            visible: win.playing || warming
+            x: placed ? place.x : side * Y.sideRect.x
+            y: placed ? place.y : side * Y.sideRect.y
+            width: warming ? 2 : placed ? place.width : parent.width
+            height: warming ? 2 : placed ? place.height : parent.height
+            visible: win.playing || warming || !!Y.previewCard
             // once Home shows, before any video: mpv's output made (a 2-pixel moment of black, muted)
             property bool warming: false
             Timer {
@@ -668,11 +692,12 @@ ApplicationWindow {
             newSubscriptions: !!(Y.signedIn && !win.picking && subscriptionsL.item && subscriptionsL.item.newInGuide)
             height: parent.height
             section: win.headerSearch ? "search" : win.section
-            visible: !win.picking && (!stack.depth || !!win.headerSearch)
-            z: win.headerSearch ? 1 : 0
+            visible: !win.picking && (!stack.depth || !!win.headerSearch || win.shortsBehind)
+            z: win.headerSearch || win.shortsBehind ? 1 : 0
+            onCurChanged: if (win.shortsBehind && cur < 0) win.leaveShorts()   // (onto who's watching; another entry comes with its page)
             onChosen: key => win.choose(key)
             onEnter: {
-                if (guide.keyAt(guide.cur) === "shorts") { win.shortsFromGuide = true; Y.open({type: "shorts", id: "-"}); }
+                if (win.shortsBehind) win.enterShort();
                 else {
                     win.focusPage();
                     if (win.section === "subscriptions" && Y.signedIn) pg(subscriptionsL).refresh();
@@ -717,7 +742,7 @@ ApplicationWindow {
     Component { id: channelC; ChannelPage { onClosed: win.pop() } }
     Component { id: searchC; SearchPage {} }
     Component { id: listC; ListPage { onClosed: win.pop() } }
-    Component { id: shortsC; ShortsPage { onClosed: win.pop() } }
+    Component { id: shortsC; ShortsPage { behind: win.shortsBehind; onClosed: win.pop() } }
     CardMenu {
         id: cardMenu
         anchors.fill: parent
@@ -797,6 +822,10 @@ ApplicationWindow {
     // what has the focus, for the control socket's "focus" op (ci/yt-box-check.sh): the named
     // items from the page down to the focused one, whether it's on screen, and the page's details
     // the card (or Library tile) the focus is on: what it is, not what it's called
+    function cardAt(it) {
+        for (let p = it; p; p = p.parent) { const c = p.currentItem; if (c && c.item !== undefined && c.kind !== undefined) return c; }
+        return null;
+    }
     function focusedCard(it) {
         for (let p = it; p; p = p.parent) {
             const c = p.currentItem;
@@ -835,7 +864,35 @@ ApplicationWindow {
     // a video card that keeps the focus: its stream now, for OK (looked at again right after a key)
     function cardFocused(c) {
         const id = c && (c.type === "video" || c.type === "short") && !c.live ? c.id : "";
-        if (id !== win.focusedVideo) { win.focusedVideo = id; win.focusedCardInfo = c || null; if (id) prefetch.restart(); }
+        const item = id ? cardAt(win.activeFocusItem) : null;
+        if (item !== win.restingCard) { win.restingCard = item; win.rested = false; Y.previewCard = null; if (item) rest.restart(); else rest.stop(); }
+        if (id !== win.focusedVideo) { win.focusedVideo = id; win.focusedCardInfo = c || null; win.readyUrl = ""; if (id) prefetch.restart(); }
+        if (Y.previewCard) placePreview();     // (rows above it came or went)
+    }
+    // Home's previews (Settings → Player), as YouTube's TV app has them: a card that keeps the focus for
+    // 3 s plays its video in its own picture, here without sound, until the focus leaves it (or a minute
+    // and a half: nobody's choosing any more). It's the file preloadFocused() has ready: nothing is
+    // fetched twice, nothing goes into History, and OK plays it from its start.
+    property Item restingCard: null
+    property bool rested: false
+    property string readyUrl: ""
+    property rect previewRect: Qt.rect(0, 0, 0, 0)
+    readonly property bool mayPreview: Y.settings.previews !== false && win.section === "home" && !stack.depth && !win.picking && !guide.activeFocus
+                                       && !cardMenu.shown && !video.warming && (win.active || win.shot)
+    onMayPreviewChanged: if (!mayPreview) Y.previewCard = null; else startPreview()
+    Timer { id: rest; interval: 3000; onTriggered: { win.rested = true; win.startPreview(); } }
+    Timer { interval: 90000; running: !!Y.previewCard; onTriggered: Y.previewCard = null }
+    Connections { target: Y; function onPreviewCardChanged() { if (!Y.previewCard) video.endPreview(); } }
+    function placePreview() {
+        const a = Y.previewCard.picture, p = a.mapToItem(ui, 0, 0);
+        win.previewRect = Qt.rect(p.x, p.y, a.width, a.height);
+    }
+    function startPreview() {
+        const c = win.restingCard;
+        if (!mayPreview || !win.rested || !win.readyUrl || !c || Y.previewCard || c.kind !== "video" || c.overVideo || c.item.id !== win.focusedVideo) return;
+        if (!video.preview(win.readyUrl)) return;
+        Y.previewCard = c;
+        placePreview();
     }
     property var focusedCardInfo: null
     // ... and the video itself opened in mpv (paused, muted, reading little ahead): OK then only plays it
@@ -843,8 +900,11 @@ ApplicationWindow {
         const id = win.focusedVideo, c = win.focusedCardInfo;
         if (!id || win.playing || playerUnder() || !c || c.type !== "video") return;   // (a preload would replace its video)
         Y.call("stream", {id: id, quiet: true}, r => {   // (quiet: failing offline, it doesn't open the panel)
-            if (win.focusedVideo !== id || win.playing || win.playerUnder() || !r.url || r.live || r.wait > 0 || r.url.indexOf("demo://") === 0) return;
+            if (win.focusedVideo !== id || win.playing || win.playerUnder() || !r.url || r.live || r.wait > 0) return;
+            if (r.url.indexOf("demo://") === 0 && video.ready === undefined) return;   // (only the stand-in player opens the demo's)
             video.preload(r.url, Y.resumeAt(Y.progressOf(c), r.duration || c.duration), r.opts || "");
+            win.readyUrl = r.url;
+            win.startPreview();
         }, () => {});
     }
     Connections { target: keyfilter; function onPressed() { Qt.callLater(() => win.cardFocused(win.focusedCard(win.activeFocusItem))); } }

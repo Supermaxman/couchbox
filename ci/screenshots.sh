@@ -245,7 +245,7 @@ size_shot() { # name, video, remote keys, expected player state (jq)
 preview150=back,up,right,right,right,right,right,right,right,ok,right
 size_shot yt-size-preview demo0000003 "$preview150,wait:6" \
   '.mode == "captionSize" and .captionSize == "100" and .previewSize == "150" and .position >= 6'
-size_shot yt-size-applied demo0000003 "$preview150,ok,back" \
+size_shot yt-size-applied demo0000003 "$preview150,ok,wait:1,back" \
   '.mode == "hidden" and .captionSize == "150" and .captions == "English" and (.subText | length) > 0'
 size_shot yt-size-cancelled demo0000003 "$preview150,back" \
   '.mode == "controls" and .button == "captionSize" and .captionSize == "100" and .previewSize == ""'
@@ -281,6 +281,8 @@ shot yt-search-enter couchbox-yt --keys left,up,ok,t:sky,enter
 shot yt-player-description-back couchbox-yt --open video:demo0000003 --keys left,left,left,ok,back
 shot yt-player-related-up couchbox-yt --open video:demo0000003 --keys down,up
 shot yt-shorts-tab couchbox-yt --keys left,down,ok
+# ... and before OK: the Short waits beside the guide
+shot yt-shorts-guide couchbox-yt --keys left,down,wait:2
 shot yt-library-guest couchbox-yt --profile guest --open library
 # what the voice assistant, links sent to the TV and Continue watching open; the tile's app choice
 shot yt-history couchbox-yt --open history

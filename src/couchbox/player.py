@@ -187,14 +187,14 @@ class _Renderer(QQuickFramebufferObject.Renderer):
         new = self.ctx.update()
         self.item._debug(f"render {fbo.width()}x{fbo.height()} new-frame={new}")
         it = self.item
-        if TIMING and new and it._t_loaded:  # the file's first picture
-            t = time.monotonic()
-            TIMING("frame", open=round((it._t_loaded - it._t_load) * 1000), frame=round((t - it._t_loaded) * 1000), start=it._t_start)
-            it._t_load = it._t_loaded = 0.0
         self.ctx.render(flip_y=False, opengl_fbo={"w": fbo.width(), "h": fbo.height(), "fbo": fbo.handle()}, block_for_target_time=BLOCK)
         if it._await_frame == "render":  # this file's first picture is drawn: what covers it can go
             it._await_frame = ""
             it._prop.emit("frame", True)
+            if TIMING and it._t_loaded:
+                t = time.monotonic()
+                TIMING("frame", open=round((it._t_loaded - it._t_load) * 1000), frame=round((t - it._t_loaded) * 1000), start=it._t_start)
+                it._t_load = it._t_loaded = 0.0
         _drop_frame_fence()
         if QQuickOpenGLUtils:
             QQuickOpenGLUtils.resetOpenGLState()
@@ -305,6 +305,10 @@ class MpvVideo(QQuickFramebufferObject):
         self._t_start = 0
         self._loads = 0  # files loaded (loadWith)
         self._preloaded = None  # (url, start) of the file preload() opened, paused
+        self._previewing = False  # ... and preview() moved since: it isn't at its start any more
+        self._pictured = False  # mpv has a picture of the file loaded last
+        self._leaving = False  # going back to a file's start: positions still come from the place it leaves
+        self._start_as = ""  # OK came before mpv had opened the preloaded file: its pause then, "no" or "yes"
         self._rate_was = True
         # the sound off by the viewer (toggleMute): never read back from mpv, whose mute is also on
         # for files opened muted (warmUp's, preload's) while they're loaded
@@ -325,6 +329,8 @@ class MpvVideo(QQuickFramebufferObject):
         # "render": for the next render to draw it, "": drawn
         self._has_frame = False
         self._await_frame = ""
+        self._queued = None  # the last command given to mpv without waiting for it (_queue)
+        self._warm_at = -1  # warmUp's clip is what's loaded while _loads is still this
         self._closed = False
         self._live_cam = False  # loadLive(): a camera (never takes the TV's mode from another player)
         self._shown = True  # the item is visible (apps hide it when the player page isn't on top)
@@ -350,11 +356,14 @@ class MpvVideo(QQuickFramebufferObject):
 
         @self.mpv.event_callback("file-loaded")
         def _loaded(ev):
+            self._pictured = False
             if self._t_load and not self._t_loaded:
                 self._t_loaded = time.monotonic()
 
         @self.mpv.event_callback("playback-restart")
         def _restarted(ev):
+            self._pictured = True
+            self._prop.emit("restarted", None)  # (after the positions it left behind)
             if self._await_frame == "restart":
                 self._await_frame = "render"
                 self.frameReady.emit()
@@ -384,7 +393,18 @@ class MpvVideo(QQuickFramebufferObject):
 
     @Slot(str, object)
     def _on_prop(self, name, value):
-        if name == "time-pos":
+        if name == "restarted":
+            self._leaving = False
+            if self._previewing or self._start_as:
+                # preview() or OK may have come before mpv opened the file, whose own options (preload:
+                # paused, silent) then undid what they asked: once more, now that it's open
+                if self._start_as:
+                    self._queue("set", "mute", "yes" if self._muted else "no")
+                self._queue("set", "pause", self._start_as or "no")
+                self._start_as = ""
+        elif name == "time-pos":
+            if self._leaving:
+                return
             # every frame's position, passed on at most every 100 ms (each one re-evaluates the
             # player's clock, bar and SponsorBlock check: dozens a second while a start decodes)
             self._pos = float(value or 0)
@@ -483,6 +503,7 @@ class MpvVideo(QQuickFramebufferObject):
         ready: it just plays (from start)."""
         if self._preloaded and self._preloaded[0] == url:
             return self._play_preloaded(start)
+        self._settle()
         self._cancel_preload()
         self._live_cam = False
         self._ended = False
@@ -512,6 +533,7 @@ class MpvVideo(QQuickFramebufferObject):
     def loadLive(self, url):
         """A live camera (an endless fMP4 stream): small buffers, start as soon as there's a frame.
         The options are per file, so later load()s play as before."""
+        self._settle()
         self._live_cam = True
         self._ended = False
         self._error = ""
@@ -540,16 +562,22 @@ class MpvVideo(QQuickFramebufferObject):
     @Slot(float)
     def setSpeed(self, speed):
         try:
-            self.mpv.speed = max(0.25, min(4.0, speed))
+            self._queue("set", "speed", max(0.25, min(4.0, speed)))
         except Exception:
             pass
 
     @Slot()
     def togglePause(self):
+        if self._start_as:
+            return self.setPaused(self._start_as == "no")
+        self._settle()
         self.mpv.pause = not self.mpv.pause
 
     @Slot(bool)
     def setPaused(self, p):
+        if self._start_as:
+            self._start_as = "yes" if p else "no"
+        self._settle()
         self.mpv.pause = p
 
     @Slot(result=bool)
@@ -557,6 +585,7 @@ class MpvVideo(QQuickFramebufferObject):
         """Sound off or on again (a keyboard's M); returns whether it's off now."""
         try:
             self._muted = not self._muted
+            self._settle()
             self.mpv.mute = self._muted
             return self._muted
         except Exception:  # noqa: BLE001
@@ -566,6 +595,7 @@ class MpvVideo(QQuickFramebufferObject):
     def seek(self, delta):
         # back past the start: to 0 exactly (a relative seek before the start of a stream made of
         # a video and a sound track, the YouTube app's EDL, can leave no picture while paused)
+        self._settle()
         try:
             if self._pos + delta < 0.5:
                 self.mpv.command("seek", 0, "absolute+exact")
@@ -578,6 +608,7 @@ class MpvVideo(QQuickFramebufferObject):
 
     @Slot(float)
     def seekTo(self, pos):
+        self._settle()
         try:
             self.mpv.command("seek", pos, "absolute+keyframes" if KEYFRAMES else "absolute")
         except Exception:
@@ -587,6 +618,7 @@ class MpvVideo(QQuickFramebufferObject):
     @Slot(float, result=bool)
     def seekToCue(self, seconds):
         """Seek a confirmed caption to its source time without changing playback state."""
+        self._settle()
         try:
             if not self._has_frame or not self.mpv.seekable or not 0 <= seconds < self._dur:
                 return False
@@ -613,6 +645,8 @@ class MpvVideo(QQuickFramebufferObject):
 
     def _new_file(self, wait="restart"):
         """A file is about to replace what's shown (or nothing will be): no picture of its own yet."""
+        self._leaving = False
+        self._start_as = ""
         self._await_frame = wait
         if self._has_frame:
             self._has_frame = False
@@ -621,6 +655,22 @@ class MpvVideo(QQuickFramebufferObject):
     def _debug(self, msg):
         if _DEBUG and time.monotonic() < self._dbg_until:
             print(f"mpv-debug {time.monotonic():.3f} pos={self._pos:.2f} {msg}", flush=True)
+
+    def _queue(self, *command):
+        """Give mpv a command without waiting for it: while a file moves, mpv may itself wait for this
+        thread to draw its picture (setLoop() after OK on a card that was moving: 0.4 s of nothing
+        moving, measured). Queued ones keep their order; one that isn't queued can overtake them
+        (measured too), so what depends on them calls _settle() first."""
+        self._queued = self.mpv.command_async(*command)
+
+    def _settle(self):
+        """Until mpv has done what's queued (at once, but for a moment after a preview)."""
+        queued, self._queued = self._queued, None
+        if queued is not None:
+            try:
+                queued.result(1.0)
+            except Exception:  # noqa: BLE001  (refused, or mpv is closing)
+                pass
 
     @Slot(int)
     def setSubtitle(self, sid):
@@ -641,6 +691,8 @@ class MpvVideo(QQuickFramebufferObject):
     @Slot(result=float)
     def cacheTime(self):
         """How far mpv has read ahead (demuxer-cache-time, the video's seconds; 0 when nothing)."""
+        if not self._has_frame:  # (asked now, mpv may keep this thread waiting: _queue)
+            return 0.0
         try:
             return float(self.mpv.demuxer_cache_time or 0)
         except Exception:  # noqa: BLE001
@@ -652,7 +704,7 @@ class MpvVideo(QQuickFramebufferObject):
         if self._sub_qml:
             return
         try:
-            self.mpv.sub_visibility = bool(on)
+            self._queue("set", "sub-visibility", "yes" if on else "no")
         except Exception:  # noqa: BLE001
             pass
 
@@ -660,7 +712,7 @@ class MpvVideo(QQuickFramebufferObject):
     def setLoop(self, on):
         """Repeat the current file (YouTube's Repeat toggle)."""
         try:
-            self.mpv.loop_file = "inf" if on else "no"
+            self._queue("set", "loop-file", "inf" if on else "no")
         except Exception:  # noqa: BLE001
             pass
 
@@ -698,11 +750,13 @@ class MpvVideo(QQuickFramebufferObject):
     @Slot(int)
     def setSubtitlePosition(self, percent):
         """Where subtitles sit (100: the bottom); raised while the controls are showing."""
-        self.mpv.sub_pos = max(0, min(150, percent))
+        self._queue("set", "sub-pos", max(0, min(150, percent)))
 
     @Slot(result=str)
     def subText(self):
         """The caption on screen now ("" when none): the box check's proof that captions show."""
+        if not self._has_frame:
+            return ""
         try:
             return str(self.mpv.sub_text or "")[:200]
         except Exception:  # noqa: BLE001
@@ -713,7 +767,9 @@ class MpvVideo(QQuickFramebufferObject):
 
     @Slot(result=str)
     def videoInfo(self):
-        """What mpv decodes now: "1920x1080@24 h264" ("" when nothing): checks and reports."""
+        """What mpv decodes now: "1920x1080@24 h264" ("" until its first picture): checks and reports."""
+        if not self._has_frame:  # (asked now, mpv may keep this thread waiting: _queue)
+            return ""
         try:
             vp = self.mpv.video_params or {}
             fps = self.mpv.container_fps or self.mpv.estimated_vf_fps or 0
@@ -730,8 +786,9 @@ class MpvVideo(QQuickFramebufferObject):
         isn't followed meanwhile. One file at most; a real load replaces it."""
         if self._preloaded and self._preloaded[0] == url:
             return
-        if not self._preloaded and not self._ended and not self._paused and self._pos > 0:
-            return  # something plays: leave it
+        if not self._preloaded and not self._ended and not self._paused and self._pos > 0 and self._loads != self._warm_at:
+            return  # something plays (not warmUp's clip): leave it
+        self._settle()
         if not self._preloaded:
             self._rate.suspend(True)  # (not looked at, and the TV not put back for it either)
         opts = ([f"start={int(start)}"] + (["hr-seek=no"] if KEYFRAMES else [])) if start > 0 else []
@@ -741,9 +798,55 @@ class MpvVideo(QQuickFramebufferObject):
         try:
             self.mpv.command("loadfile", url, "replace", -1, ",".join(opts))
             self._preloaded = (url, float(start))
+            self._previewing = self._pictured = False
+            self._start_as = ""
             self._loads += 1
         except Exception:  # noqa: BLE001
             self._preloaded = None
+
+    PREVIEW_CACHE = "16MiB"  # ... and of one that moves in its card
+
+    @Slot(str, result=bool)
+    def preview(self, url):
+        """Move the file preload() has ready, still without sound: the YouTube app's focused card on
+        Home. hasFrame says when its picture is drawn; loadWith() of the same url then plays it from
+        where it's asked to, as after a preload. False when this file isn't the one ready."""
+        if not self._preloaded or self._preloaded[0] != url:
+            return False
+        self._cover()
+        self._previewing = True
+        try:
+            self._queue("set", "demuxer-max-bytes", self.PREVIEW_CACHE)
+            self._queue("set", "pause", "no")
+        except Exception:  # noqa: BLE001
+            pass
+        self.frameReady.emit()
+        return True
+
+    @Slot()
+    def endPreview(self):
+        """The card lost the focus, or OK was pressed: its video waits at its start again, as preload()
+        left it (one being watched by now is left alone)."""
+        if not self._preloaded or not self._previewing:
+            return
+        self._previewing = False
+        self._new_file("restart")  # (the picture it left at counts no more)
+        self._queue("set", "pause", "yes")
+        self._to_start(self._preloaded[1])
+
+    def _to_start(self, start):
+        self._pictured = False
+        self._leaving = True
+        self._pos = float(start)  # (the player's clock shows it from here on, not the place left)
+        self.positionChanged.emit()
+        self._queue("seek", start, "absolute+keyframes" if KEYFRAMES else "absolute")
+
+    def _cover(self):
+        """The file's picture is covered until it's drawn: on the next render when mpv has it, else once
+        it does (it may come from mpv's thread in between: looked at again)."""
+        self._new_file("restart")
+        if self._pictured:
+            self._await_frame = "render"
 
     @Slot()
     def cancelPreload(self):
@@ -753,8 +856,10 @@ class MpvVideo(QQuickFramebufferObject):
         if not self._preloaded:
             return
         self._preloaded = None
+        self._previewing = False
         self._rate.suspend(False)
         if stop:
+            self._settle()
             try:
                 self.mpv.command("stop")
             except Exception:  # noqa: BLE001
@@ -762,22 +867,29 @@ class MpvVideo(QQuickFramebufferObject):
 
     def _play_preloaded(self, start):
         _, at = self._preloaded
+        far = self._previewing or abs(start - at) > 5  # (a preview has moved on, without sound)
+        opening = not self._pictured and not self._leaving
         self._preloaded = None
+        self._previewing = False
         self._ended = False
         self._error = ""
         self.endedChanged.emit()
         self._t_load, self._t_loaded, self._t_start = time.monotonic(), time.monotonic(), int(start)
         # its picture is mpv's already (it opened paused): drawn on the next render, unless a seek
         # far from where it opened has to decode another first
-        self._new_file("restart" if abs(start - at) > 5 else "render")
-        try:
-            self.mpv["demuxer-max-bytes"] = (os.environ.get("COUCHBOX_MPV_CACHE") or "120MiB,30MiB").split(",")[0]
-            self.mpv.mute = self._muted  # (the viewer's: not what mpv had then, which may be warmUp's mute)
-            if abs(start - at) > 5:
-                self.mpv.command("seek", start, "absolute+keyframes" if KEYFRAMES else "absolute")
-            self.mpv.pause = False
-        except Exception:  # noqa: BLE001
-            pass
+        if far:
+            self._pictured = False
+        leaving = self._leaving  # (its preview just ended: still on the way back)
+        self._cover()
+        self._leaving = leaving
+        self._start_as = "no" if opening else ""
+        cache = (os.environ.get("COUCHBOX_MPV_CACHE") or "120MiB,30MiB").split(",")[0]
+        self._queue("set", "demuxer-max-bytes", cache)
+        # the viewer's mute: not what mpv had then, which may be warmUp's
+        self._queue("set", "mute", "yes" if self._muted else "no")
+        if far:
+            self._to_start(start)
+        self._queue("set", "pause", "no")
         self._rate.suspend(False)
         self.frameReady.emit()
 
@@ -786,6 +898,8 @@ class MpvVideo(QQuickFramebufferObject):
         """A moment of black and silence, muted, while nothing plays: mpv's video output and render
         context, its decoders and the sound output made before the first real video needs them
         (its first open on the box took 1.1 s, later ones ~0.26)."""
+        if self._preloaded:  # the file waiting under a card does as well (and stays: OK plays it)
+            return
         a = "av://lavfi:anullsrc=d=0.5"
         try:
             self.mpv.command("loadfile", "av://lavfi:color=c=black:s=16x16:r=10:d=0.5", "replace", -1, f"audio-file=%{len(a)}%{a},mute=yes")
@@ -797,7 +911,7 @@ class MpvVideo(QQuickFramebufferObject):
 
     @Slot()
     def _warm_done(self):
-        if self._loads == getattr(self, "_warm_at", -1):  # (no real video since)
+        if self._loads == self._warm_at:  # (no real video since)
             try:
                 self.mpv.command("stop")
             except Exception:  # noqa: BLE001
@@ -805,6 +919,7 @@ class MpvVideo(QQuickFramebufferObject):
 
     @Slot()
     def stop(self):
+        self._settle()
         self._cancel_preload()
         self._new_file("")
         self.mpv.command("stop")

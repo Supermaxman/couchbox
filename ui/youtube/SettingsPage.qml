@@ -76,7 +76,7 @@ FocusScope {
             return {title: "Player", body: "Keys on a keyboard: P and D faster and slower, A normal speed, C captions, M sound.", facts: [], rows: [
                 {key: "remaining_time", label: "Show remaining time", on: !!st.remaining_time, desc: "The time left in place of the video's length", group: "On screen"},
                 {key: "autoplay", label: "Autoplay next video", on: st.autoplay !== false, desc: page.viewerLabel, group: "Playback"},
-                {key: "previews", label: "Previews", on: false, off: true, desc: "Playing a card's video, muted, while it has the focus: not on this TV yet", group: "Playback"},
+                {key: "previews", label: "Previews", on: st.previews !== false, desc: "On Home, the selected video starts moving in its picture, without sound", group: "Playback"},
                 {key: "pause_on_blur", label: "Pause on blur", on: !!st.pause_on_blur, desc: "Pause when another window comes in front", group: "Playback"},
                 {key: "block_continue", label: "Block \"Continue watching?\"", on: !!st.block_continue, group: "Playback",
                  desc: "Autoplay doesn't stop to ask after 2 hours without a key"}]};
