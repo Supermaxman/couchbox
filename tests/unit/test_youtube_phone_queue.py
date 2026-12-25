@@ -15,10 +15,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-def demo(tmp_path, monkeypatch):
+def demo(box, tmp_path, monkeypatch):
     pytest.importorskip("PySide6.QtQuick")
     # The tests also run as root in CI. Give this app its own socket, even there.
     monkeypatch.setattr(appctl, "sock_path", lambda site: tmp_path / f"{site}.sock")
+    share = box / "usr/share/couchbox"  # (the settings and apps, as on a box, with the repo's screens)
+    (share / "ui").symlink_to(ROOT / "ui")
     script = (
         "import runpy; from pathlib import Path; from couchbox import appctl; "
         "appctl.sock_path = lambda site: Path.cwd() / (site + '.sock'); "
@@ -27,7 +29,7 @@ def demo(tmp_path, monkeypatch):
     env = dict(
         os.environ,
         PYTHONPATH=str(ROOT / "src"),
-        COUCHBOX_SHARE=str(ROOT),
+        COUCHBOX_SHARE=str(share),
         XDG_CACHE_HOME=str(tmp_path),
         QT_QPA_PLATFORM="offscreen",
         QT_QUICK_BACKEND="software",
@@ -255,7 +257,8 @@ def test_queue_home_unreadable_legacy_ids_and_cross_endpoint_idempotency(demo):
     call("open", target="home")
     home_snap = until("queueRead", lambda r: r.get("ok") and r.get("session") is None)
     assert home_snap["canEdit"] is False and home_snap["current"] is None and home_snap["entries"] == []
-    assert "Play a video" in home_snap["reason"]
+    assert home_snap["reason"] == "The queue works in YouTube on the TV. Start a video in YouTube first."
+    assert "Start a video" in call("queueSession")["result"]
 
     # Back to video playback: legacy queueAppend twice with same video ID gets distinct 32-hex entry IDs
     call("open", target="video:demo0000001")

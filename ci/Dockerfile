@@ -17,6 +17,9 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
 # couchbox-screencast's build (C on libwayland-client, KDE's protocol XML), its own layer too
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libwayland-dev libwayland-bin plasma-wayland-protocols pkgconf \
     && rm -rf /var/lib/apt/lists/*
+# the JavaScript runtimes the YouTube app's challenge solver runs on
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends quickjs nodejs \
+    && rm -rf /var/lib/apt/lists/*
 # the YouTube app's typeface (its own layer, so the one above stays cached)
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends fonts-roboto-unhinted \
     && rm -rf /var/lib/apt/lists/*

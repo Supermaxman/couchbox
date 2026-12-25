@@ -1165,7 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(res, dict) or not isinstance(res.get("ok"), bool):
                 raise ValueError("no queue acknowledgement")
         except appctl.NotRunning:
-            return self.reply(503, {"ok": False, "result": "Open Couchbox YouTube and play a video, then try again."})
+            return self.reply(503, {"ok": False, "result": apps.queue_hint(config)})
         except (OSError, ValueError, RuntimeError):
             return self.reply(503, {"ok": False, "result": "The TV didn't confirm. Try Add to queue again."})
         status = 200 if res["ok"] else 503 if res.pop("unavailable", False) else 409

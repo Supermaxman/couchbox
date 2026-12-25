@@ -248,7 +248,7 @@ def test_queue_reports_an_unavailable_player_and_shares_send_limits(server, monk
 
     monkeypatch.setattr(phone.appctl, "call", unavailable)
     status, result = post(base + "/queue", body, token)
-    assert status == 503 and not result["ok"] and "play a video" in result["result"]
+    assert status == 503 and not result["ok"] and "Start a video in YouTube" in result["result"]
     assert send(base + "/queue", b"{}", token, "text/plain")[0] == 415
     assert send(base + "/queue", b"x" * (phone.SEND_BODY + 1), token)[0] == 413
     monkeypatch.setattr(phone, "SEND_LIMIT", 1)
@@ -993,6 +993,7 @@ def test_youtube_queue_endpoints_validation_limits_and_ipc(server, monkeypatch):
     code, _, data = get_json(base + "/youtube/queue", headers)
     assert code == 200 and data["ok"] is True and data["session"] is None and data["canEdit"] is False
     assert data["current"] is None and data["entries"] == [] and isinstance(data["reason"], str) and data["reason"]
+    assert data["reason"] == "The queue works in YouTube on the TV. Start a video in YouTube first."
     code, data = post(base + "/youtube/queue", {"session": session, "requestId": rid, "op": "clear"}, token)
     assert code == 409 and data["ok"] is False and data["session"] is None and data["entries"] == [] and data["result"]
 

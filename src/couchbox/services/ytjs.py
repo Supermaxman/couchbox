@@ -36,21 +36,33 @@ BOOT_QJS = (
     "(() => { const IN = std.in, OUT = std.out, parse = JSON.parse; delete globalThis.std; delete globalThis.os;"
     " let h = null, l; while ((l = IN.getline()) !== null) { if (!h) { h = (0, eval)(parse(l)); continue; } h(l); OUT.flush(); } })()"
 )
+# yt-dlp's lib script holds a parser and a writer (meriyah, astring) for its core script, which finds
+# them as globals up to EJS 0.8 and by require() since 0.9 (yt-dlp 2026.12.06)
+PARTS_JS = """
+;{
+  const parts = lib?.lib ?? lib;
+  Object.assign(globalThis, parts);
+  globalThis.require = name => { if (!parts[name]) throw Error(`Missing library: ${name}`); return parts[name]; };
+}
+"""
 # one request a line: {"id", "player_url", "player"?, "requests": [{type: "n"|"sig", challenges}]}
+# ({"id", "check": true}: nothing to solve, only whether there's a solver)
 HANDLER_JS = r"""
 ;(() => {
+  const solve = jsc?.default ?? jsc;  // (EJS 0.9: a module)
   const solvers = new Map();
   return line => {
     let req;
     try { req = JSON.parse(line); } catch (e) { return; }
     const out = {id: req.id};
+    if (req.check) { out.ok = typeof solve === "function"; console.log(JSON.stringify(out)); return; }
     try {
       let s = solvers.get(req.player_url);
       if (!s && !req.player && !req.prepared) { out.need_player = true; console.log(JSON.stringify(out)); return; }
       if (!s) {
         // the player read into its solver functions (the slow part: parsing ~2.5 MB of JS), or
         // the copy of that from before (prepared: a file the app keeps per player version)
-        const prepared = req.prepared || jsc({type: "player", player: req.player, requests: [], output_preprocessed: true}).preprocessed_player;
+        const prepared = req.prepared || solve({type: "player", player: req.player, requests: [], output_preprocessed: true}).preprocessed_player;
         s = {n: null, sig: null};
         Function("_result", prepared)(s);
         if (solvers.size > 1) solvers.delete(solvers.keys().next().value);
@@ -156,10 +168,15 @@ class Node:
                 # the sandbox didn't let it run (no user namespaces here?): without it, said once
                 import sys
 
-                print(f"ytjs: {path} wouldn't run in bubblewrap here: running it without", file=sys.stderr, flush=True)
                 cls.sandbox = False
                 cls._start(path, script)
-                return cls._ask(req)
+                try:
+                    out = cls._ask(req)
+                except SolverError:
+                    cls.sandbox = True  # (the scripts themselves don't start: the sandbox stays)
+                    raise
+                print(f"ytjs: {path} wouldn't run in bubblewrap here: running it without", file=sys.stderr, flush=True)
+                return out
 
     @classmethod
     def _start(cls, path: str, script: str) -> None:
@@ -201,15 +218,18 @@ class Node:
             while True:
                 line = cls.proc.stdout.readline()
                 if not line:
-                    raise SolverError("the challenge solver stopped")
+                    break
                 out = json.loads(line)
                 if out.get("id") == req["id"]:
                     return out
-        except (OSError, ValueError) as err:
-            cls.proc.kill()
-            _reap(cls.proc)
-            cls.proc = None
-            raise SolverError(f"the challenge solver failed: {err}") from err
+            err = None
+        except (OSError, ValueError) as e:
+            err = e
+        # gone, or going: the next ask starts a fresh one, never writes to this one
+        cls.proc.kill()
+        _reap(cls.proc)
+        cls.proc = None
+        raise SolverError(f"the challenge solver failed: {err}" if err else "the challenge solver stopped") from err
 
     @classmethod
     def status(cls) -> dict[str, Any]:
@@ -319,7 +339,7 @@ def ask_with_player(path: str, script: str, body: dict[str, Any], player_text) -
 
 
 def server_script(lib: str, core: str) -> str:
-    return f"{lib}\nObject.assign(globalThis, lib);\n{core}\n{HANDLER_JS}"
+    return f"{lib}\n{PARTS_JS}\n{core}\n{HANDLER_JS}"
 
 
 # ------------------------------------------------------------------ without yt-dlp's extractor
@@ -401,6 +421,31 @@ def _write_sts(d: dict[str, int]) -> None:
         pass
 
 
+def release_script() -> str:
+    """The server with the EJS scripts of the box's yt-dlp release (yt-dlp itself isn't needed)."""
+    global _script
+    if not _script:
+        from couchbox.services import ytstream
+
+        ytstream.add_path()
+        import yt_dlp_ejs.yt.solver as ejs
+
+        _script = server_script(ejs.lib(), ejs.core())
+    return _script
+
+
+def check() -> None:
+    """SolverError unless the release's scripts give a solver on each runtime this box solves with
+    (couchbox-yt-dlp asks this of a new release, $COUCHBOX_YTDLP, before it installs it)."""
+    from couchbox.services import ytstream
+
+    rts = ytstream.js_runtimes()
+    for name in ("quickjs", "node"):
+        if name in rts and not Node.ask(rts[name]["path"], release_script(), {"check": True}).get("ok"):
+            raise SolverError(f"no solver function in these scripts ({name})")
+    Node.recycle()
+
+
 def prepare() -> None:
     """Node up, with the current player read (from the copy if there is one): the app's start."""
     try:
@@ -411,20 +456,13 @@ def prepare() -> None:
 
 def solve(n: list[str], sig: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     """({n challenge: answer}, {signature: answer}) with the current player, on the kept node."""
-    global _script
-    if not _script:
-        from couchbox.services import ytstream
-
-        ytstream.add_path()  # (yt-dlp's EJS scripts, from its release: yt-dlp itself isn't needed)
-        import yt_dlp_ejs.yt.solver as ejs
-
-        _script = server_script(ejs.lib(), ejs.core())
+    script = release_script()
     p = current_player()
     reqs = [r for r in ({"type": "n", "challenges": sorted(set(n))}, {"type": "sig", "challenges": sorted(set(sig))}) if r["challenges"]]
     if not reqs:
         return {}, {}
     body = {"player_url": p["url"], "requests": reqs}
-    out = ask_with_player(node_path(), _script, body, lambda: player_js(p))
+    out = ask_with_player(node_path(), script, body, lambda: player_js(p))
     if out.get("error"):
         raise SolverError(out["error"])
     got: dict[str, dict[str, str]] = {"n": {}, "sig": {}}
@@ -508,3 +546,10 @@ def register() -> bool:
 
     _registered = True
     return True
+
+
+if __name__ == "__main__":
+    try:
+        check()
+    except Exception as err:  # noqa: BLE001 - scripts missing, or anything else in a release's way
+        raise SystemExit(f"ytjs: {err}") from err

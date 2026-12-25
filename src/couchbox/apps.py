@@ -99,6 +99,16 @@ def youtube_native(s: dict[str, Any] | None = None) -> bool:
     return s.get("media.youtube.client", "native") != "vacuumtube" or not (paths.root() / VACUUMTUBE.lstrip("/")).is_dir()
 
 
+def queue_hint(s: dict[str, Any] | None = None) -> str:
+    """How to get a YouTube queue, said while no video plays in Couchbox's own app: in this home
+    row's names, and with VacuumTube's own tile if it has one (nothing there can queue)."""
+    row = home_row(s)
+    name = next((a.name for a in row if a.id == "youtube"), "YouTube")
+    old = next((a.name for a in row if a.desktop == f"{VACUUMTUBE_ID}.desktop"), "")
+    where = f"{name}, not in {old}" if old else f"{name} on the TV"
+    return f"The queue works in {where}. Start a video in {name} first."
+
+
 def get(app_id: str, s: dict[str, Any] | None = None) -> App | None:
     return next((a for a in all_apps(s) if a.id == app_id), None)
 

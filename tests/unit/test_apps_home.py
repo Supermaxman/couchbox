@@ -25,6 +25,17 @@ def test_youtube_tile_is_the_native_app_unless_vacuumtube_is_chosen(box):
     assert not apps.youtube_native()
 
 
+def test_the_queue_hint_names_the_tiles_on_this_home_row(box):
+    assert apps.queue_hint() == "The queue works in YouTube on the TV. Start a video in YouTube first."
+    tile = {"id": "youtube-old", "name": "YouTube (old)", "desktop": "rocks.shy.VacuumTube.desktop", "kind": "flatpak", "default_order": 11}
+    (box / "usr/share/couchbox/apps/youtube-old.json").write_text(json.dumps(tile))
+    assert apps.queue_hint() == "The queue works in YouTube, not in YouTube (old). Start a video in YouTube first."
+    settings.update({"home.names": {"youtube": "Tube", "youtube-old": "TV"}})
+    assert apps.queue_hint() == "The queue works in Tube, not in TV. Start a video in Tube first."
+    settings.update({"home.hidden": ["youtube-old"]})
+    assert apps.queue_hint() == "The queue works in Tube on the TV. Start a video in Tube first."
+
+
 def test_configured_servers_show_their_apps():
     settings.update({"media.jellyfin.url": "http://jf.local:8096"})
     assert ids(apps.home_row())[:2] == ["youtube", "jellyfin"]

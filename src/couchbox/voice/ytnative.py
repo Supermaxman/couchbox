@@ -15,7 +15,7 @@ import subprocess
 import time
 import uuid
 
-from couchbox import appctl
+from couchbox import appctl, session
 
 SITE = "yt"
 EXE = "/usr/lib/couchbox/bin/couchbox-yt"
@@ -64,7 +64,10 @@ def launch(target=""):
 def show(target, raise_app=None, wait=25):
     """Open target in the app (video:ID[@SECONDS], search:TEXT, channel:ID, playlist:ID, history,
     home, subscriptions...), starting the app on it if it isn't running, and wait until the app
-    is past its start. False if it didn't come up."""
+    is past its start. False if it didn't come up. A video plays at once, so what plays in the
+    other apps is paused first; the app sees to its own."""
+    if target.startswith("video:"):
+        session.pause_all(but=f"couchbox_{SITE}")
     if running():
         appctl.call(SITE, {"op": "open", "target": target}, timeout=10)
     else:

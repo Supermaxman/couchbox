@@ -76,7 +76,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache  # noqa: 
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory, qmlRegisterType  # noqa: E402
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface  # noqa: E402
 
-from couchbox import keyguard, phone_youtube, settings  # noqa: E402
+from couchbox import apps, keyguard, phone_youtube, settings  # noqa: E402
 from couchbox.services import youtube, ytauth, ytcatchup, ytextras, ytmovie, ytnet, ytstream, yttiming, ytworker  # noqa: E402
 
 
@@ -1021,6 +1021,13 @@ class Control(QObject):
     def newQueueEntryId(self):
         return uuid.uuid4().hex
 
+    @Slot(result=str)
+    def queueHint(self):  # (always says something: Main.qml takes "" as nothing in the queue's way)
+        try:
+            return apps.queue_hint()
+        except (OSError, ValueError):  # no settings to name the tiles by
+            return "Start a video in YouTube first."
+
     @Slot()
     def resetQueueSession(self):
         self.queue_session = uuid.uuid4().hex
@@ -1074,7 +1081,7 @@ class Control(QObject):
                 "ok": True,
                 "session": None,
                 "canEdit": False,
-                "reason": raw.get("reason") or "Play a video in Couchbox YouTube on the TV to use the queue.",
+                "reason": raw.get("reason") or self.queueHint(),
                 "current": None,
                 "entries": [],
             }
