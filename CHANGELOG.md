@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/Supermaxman/couchbox/compare/v0.41.0...v0.42.0) (2026-12-25)
+
+
+### New
+
+* **youtube:** videos move in their picture on Home, and the menu shows a Short ([#242](https://github.com/Supermaxman/couchbox/issues/242)) ([aed8a11](https://github.com/Supermaxman/couchbox/commit/aed8a11278bd2e77418c8063e9f3d31813c5e4d5))
+
 ## [0.41.0](https://github.com/Supermaxman/couchbox/compare/v0.40.1...v0.41.0) (2026-12-25)
 
 
