@@ -46,7 +46,7 @@ def day_old(remote: str, ref: str) -> tuple[str, datetime]:
 
 def transact(inst, pins: dict[str, str], apps: list[str]) -> tuple[bool, dict[str, str]]:
     """Every installed ref to its commit in pins, and apps installed. Whether all of it worked, and the refs
-    this added, each with the commit it belongs at."""
+    this set out to add, each with the commit it belongs at."""
     from gi.repository import Flatpak, GLib
 
     added: dict[str, str] = {}
@@ -64,10 +64,9 @@ def transact(inst, pins: dict[str, str], apps: list[str]) -> tuple[bool, dict[st
                 errors.append(f"{ref}: {e}")
         return not errors
 
-    def failed(_t, op, error, details) -> bool:
+    def failed(_t, op, error, _details) -> bool:
         print(f"{op.get_ref()}: {error.message}", file=sys.stderr)
-        if not int(details) & 1:  # (NON_FATAL)
-            errors.append(error.message)
+        errors.append(error.message)
         return True  # the others go on
 
     t = Flatpak.Transaction.new_for_installation(inst, None)
@@ -81,8 +80,8 @@ def transact(inst, pins: dict[str, str], apps: list[str]) -> tuple[bool, dict[st
             t.add_install("flathub", f"app/{app}/{Flatpak.get_default_arch()}/stable", None)
         t.run(None)
     except GLib.Error as e:
-        print(f"couchbox: the TV apps stay as they are: {'; '.join(errors) or e.message}", file=sys.stderr)
-        return False, {}
+        print(f"couchbox: the TV apps' update stopped: {'; '.join(errors) or e.message}", file=sys.stderr)
+        return False, added
     return not errors, added
 
 
@@ -112,9 +111,12 @@ def main(apps: list[str]) -> int:
         if unread and unread == len(pins):
             return 1
     ok, added = transact(inst, pins, apps)
-    while ok and added:  # (an older commit can need a runtime of its own)
-        pins.update({ref: commit for ref, commit in added.items() if ref in installed()})
-        ok, added = transact(inst, pins, [])
+    # What it added goes to its day-old commit, also when something else failed. That one can need a
+    # runtime of its own, so again until nothing is new.
+    while new := {ref: commit for ref, commit in added.items() if ref not in pins and ref in installed()}:
+        pins |= new
+        went, added = transact(inst, pins, [])
+        ok = ok and went
     return 0 if ok else 1
 
 

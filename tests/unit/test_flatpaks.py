@@ -28,8 +28,8 @@ class Box:
     def sh(self, *cmd):
         return subprocess.run(cmd, env=self.env, capture_output=True, text=True, check=True, timeout=60).stdout
 
-    def publish(self, name, hours, runtime="1", subject="An update"):
-        """A new version of name on Flathub, that many hours ago. Its commit."""
+    def publish(self, name, hours, runtime="1", subject="An update", broken=False):
+        """A new version of name on Flathub, that many hours ago (broken: it can't be installed here). Its commit."""
         self.n += 1
         build, branch = self.tmp / f"build{self.n}", "stable" if name == APP else "1"
         for d in ("files", "usr", "export"):
@@ -42,6 +42,8 @@ class Box:
         if name == RUN:
             branch = runtime
             meta += f"\n[Extension {EXT}]\nversion=1\ndirectory=codecs\n"
+        if broken:
+            meta = meta.replace("\nsdk=", "\nrequired-flatpak=99.0\nsdk=", 1)
         (build / "metadata").write_text(meta)
         when = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.sh(
@@ -150,3 +152,23 @@ def test_a_new_box_gets_day_old_versions_and_what_it_has_stays(tmp_path):
     box.publish(RUN, 28)
     assert box.run(APP) == (0, "")
     assert box.has() == {f"{RUN}/1": run[:12], f"{EXT}/1": ext[:12], f"{APP}/stable": app[:12]}
+
+
+def test_a_failed_update_leaves_nothing_under_a_day_old(tv):
+    run = tv.publish(RUN, 30, runtime="2")
+    tv.publish(RUN, 2, runtime="2")
+    app = tv.publish(APP, 26, runtime="2")
+    tv.publish(EXT, 26, broken=True)
+    code, err = tv.run()
+    assert code == 1 and EXT in err
+    assert tv.has() == {**tv.first, f"{APP}/stable": app[:12], f"{RUN}/2": run[:12]}
+
+
+def test_a_new_box_with_an_extension_that_fails_still_gets_day_old_versions(tmp_path):
+    box = Box(tmp_path)
+    run, app = box.publish(RUN, 40), box.publish(APP, 40)
+    box.publish(EXT, 40, broken=True)
+    box.publish(APP, 2)
+    code, err = box.run(APP)
+    assert code == 1 and EXT in err
+    assert box.has() == {f"{RUN}/1": run[:12], f"{APP}/stable": app[:12]}
