@@ -555,7 +555,7 @@ FocusScope {
         if (p === "settings")
             return [{label: "Quality", sub: qualityLabel, icon: "hd", chevron: true, key: "quality"},
                     {label: "Playback speed", sub: speed === 1 ? "Normal" : speed + "×", icon: "speed", chevron: true, key: "speed"},
-                    {label: "Captions", sub: captionsOn || "Off", icon: "cc", chevron: true, key: "captions"}]
+                    {label: "Captions", sub: captionsOn || (captionsChoosing ? "On" : "Off"), icon: "cc", chevron: true, key: "captions"}]
                 .concat(audios.length > 1 ? [{label: "Audio track", sub: audioLabel, icon: "audio-track", chevron: true, key: "audio"}] : [])
                 .concat([{label: "Autoplay next video", icon: "next", toggle: true, on: Y.settings.autoplay !== false, key: "autoplay"},
                          {label: "Repeat", icon: "repeat", toggle: true, on: repeatVideo, key: "repeat"},
@@ -619,6 +619,7 @@ FocusScope {
         }, e => Y.toast(e));
     }
     function restoreCaptions() {
+        if (captionsChoosing) return chooseCaptions(false);   // (another page took over before the check's answer)
         if (!captionsOn || !s) return;
         const c = (s.captions || []).find(x => x.name === captionsOn);
         if (c) addCaptions(c);
@@ -637,6 +638,7 @@ FocusScope {
     property bool ownLate: false
     property bool captionsChecked: false
     property bool captionsChoosing: false      // on, and the check still out: which ones isn't known yet
+    readonly property bool captionsLit: !!captionsOn || captionsChoosing
     function checkCaptions(then) {
         const own = captionsChecked ? null : preferredCaptions((s && s.captions) || []);
         if (!own || !own.spoken) return then();
@@ -681,7 +683,7 @@ FocusScope {
         if (have) video.setSubtitle(have.id); else addCaptions(c);
     }
     function toggleCaptions() {
-        if (captionsOn || captionsChoosing) { captionsOffHere = true; return setCaptions(null); }
+        if (captionsLit) { captionsOffHere = true; return setCaptions(null); }
         if (!preferredCaptions((s && s.captions) || [])) return Y.toast("No captions for this video.");
         captionsOffHere = false;
         translateLang = "";
@@ -850,7 +852,7 @@ FocusScope {
         if (key === "dislike") return v.like === "dislike" ? "Disliked" : "Dislike";
         if (key === "comments") return "Comments";
         if (key === "save") return savedHere ? "Saved" : "Save";
-        if (key === "cc") return captionsOn ? "Captions on" : "Captions";
+        if (key === "cc") return captionsLit ? "Captions on" : "Captions";
         if (key === "captionSize") return "Caption size";
         if (key === "settings") return "Settings";
         return "";
@@ -1058,7 +1060,7 @@ FocusScope {
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 56 * Y.u }
         open: player.mode === "captionSize" && !player.ending
         status: {
-            if (player.captionsOn || !player.s) return "";
+            if (player.captionsLit || !player.s) return "";
             return (player.s.captions || []).length || player.s.translateBase ? "Captions off" : "No captions for this video";
         }
         onClosed: { player.mode = "controls"; hide.restart(); }
@@ -1510,7 +1512,7 @@ FocusScope {
                         color: "#1fffffff"
                         Row {
                             id: captionButtons
-                            CtlButton { id: ccButton; readonly property bool lit: !!player.captionsOn || player.captionsChoosing; icon: lit ? "cc-filled" : "cc"; on: row.on(10); plain: true; marked: lit }
+                            CtlButton { id: ccButton; icon: player.captionsLit ? "cc-filled" : "cc"; on: row.on(10); plain: true; marked: player.captionsLit }
                             CtlButton {
                                 id: sizeButton
                                 on: row.on(11); plain: true

@@ -457,7 +457,7 @@ def _said(text: str) -> dict[tuple[str, ...], float]:
                 continue
             # a word may be cut in two, each part with its time (<00:00:02.034><c>S</c>): it counts from its first
             said, at = "", []
-            for k, part in enumerate(_WORD_AT.split(_C_TAG.sub("", row))):
+            for k, part in enumerate(_WORD_AT.split(re.sub(r"</?[a-z][^>]*>", "", row))):
                 if k % 2:
                     start = _vtt_secs(part)
                 else:
@@ -608,10 +608,12 @@ def captions(info: dict[str, Any], want: tuple[str, ...] = ("en",)) -> list[dict
             seen.add(key)
             uniq.append(c)
     uniq.sort(key=lambda c: (c["auto"], c["lang"].split("-")[0] not in want, c["translated"], c["lang"]))  # the video's own first
-    heard = {c["lang"].split("-")[0]: c["url"] for c in reversed(uniq) if c["auto"] and not c["translated"]}
+    heard = {c["lang"].split("-")[0]: c for c in reversed(uniq) if c["auto"] and not c["translated"]}
     for c in uniq:
         if not c["auto"] and c["lang"].split("-")[0] in heard:
-            c["spoken"] = heard[c["lang"].split("-")[0]]
+            c["spoken"] = heard[c["lang"].split("-")[0]]["url"]
+    if uniq[12:] and uniq[0].get("spoken"):  # the first one's generated track stays, however many languages there are
+        uniq[11:] = [next((c for c in uniq[11:] if c["url"] == uniq[0]["spoken"]), uniq[11])]
     return uniq[:12]
 
 

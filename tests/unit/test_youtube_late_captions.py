@@ -3,6 +3,7 @@ told by YouTube's generated ones, and left out where the player, Find a moment a
 assistant pick a track by themselves."""
 
 import json
+import re
 import runpy
 import time
 import types
@@ -69,6 +70,11 @@ def test_words_cut_in_two_count_from_their_first_part():
     assert S.late_by("\n\n".join(rows), SPOKEN) == 5.0
 
 
+def test_italics_are_not_words():
+    italic = re.sub(r"(?m)^([A-Z ]+\.)$", r"<i>\1</i>", own(WORDS, late=6))
+    assert "<i>RED" in italic and S.late_by(italic, SPOKEN) == S.late_by(own(WORDS, late=6), SPOKEN)
+
+
 def test_phrases_said_twice_are_left_out():
     chorus = ["one", "two", "three", "four", "five"] * 12
     assert S.late_by(own(chorus, late=6), generated(chorus)) is None
@@ -96,6 +102,17 @@ def test_its_own_captions_name_the_generated_ones_in_their_language():
         ("translated", True, None),
         ("spanish", False, None),
     ]
+
+
+def test_the_generated_ones_stay_among_many_languages():
+    def vtt(url, **more):
+        return [{"ext": "vtt", "url": url, **more}]
+
+    many = {lang: vtt(f"own-{lang}") for lang in "en de fr es it ja ko pt ru zh nl pl sv da".split()}
+    caps = S.captions({"subtitles": many, "automatic_captions": {"en": vtt("asr", orig=True)}})
+    assert len(caps) == 12 and caps[0]["spoken"] == caps[-1]["url"] == "asr"
+    caps = S.captions({"subtitles": many, "automatic_captions": {}})
+    assert len(caps) == 12 and not any(c["auto"] for c in caps)
 
 
 def test_the_generated_ones_as_ytdlp_lists_them():
@@ -242,18 +259,23 @@ def test_voice_asks_again_when_the_comparison_didnt_come(monkeypatch):
 # ------------------------------------------------------------------ the player
 SCENE = """
 import QtQuick
+import QtQuick.Controls.Basic
 import CouchPlayer
 import "youtube" as Yt
 Window {
     id: win
     width: 1920; height: 1080; visible: true
-    property bool always: true
     MpvVideo { id: vid; objectName: "media"; subtitles: []; property real side: 0 }
-    Loader { id: page; anchors.fill: parent; active: false; focus: true; sourceComponent: Yt.PlayerPage { videoId: "one" } }
+    StackView { id: stack; anchors.fill: parent; pushEnter: null; pushExit: null; popEnter: null; popExit: null }
+    Component { id: playerC; Yt.PlayerPage { videoId: "one" } }
+    Component { id: otherC; Item {} }
     function begin(always) {
         Yt.Y.video = vid; Yt.Y.settings = {captions_always: always}; Yt.Y.shot = true;
-        page.active = true; page.forceActiveFocus();
+        stack.push(playerC, {}, StackView.Immediate);
+        stack.currentItem.forceActiveFocus();
     }
+    function away() { Yt.Y.playbackOwner.suspendPlayback(); stack.push(otherC, {}, StackView.Immediate); }  // (a Short, Search)
+    function back() { stack.pop(StackView.Immediate); }
 }
 """
 
@@ -328,7 +350,7 @@ def player(monkeypatch, box):
         wait(lambda: page.property("duration"))
         return page
 
-    yield begin, backend, wait, win.findChild(QObject, "media")
+    yield begin, backend, wait, win
     win.close()
 
 
@@ -388,6 +410,24 @@ def test_late_ones_picked_in_the_menu_are_shown(player):
     backend.answer({"late": True})
     QGuiApplication.processEvents()
     assert shown(page) == "English - CC1"
+
+
+def test_another_page_during_the_check_doesnt_lose_them(player):
+    begin, backend, wait, win = player
+    page = begin()
+    wait(lambda: backend.held)
+    assert page.property("captionsLit") and page.optionsFor("settings").toVariant()[2]["sub"] == "On"
+    win.away()
+    backend.answer({"late": True})  # nobody's asking now
+    QGuiApplication.processEvents()
+    win.back()
+    wait(lambda: backend.held)
+    backend.answer({"late": True})
+    wait(lambda: shown(page) == "English (auto-generated)")
+    win.away()
+    win.back()
+    wait(lambda: page.property("ownsPlayback"))
+    assert shown(page) == "English (auto-generated)" and not backend.held  # known by now
 
 
 def test_the_next_video_is_checked_afresh(player):
