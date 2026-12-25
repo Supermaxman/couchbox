@@ -14,7 +14,7 @@ FocusScope {
     readonly property int count: profiles.length + 1        // + Add account
     readonly property bool onAdd: index === profiles.length
     readonly property var focused: onAdd ? null : profiles[index]
-    function focusDetail() { return {count: profiles.length, brands: profiles.filter(p => !!p.pageId).length, index: index, area: area,
+    function focusDetail() { return {loaded: loaded, count: profiles.length, brands: profiles.filter(p => !!p.pageId).length, index: index, area: area,
                                       id: onAdd ? "add" : (focused ? focused.id : ""), ids: profiles.map(p => p.id)}; }
     signal chosen(var profile)                // null: watch as a guest
     signal addAccount()
@@ -22,6 +22,7 @@ FocusScope {
     signal closed()
 
     function load(focusId) {
+        page.loaded = false;                          // (the list of the last time, in its order: keys wait for this one)
         Y.call("profiles", {}, r => {
             const all = r.profiles || [];
             const last = r.last || r.current || "";       // the one last watched as comes first (YouTube's order)
