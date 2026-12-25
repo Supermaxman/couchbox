@@ -7,6 +7,7 @@ After=network-online.target
 Type=oneshot
 # not while setup runs from a USB stick or SD card (it waits for the next week)
 ExecCondition=/usr/bin/couchbox downloads-allowed
-# each app and runtime to its newest version that has been out for a day
-ExecStart=/usr/bin/python3 -m couchbox.flatpaks
+# each app and runtime to its newest version that has been out for a day ("-": the cleanup runs
+# also when one of them couldn't be updated; the journal has which)
+ExecStart=-/usr/bin/python3 -m couchbox.flatpaks
 ExecStart=/usr/bin/flatpak uninstall --system --unused --noninteractive -y
