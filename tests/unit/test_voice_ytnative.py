@@ -126,6 +126,9 @@ def test_only_a_video_pauses_the_other_apps_first(app, monkeypatch):
     app.up = False
     assert ytnative.show("video:abcdefghijk")
     assert log[2:] == ["pause, not couchbox_yt", "start video:abcdefghijk"]
+    app.up = False  # and an app that doesn't come up is reported, as before
+    monkeypatch.setattr(ytnative, "launch", lambda target="": None)
+    assert ytnative.show("video:abcdefghijk", wait=0) is False
 
 
 def test_pausing_leaves_the_named_player_and_outlasts_one_that_hangs(monkeypatch):

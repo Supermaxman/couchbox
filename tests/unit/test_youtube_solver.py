@@ -58,6 +58,7 @@ def test_scripts_that_give_no_solver_are_noticed(runtime):
 
     with pytest.raises(ytjs.SolverError):
         ask(MISSING)
+    assert ytjs.Node.proc is None  # (so the next question can't go to one that's stopping)
     assert ask(NOT_A_FUNCTION)["ok"] is False
 
 

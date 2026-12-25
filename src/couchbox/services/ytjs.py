@@ -218,15 +218,18 @@ class Node:
             while True:
                 line = cls.proc.stdout.readline()
                 if not line:
-                    raise SolverError("the challenge solver stopped")
+                    break
                 out = json.loads(line)
                 if out.get("id") == req["id"]:
                     return out
-        except (OSError, ValueError) as err:
-            cls.proc.kill()
-            _reap(cls.proc)
-            cls.proc = None
-            raise SolverError(f"the challenge solver failed: {err}") from err
+            err = None
+        except (OSError, ValueError) as e:
+            err = e
+        # gone, or going: the next ask starts a fresh one, never writes to this one
+        cls.proc.kill()
+        _reap(cls.proc)
+        cls.proc = None
+        raise SolverError(f"the challenge solver failed: {err}" if err else "the challenge solver stopped") from err
 
     @classmethod
     def status(cls) -> dict[str, Any]:
