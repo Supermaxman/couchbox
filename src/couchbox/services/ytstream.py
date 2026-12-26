@@ -650,20 +650,24 @@ def heights(formats: list[dict[str, Any]], h264: bool = True) -> list[int]:
 
 def storyboard(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The video's storyboard (the frames the bar shows while seeking): the largest of yt-dlp's
-    "storyboard" formats, as {width, height, cols, rows, step, sheets: [{url, start, end}]} (each sheet
+    "storyboard" formats (board()), and in "small" the smallest one, when there are more: the whole
+    video in a sheet or two, so there's a picture while the marker moves too fast for the large ones."""
+    boards = [
+        b for f in formats if f.get("format_note") == "storyboard" or str(f.get("format_id", "")).startswith("sb") for b in [board(f)] if b
+    ]
+    if not boards:
+        return None
+    best, small = max(boards, key=lambda b: b["width"]), min(boards, key=lambda b: b["width"])
+    return dict(best, small=small if small["width"] < best["width"] else None)
+
+
+def board(f: dict[str, Any]) -> dict[str, Any] | None:
+    """A storyboard format as {width, height, cols, rows, step, sheets: [{url, start, end}]} (each sheet
     a grid of cols x rows frames, in order, covering start..end seconds)."""
-    best = None
-    for f in formats:
-        if f.get("format_note") != "storyboard" and not str(f.get("format_id", "")).startswith("sb"):
-            continue
-        if not f.get("fragments") or not f.get("columns") or not f.get("rows"):
-            continue
-        if best is None or (f.get("width") or 0) > (best.get("width") or 0):
-            best = f
-    if best is None:
+    if not f.get("fragments") or not f.get("columns") or not f.get("rows"):
         return None
     sheets, at = [], 0.0
-    for frag in best["fragments"]:
+    for frag in f["fragments"]:
         d = float(frag.get("duration") or 0)
         if not frag.get("url") or d <= 0:
             continue
@@ -671,15 +675,15 @@ def storyboard(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
         at += d
     if not sheets:
         return None
-    per = int(best["columns"]) * int(best["rows"])
+    per = int(f["columns"]) * int(f["rows"])
     # seconds from one frame to the next: the last sheet holds only the frames that are left, so its
     # length says nothing (nor does the only sheet of a short video)
-    step = 1 / float(best["fps"]) if best.get("fps") else (sheets[0]["end"] - sheets[0]["start"]) / per
+    step = 1 / float(f["fps"]) if f.get("fps") else (sheets[0]["end"] - sheets[0]["start"]) / per
     return {
-        "width": int(best.get("width") or 0),
-        "height": int(best.get("height") or 0),
-        "cols": int(best["columns"]),
-        "rows": int(best["rows"]),
+        "width": int(f.get("width") or 0),
+        "height": int(f.get("height") or 0),
+        "cols": int(f["columns"]),
+        "rows": int(f["rows"]),
         "step": step,
         "sheets": sheets,
     }

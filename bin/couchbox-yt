@@ -90,7 +90,7 @@ started("imports")
 SHOWN = ("home", "browse", "channel", "search", "subscriptions", "library")  # pages (for "screen")
 # answered here, from what the TV keeps: no internet needed (any other call that fails asks ytnet)
 VIEWER_OPS = {"settings", "setting", "use", "signOut"}
-LOCAL = VIEWER_OPS | {"status", "profiles", "signInCancel", "mark", "homeCached", "searches", "castCode", "share", "about", "catchUp"}
+LOCAL = VIEWER_OPS | {"status", "profiles", "signInCancel", "mark", "homeCached", "searches", "castCode", "share", "link", "about", "catchUp"}
 OFFLINE = {"error": "No internet connection", "offline": True}
 SLOW = 8  # s: a call still out by then: is the TV offline? (then said at once)
 # the demo without internet while this file is there (off-screen tests of the offline panel)
@@ -631,6 +631,19 @@ class Backend(QObject):
         path = os.path.join(tempfile.gettempdir(), f"couchbox-yt-share-{os.getuid()}.png")
         return {"url": url, "qr": qr_png(url, path) if re.fullmatch(r"[\w-]{1,20}", vid or "") else ""}
 
+    def link(self, url):
+        """A link in a description: {"item"}, what the app opens for it, else {"url", "qr"} for a phone's
+        camera (also when YouTube can't be asked what an address of its own is)."""
+        from couchbox import links
+
+        url = links.normalise(url)
+        try:
+            item = self.yt.link(url)
+        except Exception as err:  # noqa: BLE001  (no internet, a refusal: the phone can still open it)
+            print(f"yt link: {type(err).__name__}", flush=True)
+            item = None
+        return {"item": item} if item else {"url": url, "qr": qr_data(url)}
+
     @Slot(result=QObject)
     def newMomentLookup(self):
         from couchbox.ytmomentpanel import MomentLookup
@@ -892,6 +905,7 @@ class Backend(QObject):
             "commentsProbe": lambda: y.comments_probe(a["id"]),  # measuring: a comment with replies, its shape
             "shortProbe": lambda: y.short_probe(a["id"]),  # measuring: a Short's subscription state, its shape
             "share": lambda: self.share(a["id"]),
+            "link": lambda: self.link(a["url"]),
             "report": lambda: y.report(
                 a["id"], a["cpn"], a["event"], float(a.get("position", 0)), float(a.get("duration", 0)), a.get("profile")
             ),
@@ -1030,6 +1044,18 @@ def qr_png(text, path):
     try:
         subprocess.run(["qrencode", "-t", "PNG", "-s", "12", "-m", "2", "-o", path, text], check=True, timeout=10)
         return path
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def qr_data(text):
+    """A QR code (qrencode) as a data: address for an Image, or "" when there's no qrencode or it's too long."""
+    import base64
+    import subprocess
+
+    try:
+        png = subprocess.run(["qrencode", "-t", "PNG", "-s", "12", "-m", "2", "-o", "-", text], check=True, timeout=10, capture_output=True)
+        return "data:image/png;base64," + base64.b64encode(png.stdout).decode()
     except (OSError, subprocess.SubprocessError):
         return ""
 

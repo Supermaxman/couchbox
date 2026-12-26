@@ -128,11 +128,11 @@ def test_marker_from_a_paused_video_and_held(tv):
     tv.ticks(0.1)
     tv.held("right", 1)
     first = tv.scrub
-    tv.held("right", 18)
+    tv.held("right", 16)
     slow = tv.scrub
-    assert slow == first + 180 and tv.paused  # ten seconds a time at first
-    tv.held("right", 2)
-    assert tv.scrub == slow + 120
+    assert slow == first + 160 and tv.paused  # ten seconds a time at first, then evenly faster (test_youtube_description)
+    tv.held("right", 8)
+    assert slow + 90 < tv.scrub < slow + 400
 
 
 def test_chapters_from_the_marker(tv):
@@ -219,9 +219,9 @@ def test_picture_at_the_marker(tv, tmp_path):
     sheets = [{"url": urls[0], "start": 0.0, "end": 45.0}, {"url": urls[1], "start": 45.0, "end": 55.0}]
     player = tv.watch(NO_CHAPTERS, 0)
     stream = player.property("s").toVariant()
-    player.setProperty(
-        "s", stream | {"duration": 55.0, "storyboard": {"width": 32, "height": 18, "cols": 3, "rows": 3, "step": 5.0, "sheets": sheets}}
-    )
+    board = {"width": 32, "height": 18, "cols": 3, "rows": 3, "step": 5.0, "sheets": sheets}
+    small = {"width": 32, "height": 18, "cols": 3, "rows": 3, "step": 55 / 9, "sheets": [{"url": urls[0], "start": 0.0, "end": 55.0}]}
+    player.setProperty("s", stream | {"duration": 55.0, "storyboard": board | {"small": small}})
     tv.keys("right", "right")
 
     def find(item, name):
@@ -238,6 +238,13 @@ def test_picture_at_the_marker(tv, tmp_path):
         tv.wait(lambda size=size: round(picture.width() / picture.parentItem().width()) == size[0])
         assert shown() == tile, at
         assert round(picture.height() / picture.parentItem().height()) == size[1]
+    # a large sheet that hasn't come (the marker moves on before it): the small one's picture, not a grey card
+    late = [{"url": (tmp_path / "missing.png").as_uri(), "start": 0.0, "end": 55.0}]
+    player.setProperty("s", stream | {"duration": 55.0, "storyboard": board | {"sheets": late, "small": small}})
+    player.setProperty("scrub", 30.0)
+    picture = find(player, "barSmall")
+    tv.wait(lambda: picture.isVisible() and not find(player, "barSheet").isVisible())
+    assert shown() == (1, 1)
 
 
 def test_storyboard_step_counts_a_short_last_sheet():

@@ -55,14 +55,23 @@ channel's panel and notifications), the card menu (hold OK), Shorts, Cast from p
 with TV code, Restricted mode and a parent code, Autoplay next video.
 
 The remote on a playing video, measured on YouTube's TV app in December 2026: the first Left or
-Right only shows the controls, on the bar. The next ones move a marker 10 s each (faster while
-held) with that moment's picture, and the video waits. OK plays from there; Back or Down (or Up,
+Right only shows the controls, on the bar. The next ones move a marker 10 s each, with that
+moment's picture and the most-replayed curve over the bar (when YouTube has one), and the video
+waits. Held for two seconds they go evenly faster, up to 21 minutes a second in a 2-hour video and
+31 in a 4-hour one. The large pictures can't come that fast: the smallest storyboard, the whole
+video on one sheet, shows until the sharp one is here. OK plays from there; Back or Down (or Up,
 without chapters), and Play, go on from where the video was. With the focus on the bar and no
 marker, OK pauses. The remote's Rewind and Fast-forward keys and skips by voice act at once.
 
 Resting on Shorts in the guide shows the first Short beside it, still, with its title and buttons.
 OK or Right goes into it and it plays; Back opens the guide again and the Short waits where it was
 until another tab is chosen.
+
+OK on Description (or Summary) in its panel opens the whole text on a page of its own with a scroll
+bar, as there. Down and Up stop at YouTube's links and videos in it and scroll what's between them.
+Ours: the times in the text can be pressed too (it plays from that very second), and so can web
+addresses. A YouTube address opens in the app (YouTube says which channel `/lexclips` is:
+`navigation/resolve_url`), any other shows its QR code for a phone.
 
 Ours: Autoplay next video is also a row in the player's settings menu (On / Off, the same
 setting as Settings'), and Up next says AUTOPLAY IS OFF when it won't count down. YouTube's TV

@@ -26,6 +26,8 @@ Tiles 1.0 Tiles.qml
 PlayerPanel 1.0 PlayerPanel.qml
 ShortsPage 1.0 ShortsPage.qml
 DescriptionPanel 1.0 DescriptionPanel.qml
+DescriptionPage 1.0 DescriptionPage.qml
+ReplayCurve 1.0 ReplayCurve.qml
 MomentPanel 1.0 MomentPanel.qml
 CommentsPanel 1.0 CommentsPanel.qml
 EndScreen 1.0 EndScreen.qml

@@ -218,6 +218,12 @@ shot yt-shorts-comments couchbox-yt --open shorts: --keys right,down,right,right
 shot yt-player-seek couchbox-yt --open video:demo0000003 --keys up
 shot yt-player-chapters couchbox-yt --open video:demo0000003 --keys up,right,up,right,right
 shot yt-player-description couchbox-yt --open video:demo0000003 --keys left,left,left,ok
+# ... the description's own page: the top, a time lit (two on its line), further down with a link and a
+# video, an address's QR code
+shot yt-player-description-page couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,ok
+shot yt-player-description-time couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,ok,wait:1,down,down,down,right
+shot yt-player-description-links couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,ok,wait:1,down,down,down,down,down,down,down,down,down,down,down,down
+shot yt-player-description-phone couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,ok,wait:1,down,down,down,down,down,down,down,down,ok
 shot yt-player-comments couchbox-yt --open video:demo0000003 --keys left,left,left,ok,down,down,down,down,ok
 # a comment's own page (OK on it): Like, Dislike and Report under it, the focus on Like, then the
 # mobile-app row and the replies; liked (OK); a reply's own page (Down past the row to it, OK); a

@@ -63,11 +63,21 @@ class Result:
 
 # ------------------------------------------------------------------ the address
 
-_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"]+", re.I)
+URL_IN_TEXT = re.compile(r"https?://[^\s<>\"]+", re.I)
 _BARE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]\S*)?", re.I)
 _TRAIL = ".,;:!?)]}>'\"”’»"  # punctuation after a link in a sentence
 _SAFE = "/%:@!$&'()*+,;=-._~"
 _HOST = re.compile(r"[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?")
+
+
+def untrailed(url):
+    """An address in a sentence without the punctuation after it. A closing bracket stays when it
+    closes one in the link (wiki/Foo_(bar))."""
+    while url[-1] in _TRAIL:
+        if url[-1] == ")" and url.count("(") >= url.count(")"):
+            break
+        url = url[:-1]
+    return url
 
 
 def normalise(text):
@@ -81,17 +91,14 @@ def normalise(text):
         raise BadLink("Paste a link first.")
     if len(t) > MAX_LEN:
         raise BadLink("That link is too long.")
-    m = _URL_IN_TEXT.search(t)
+    m = URL_IN_TEXT.search(t)
     if m:
         url = m.group(0)
     elif _BARE.fullmatch(t):
         url = "https://" + t
     else:
         raise BadLink("That isn't a link. It should start with https://")
-    while url[-1] in _TRAIL:  # a closing bracket stays when it closes one in the link (wiki/Foo_(bar))
-        if url[-1] == ")" and url.count("(") >= url.count(")"):
-            break
-        url = url[:-1]
+    url = untrailed(url)
     if any(ord(c) < 32 or ord(c) == 127 for c in url):
         raise BadLink("That link has control characters in it.")
     try:
