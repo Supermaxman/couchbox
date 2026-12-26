@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/Supermaxman/couchbox/compare/v0.43.0...v0.44.0) (2026-12-26)
+
+
+### New
+
+* **youtube:** long descriptions scroll, with times and links to press, and scrubbing has the most-replayed curve ([#247](https://github.com/Supermaxman/couchbox/issues/247)) ([59e9a64](https://github.com/Supermaxman/couchbox/commit/59e9a6405f54e688a96b973007e988d4d9426774))
+
 ## [0.43.0](https://github.com/Supermaxman/couchbox/compare/v0.42.0...v0.43.0) (2026-12-25)
 
 
