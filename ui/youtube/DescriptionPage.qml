@@ -34,7 +34,7 @@ Item {
             if (!r.parts) return r;
             const links = [];                  // (a part's n: which of the line's links it is)
             const parts = r.parts.map(p => {
-                const link = p.url || (p.start !== undefined && times && !(duration > 0 && p.start > duration));
+                const link = p.url || (p.start !== undefined && times && !(duration > 0 && p.start >= duration));
                 return link ? Object.assign({n: links.push(p) - 1}, p) : {text: p.text};
             });
             return links.length ? {parts: parts, links: links} : {text: parts.map(p => p.text).join("")};
@@ -45,6 +45,7 @@ Item {
     function bottomOf(i) { const it = list.itemAt(i); return it ? it.y + it.height : 0; }
     function scrollTo(v) { to = Math.max(0, Math.min(end, v)); }
     function move(dir) {
+        if (dir < 0 && at < 0 && to <= 0) return;      // (just opened: nothing above)
         const view = flick.height, stride = view * 0.45, room = 66 * Y.u;
         // the next one from the lit row; none lit: from what's on screen
         let i = at >= 0 ? at + dir : dir > 0 ? 0 : rows.length - 1;
@@ -186,11 +187,11 @@ Item {
                                     color: Qt.hsla(Y.hue(row.modelData.card.title), 0.45, 0.3, 1)
                                     RoundImage { anchors.fill: parent; radius: 10 * Y.u; cover: true; source: row.modelData.card.thumb || "" }
                                     Rectangle {
-                                        visible: !!row.modelData.card.duration
+                                        visible: !!lengthT.text
                                         anchors { right: parent.right; bottom: parent.bottom; margins: 6 * Y.u }
                                         width: lengthT.implicitWidth + 12 * Y.u; height: 26 * Y.u; radius: 5 * Y.u
-                                        color: "#cc000000"
-                                        Text { id: lengthT; anchors.centerIn: parent; text: row.modelData.card.duration || ""; color: "white"; font.family: Y.font; font.pixelSize: 19 * Y.u; font.weight: Font.Medium }
+                                        color: row.modelData.card.live ? "#cc0000" : "#cc000000"
+                                        Text { id: lengthT; anchors.centerIn: parent; text: row.modelData.card.live ? "LIVE" : row.modelData.card.duration || ""; color: "white"; font.family: Y.font; font.pixelSize: 19 * Y.u; font.weight: Font.Medium }
                                     }
                                 }
                                 Column {

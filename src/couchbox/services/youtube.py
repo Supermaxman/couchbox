@@ -948,8 +948,9 @@ def description(resp: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-# a time in a description: 1:44, 01:44, 1:02:03 (not a clock's "10:30 PM", nor a part of 1:2:3:4 or 12:30.5)
-STAMP = re.compile(r"(?<![\w:.])(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?![\w:]|\.\d|\s?[ap]\.?m\b)", re.I)
+# a time in a description: 1:44, 01:44, 1:02:03 (not a clock's "10:30 PM", nor a part of 1:2:3:4 or
+# 12:30.5; "1:44 Am I Evil?" is a song's)
+STAMP = re.compile(r"(?<![\w:.])(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?![\w:]|\.\d|\s?(?:[ap]\.?m|[AP]\.?M)\b)")
 
 
 def text_rows(words: str) -> list[dict[str, Any]]:
@@ -1005,9 +1006,11 @@ def description_page(resp: dict[str, Any]) -> list[dict[str, Any]]:
                 url = next((x for x in [*labels, title] if x.startswith("http")), "")
                 if url:
                     rows.append({**row, "button": url if title.endswith("...") else title, "url": url})
+                elif title:  # it opens something the app has no page for: its words stay
+                    rows.append({"text": title})
             elif r:
                 card = parse_any(r)
-                if card and card.get("type") in OPENS:
+                if card and card.get("type") in (*OPENS, "live"):
                     rows.append({"card": card})
             else:
                 rows += text_rows(text(s.get("sectionString")))

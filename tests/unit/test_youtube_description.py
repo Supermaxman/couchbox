@@ -29,6 +29,9 @@ def test_times_and_addresses_in_the_text():
         },
     ]
     assert youtube.text_rows("") == youtube.text_rows("\n \n") == []
+    clock = "Doors 7:30pm, on at 8:05 a.m. or 9:15 AM"
+    assert youtube.text_rows(clock) == [{"text": clock}]
+    assert youtube.text_rows("1:44 Am I Evil?")[0]["parts"][0] == {"text": "1:44", "start": 104}
 
 
 def button(title, **command):
@@ -47,11 +50,15 @@ def test_the_whole_description_with_its_links_and_videos():
         "metadata": {"lockupMetadataViewModel": {"title": {"content": "Supernova"}}},
         "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "abcdefghijk"}}}}},
     }
+    on_now = {"thumbnailBadgeViewModel": {"text": "LIVE", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"}}
+    live = {**lockup, "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [on_now]}}]}}}
     segments = [
         {"sectionString": {"content": "Playlist:\n"}},
         button("The Podcast", commandExecutorCommand={"commands": [{"browseEndpoint": {"browseId": "VLPL123"}}]}),
         button("http://www.youtube.com/approachingnir...", showEngagementPanelEndpoint={"engagementPanel": qr}),
         {"sectionRenderer": {"lockupViewModel": lockup}},
+        {"sectionRenderer": {"lockupViewModel": live}},
+        button("#coasts", browseEndpoint={"browseId": "FEhashtag"}),
         {"sectionRenderer": {"somethingNew": {}}},
         {"sectionString": {"content": "\n0:00 Start"}},
     ]
@@ -65,7 +72,9 @@ def test_the_whole_description_with_its_links_and_videos():
     assert rows[1] == {"button": "The Podcast", "icon": "https://i.example/yt.png", "item": {"type": "playlist", "id": "PL123"}}
     assert rows[2]["button"] == rows[2]["url"] == "http://www.youtube.com/approachingnirvana"  # whole, not as cut in the title
     assert (rows[3]["card"]["id"], rows[3]["card"]["title"]) == ("abcdefghijk", "Supernova")
-    assert rows[4:] == [{"parts": [{"text": "0:00", "start": 0}, {"text": " Start"}]}]
+    assert (rows[4]["card"]["id"], rows[4]["card"]["type"], rows[4]["card"]["live"]) == ("abcdefghijk", "live", True)
+    assert rows[5] == {"text": "#coasts"}  # no page for it here: its words
+    assert rows[6:] == [{"parts": [{"text": "0:00", "start": 0}, {"text": " Start"}]}]
     # without that panel: the text there is
     assert youtube.description({"engagementPanels": answer["engagementPanels"][:1]})["rows"] == youtube.text_rows("Playlist: 2:00")
 
@@ -174,10 +183,46 @@ def test_ok_on_a_time_plays_a_paused_video(page):
     assert not tv.paused and near(tv.position, 514)
 
 
+def test_a_time_pressed_while_youtube_holds_the_video_back_starts_it_there(page):
+    tv = page  # noqa: F811
+    player = tv.win.findChild(type(tv.win.contentItem()), "player")
+    player.setProperty("waitLeft", 2)  # "Starting in 2 s"
+    tv.keys("down", "down", "ok")
+    assert tv.panel == "" and player.property("startAt") == 514
+    tv.wait(lambda: player.property("waitLeft") == 0)
+    tv.wait(lambda: near(tv.position, 514))
+
+
+def test_up_on_a_page_just_opened_stays_at_its_top(page):
+    page.keys("up")
+    assert (page.description["at"], page.description["y"]) == (-1, 0)
+    page.keys("down", "up", "up")
+    assert (page.description["on"], page.description["y"]) == ("0:00", 0)
+
+
+def test_a_live_video_in_the_description_has_its_badge_and_opens(page):
+    tv, item = page, type(page.win.contentItem())  # noqa: F811
+    reader = tv.win.findChild(item, "descriptionPage")
+    card = youtube.item(type="live", id="demo0000009", title="Harbor cam", live=True)
+    reader.show("Description", [{"text": "Watch:"}, {"card": card}], True, 3600)
+    tv.ticks(0.1)
+
+    def texts(within):
+        for c in within.childItems():
+            if c.isVisible() and c.property("text"):
+                yield c.property("text")
+            yield from texts(c)
+
+    assert "LIVE" in list(texts(reader))
+    tv.keys("down", "ok")
+    tv.wait(lambda: tv.videoId == "demo0000009")
+    assert tv.panel == ""
+
+
 def test_no_times_on_a_live_stream_or_past_the_end(tv):  # noqa: F811
     player = tv.watch()
     reader = tv.win.findChild(type(tv.win.contentItem()), "descriptionPage")
-    rows = youtube.text_rows("0:10 a\n59:59 b, 1:00:01 c\n2:00:00 d")
+    rows = youtube.text_rows("0:10 a\n59:59 b, 1:00:00 c\n2:00:00 d")
     reader.show("Description", rows, True, 3600)
     shown = reader.property("rows").toVariant()
     assert [len(r.get("links", [])) for r in shown] == [1, 1, 0] and shown[2]["text"] == "2:00:00 d"
@@ -280,8 +325,14 @@ def test_the_curve_shows_with_the_marker_and_is_cut_at_the_chapters(tv):  # noqa
     assert curve.property("outline").count("M") == chapters and not curve.isVisible()
     tv.keys("right", "right")
     tv.wait(lambda: curve.property("opacity") == 1 and abs(curve.mapToItem(player, 0, 0).y() - 666 * player.height() / 1080) < 1)
+    bar = curve.parentItem()
+    assert bar.property("ends") == 0  # square under the curve
     tv.keys("back")
     tv.wait(lambda: not curve.isVisible())
+    player.setProperty("meta", {**player.property("meta").toVariant(), "replayed": []})  # YouTube has none: the bar as ever
+    tv.keys("right", "right")
+    tv.wait(lambda: curve.property("opacity") == 1)
+    assert not curve.isVisible() and bar.property("ends") > 0
 
 
 def test_holding_speeds_up_evenly_whatever_the_length(tv):  # noqa: F811

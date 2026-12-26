@@ -150,6 +150,10 @@ FocusScope {
         video.setPaused(false);
         mode = "hidden";
     }
+    // a time in the description. The video isn't here yet, or YouTube still holds it back: it starts there
+    function startFrom(to) {
+        if (s && waitLeft <= 0) playFrom(to, true); else startAt = to;
+    }
     // The marker goes and the video plays on from where it was. Also for what comes from elsewhere
     // while it's up (the remote's media keys, voice, a phone, Home): true when it was up.
     function letGo() {
@@ -1022,13 +1026,10 @@ FocusScope {
         onOpenComments: player.openPanel("comments")
         canSeek: !player.live
         duration: player.duration
-        onSeekTo: t => {                       // (before the stream is here: it starts there)
-            player.panel = "";
-            if (player.s) player.playFrom(t, true); else player.startAt = t;
-        }
+        onSeekTo: t => { player.panel = ""; player.startFrom(t); }
         onOpenItem: it => {                    // a link in the description, as from the channel's row: Back comes back here
             player.panel = "";
-            if (it.id === player.videoId) { if (it.start) player.playFrom(it.start, true); return; }
+            if (it.id === player.videoId) { if (it.start) player.startFrom(it.start); return; }
             if (it.type === "channel" || it.type === "playlist") player.leaveFor();
             Y.open(it);
         }
@@ -1310,7 +1311,7 @@ FocusScope {
                         parts: player.live ? [] : player.meta.replayed || []
                         cuts: bar.cuts
                         opacity: player.seeking ? 1 : 0
-                        visible: opacity > 0
+                        visible: opacity > 0 && outline !== ""
                         Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                     }
                     Repeater {
