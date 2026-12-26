@@ -1,3 +1,3 @@
 """Couchbox: an open-source TV box for the Raspberry Pi 5."""
 
-__version__ = "0.43.0"  # x-release-please-version
+__version__ = "0.44.0"  # x-release-please-version
