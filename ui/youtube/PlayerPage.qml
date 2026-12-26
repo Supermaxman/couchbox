@@ -31,7 +31,7 @@ FocusScope {
                                           captions: captionsOn, captionSize: sizePicker.savedSize, previewSize: sizePicker.open ? sizePicker.previewSize : "",
                                           speed: speed, live: live, ending: ending, end: ending ? endScreen.focusDetail() : null, videoId: videoId,
                                           repeat: repeatVideo, stats: statsOn,
-                                          card: panel === "description" ? description.index : -1,
+                                          card: panel === "description" ? description.index : -1, description: panel === "description" ? description.focusDetail() : null,
                                           moment: panel === "moments" ? {zone: moments.zone, count: moments.rows.length, selected: moments.selected, loading: moments.loading || moments.running} : null,
                                           subscribed: !!v.subscribed, startAt: Math.round(startAt), duration: Math.round(video.duration || 0),
                                           height: s ? Math.min(s.height || 0, s.width || s.height || 0) : 0, fps: s ? Math.round(s.fps || 0) : 0,
@@ -110,11 +110,13 @@ FocusScope {
     readonly property bool onBar: mode === "bar" || mode === "chapters"
     readonly property bool seeking: scrub >= 0 || landing >= 0 || mode === "chapters"    // the marker moved: its picture (or the chapters) in place of the title and buttons
 
-    // the bar's marker (-1: none, where the video is). Held, Left / Right move it about ten times a second
-    // and after a while further each time, at the pace of YouTube's TV app
+    // the bar's marker (-1: none, where the video is). Held, Left / Right move it 10 s about ten times a
+    // second, and after two seconds evenly faster, up to the pace of YouTube's TV app (measured there on
+    // videos of 2 and 4 hours: 21 and 31 minutes a second)
     property real scrub: -1
-    property int scrubRepeats: 0
     property double scrubbedAt: 0
+    property double heldSince: 0               // when the button went down, 0: it's up
+    readonly property real fullPace: Math.max(100, Math.min(duration / 5, 15 * Math.sqrt(duration)))   // seconds a second
     property int quickAccum: 0                 // accumulated quick-seek delta shown in the feedback pill
     property int quickDir: 1                   // -1 left | 1 right
     Timer { id: quickPillTimer; interval: 900; onTriggered: player.quickAccum = 0 }
@@ -123,22 +125,34 @@ FocusScope {
     property real landing: -1
     Timer { interval: 400; running: player.landing >= 0; onTriggered: player.landing = -1 }
     readonly property real shownPos: scrub >= 0 ? scrub : landing >= 0 ? landing : pos
+    // how far the marker goes now, the button down for `held` ms and the last step `since` ms ago (0: not yet)
+    function heldStep(held, since) {
+        const ramp = Math.min(1, (held - 2000) / 2500);
+        if (ramp <= 0) return since < 75 ? 0 : 10;
+        return since < 30 ? 0 : (100 + (fullPace - 100) * ramp) * Math.min(250, since) / 1000;
+    }
     function scrubBy(dir, held) {
         if (!s || duration <= 0) return;
         const now = Date.now();
-        if (held && now - scrubbedAt < 75) return;
+        if (!held || !heldSince) heldSince = now;
+        const step = held ? heldStep(now - heldSince, now - scrubbedAt) : 10;
+        if (!step) return;
         scrubbedAt = now;
-        scrubRepeats = held ? scrubRepeats + 1 : 0;
-        const step = Math.min(scrubRepeats < 20 ? 10 : scrubRepeats < 34 ? 60 : 180, Math.max(10, duration / 60));
         if (scrub < 0) video.setPaused(true);   // the video waits, for as long as the marker is up
         scrub = Math.max(0, Math.min(Math.max(0, duration - 1), (scrub >= 0 ? scrub : pos) + dir * step));
     }
-    function playFrom(to) {                     // OK on the marker or a chapter: on from there, the picture alone
+    // OK on the marker or a chapter: on from there, the picture alone. exact: at that very second (a time
+    // someone wrote down), not from the picture before it that's quickest to show, up to several seconds earlier
+    function playFrom(to, exact) {
         dropScrub();
         landing = to;
-        video.seekTo(to);
+        if (!exact || !video.seekToCue(to)) video.seekTo(to);
         video.setPaused(false);
         mode = "hidden";
+    }
+    // a time in the description. The video isn't here yet, or YouTube still holds it back: it starts there
+    function startFrom(to) {
+        if (s && waitLeft <= 0) playFrom(to, true); else startAt = to;
     }
     // The marker goes and the video plays on from where it was. Also for what comes from elsewhere
     // while it's up (the remote's media keys, voice, a phone, Home): true when it was up.
@@ -151,7 +165,7 @@ FocusScope {
         return true;
     }
     function cancelScrub() { letGo(); mode = "bar"; }
-    function dropScrub() { scrub = -1; scrubRepeats = 0; }
+    function dropScrub() { scrub = -1; heldSince = 0; }
     readonly property int chapter: Y.chapterAt(chapters, shownPos)
     readonly property bool watching: !!s && !video.paused && !video.ended
     readonly property string label: brandTitle || v.title || (s ? s.title : "") || seed.title || ""
@@ -876,7 +890,7 @@ FocusScope {
     }
 
     Keys.onReleased: e => {
-        if ((e.key === Qt.Key_Left || e.key === Qt.Key_Right) && !e.isAutoRepeat) scrubRepeats = 0;
+        if ((e.key === Qt.Key_Left || e.key === Qt.Key_Right) && !e.isAutoRepeat) heldSince = 0;
     }
     Keys.onPressed: e => {
         const k = e.key;
@@ -1010,7 +1024,15 @@ FocusScope {
             if (player.panel === "description" && player.momentEligible) player.openPanel("moments");
         })
         onOpenComments: player.openPanel("comments")
-        onSeekTo: t => { video.seekTo(t); player.panel = ""; }
+        canSeek: !player.live
+        duration: player.duration
+        onSeekTo: t => { player.panel = ""; player.startFrom(t); }
+        onOpenItem: it => {                    // a link in the description, as from the channel's row: Back comes back here
+            player.panel = "";
+            if (it.id === player.videoId) { if (it.start) player.startFrom(it.start); return; }
+            if (it.type === "channel" || it.type === "playlist") player.leaveFor();
+            Y.open(it);
+        }
         onClosed: player.panel = ""
     }
     MomentPanel {
@@ -1280,6 +1302,18 @@ FocusScope {
                             out.push({a: Math.min(1, Math.max(0, c[i].start / d)), b: Math.min(1, i + 1 < c.length ? c[i + 1].start / d : 1)});
                         return out;
                     }
+                    readonly property real ends: replayed.visible ? 0 : height / 2   // (square under the curve, as YouTube's)
+                    ReplayCurve {
+                        id: replayed
+                        objectName: "replayed"
+                        anchors { left: parent.left; right: parent.right; bottom: parent.top }
+                        height: 42 * Y.u       // (up to the marker's time over it)
+                        parts: player.live ? [] : player.meta.replayed || []
+                        cuts: bar.cuts
+                        opacity: player.seeking ? 1 : 0
+                        visible: opacity > 0 && outline !== ""
+                        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                    }
                     Repeater {
                         model: bar.cuts
                         Item {
@@ -1289,18 +1323,18 @@ FocusScope {
                             x: modelData.a * bar.width
                             width: Math.max(1, (modelData.b - modelData.a) * bar.width - gapPx)
                             height: bar.height
-                            Rectangle { anchors.fill: parent; radius: height / 2; color: "#5affffff" }
+                            Rectangle { anchors.fill: parent; radius: bar.ends; color: "#5affffff" }
                             Rectangle {
                                 width: Math.max(0, Math.min(parent.width, (player.duration > 0 ? Math.min(1, player.cached / player.duration) : 0) * bar.width - parent.x))
                                 height: parent.height
-                                radius: height / 2
+                                radius: bar.ends
                                 color: "#59ffffff"
                                 visible: !player.live
                             }
                             Rectangle {
                                 width: Math.max(0, Math.min(parent.width, bar.frac * bar.width - parent.x))
                                 height: parent.height
-                                radius: height / 2
+                                radius: bar.ends
                                 color: player.onBar ? Y.red : Y.text
                                 Behavior on color { ColorAnimation { duration: 150 } }
                             }
@@ -1331,6 +1365,12 @@ FocusScope {
             }
 
             // ---------------------------------------------------------------- storyboard & chapters while seeking
+            Image {                            // the whole video in small, kept from the start: a picture at once wherever the marker goes
+                readonly property var small: player.s && player.s.storyboard ? player.s.storyboard.small : null
+                visible: false
+                asynchronous: true
+                source: player.pictured && small ? small.sheets[0].url : ""
+            }
             Item {
                 id: frameAt
                 visible: player.seeking && player.chapters.length <= 1 && !player.live

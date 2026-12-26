@@ -35,6 +35,8 @@ from typing import Any
 
 import requests
 
+from couchbox import links
+
 API = "https://www.youtube.com/youtubei/v1"
 SUGGEST = "https://suggestqueries-clients6.youtube.com/complete/search"
 # YouTube's TV app (Cobalt), as yt-dlp's "tv" client sends it: tv_client() takes yt-dlp's own,
@@ -144,6 +146,9 @@ def seconds(t: str) -> int:
         return n
     except ValueError:
         return 0
+
+
+OPENS = ("video", "short", "channel", "playlist")  # what a link in a description opens in the app
 
 
 def endpoint(cmd: dict | None) -> dict[str, Any]:
@@ -897,14 +902,15 @@ def parse_watch(resp: dict[str, Any]) -> dict[str, Any]:
         "start": int(start or 0),
         "details": description(resp),
         "chapters": chapter_markers(resp),
+        "replayed": most_replayed(resp),
         "countdown": int(count) if count else 5,
     }
 
 
 def description(resp: dict[str, Any]) -> dict[str, Any]:
-    """The Description panel: the factoids (likes, views, date), the text, YouTube's summary, the
-    comments' count and first comment, and the comments' continuation."""
-    out: dict[str, Any] = {"facts": [], "text": "", "summary": "", "comments": "", "teaser": None, "commentsToken": ""}
+    """The Description panel: the factoids (likes, views, date), the text and its page's rows,
+    YouTube's summary, the comments' count and first comment, and the comments' continuation."""
+    out: dict[str, Any] = {"facts": [], "text": "", "rows": [], "summary": "", "comments": "", "teaser": None, "commentsToken": ""}
     for h in _find(resp, "videoDescriptionHeaderRenderer"):
         for f in h.get("factoid") or []:
             fr = f.get("factoidRenderer") or {}
@@ -917,6 +923,7 @@ def description(resp: dict[str, Any]) -> dict[str, Any]:
     for b in _find(resp, "expandableVideoDescriptionBodyRenderer"):
         out["text"] = text(b.get("descriptionBodyText")) or text(b.get("attributedDescriptionBodyText"))
         break
+    out["rows"] = description_page(resp) or text_rows(out["text"])
     for m in _find(resp, "expandableMetadataRenderer"):
         out["summary"] = text(dig(m, "header", "collapsedTitle"))
         break
@@ -939,6 +946,87 @@ def description(resp: dict[str, Any]) -> dict[str, Any]:
             if not out["comments"]:
                 out["comments"] = text(dig(e, "header", "engagementPanelTitleHeaderRenderer", "contextualInfo"))
     return out
+
+
+# a time in a description: 1:44, 01:44, 1:02:03 (not a clock's "10:30 PM", nor a part of 1:2:3:4 or
+# 12:30.5; "1:44 Am I Evil?" is a song's)
+STAMP = re.compile(r"(?<![\w:.])(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?![\w:]|\.\d|\s?(?:[ap]\.?m|[AP]\.?M)\b)")
+
+
+def text_rows(words: str) -> list[dict[str, Any]]:
+    """A description's text as its page's rows: a line with something to press is {"parts": [{"text"},
+    {"text", "start": seconds}, {"text", "url"}]}, the lines between two of those one {"text"}."""
+    rows: list[dict[str, Any]] = []
+    plain: list[str] = []
+
+    def flush() -> None:
+        if plain:
+            rows.append({"text": "\n".join(plain)})
+            plain.clear()
+
+    for line in words.replace("\r", "").strip("\n").split("\n"):
+        parts, at = [], 0
+        found = [(m.start(), url, {"url": url}) for m in links.URL_IN_TEXT.finditer(line) if "." in (url := links.untrailed(m.group(0)))]
+        for m in STAMP.finditer(line):
+            if not any(a <= m.start() < a + len(url) for a, url, _ in found):
+                h, mi, sec = (int(x or 0) for x in m.groups())
+                found.append((m.start(), m.group(0), {"start": h * 3600 + mi * 60 + sec}))
+        for a, shown, target in sorted(found, key=lambda f: f[0]):
+            if a > at:
+                parts.append({"text": line[at:a]})
+            parts.append({"text": shown, **target})
+            at = a + len(shown)
+        if not parts:
+            plain.append(line)
+            continue
+        flush()
+        rows.append({"parts": parts + ([{"text": line[at:]}] if at < len(line) else [])})
+    flush()
+    return rows if words.strip() else []
+
+
+def description_page(resp: dict[str, Any]) -> list[dict[str, Any]]:
+    """The whole description as YouTube's TV app shows it on its own page: text_rows(), and in their
+    places its links into YouTube ({"button", "icon", "item" or "url"}) and its videos ({"card"})."""
+    rows: list[dict[str, Any]] = []
+    for p in _find(resp.get("engagementPanels") or [], "engagementPanelSectionListRenderer"):
+        if dig(p, "identifier", "tag") != "expanded-description-engagement-panel":
+            continue
+        for s in next(_find(p.get("content") or {}, "richTextListViewModel"), {}).get("segments") or []:
+            r = s.get("sectionRenderer") or {}
+            button = r.get("buttonViewModel")
+            if button:
+                title, target = text(button.get("title")), endpoint(button.get("onTap"))
+                row = {"button": title, "icon": dig(button, "iconImage", "url") or ""}
+                if target.get("type") in OPENS:
+                    rows.append({**row, "item": target})
+                    continue
+                # an address: only the QR code YouTube shows for it has it whole ("youtube.com/approachingnir...")
+                labels = [text(x) for q in _find(button, "qrCodeRenderer") for x in q.get("labels") or []]
+                url = next((x for x in [*labels, title] if x.startswith("http")), "")
+                if url:
+                    rows.append({**row, "button": url if title.endswith("...") else title, "url": url})
+                elif title:  # it opens something the app has no page for: its words stay
+                    rows.append({"text": title})
+            elif r:
+                card = parse_any(r)
+                if card and card.get("type") in (*OPENS, "live"):
+                    rows.append({"card": card})
+            else:
+                rows += text_rows(text(s.get("sectionString")))
+        break
+    return rows
+
+
+def most_replayed(resp: dict[str, Any]) -> list[float]:
+    """How much each part of the video is replayed (0 to 1), for equal parts of it; [] when YouTube
+    doesn't say (a new video, few views)."""
+    for m in _find(resp.get("frameworkUpdates") or {}, "macroMarkersListEntity"):
+        ml = m.get("markersList") or {}
+        marks = ml.get("markers") or []
+        if ml.get("markerType") == "MARKER_TYPE_HEATMAP" and len(marks) > 1:
+            return [round(min(1.0, max(0.0, float(k.get("intensityScoreNormalized") or 0))), 3) for k in marks]
+    return []
 
 
 def chapter_markers(resp: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1972,6 +2060,22 @@ class YouTube:
         out["signedIn"] = bool(self.profile)
         return out
 
+    def link(self, url: str) -> dict[str, Any]:
+        """What a YouTube address opens here (a video, a channel by any of its names, a playlist):
+        {} when it's something else, or YouTube doesn't know it."""
+        try:
+            place = links.parse(url)
+        except links.BadLink:
+            return {}
+        if place.app != "youtube":
+            return {}
+        if place.kind == "video":
+            return {"type": "video", "id": place.id, "start": place.start}
+        if place.kind in ("channel", "playlist"):
+            return {"type": place.kind, "id": place.id}
+        found = endpoint(self.call("navigation/resolve_url", {"url": place.url}, profile={}).get("endpoint"))
+        return found if found.get("type") in OPENS else {}
+
     def comments(self, token: str) -> dict[str, Any]:
         return parse_comments(self.call("next", {"continuation": token}))
 
@@ -2493,7 +2597,14 @@ class Demo(YouTube):
                     {"value": f"{(n * 37) % 900 + 12},{n % 1000:03d}", "label": "Views"},
                     {"value": "Nov 2", "label": "2026"},
                 ],
-                "text": "We tried it so you don't have to. Notes, sources and the full parts list are on our site.\n\n0:00 Intro\n8:34 The question",
+                "text": DEMO_DESCRIPTION[0],
+                "rows": [
+                    *text_rows(DEMO_DESCRIPTION[0]),
+                    {"button": "youtube.com/@quietviewer", "icon": "", "url": "https://www.youtube.com/@quietviewer"},
+                    {"text": "The video before this one:"},
+                    {"card": self._video(n + 7)},
+                    *text_rows(DEMO_DESCRIPTION[1]),
+                ],
                 "summary": "A made-up summary for the screenshots: the team tries, fails, and tries again, and explains what changed.",
                 "comments": "1.2K",
                 "teaser": {"author": "@quietviewer", "text": "The part where it finally works made my week.", "photo": ""},
@@ -2505,8 +2616,14 @@ class Demo(YouTube):
                 {"title": t, "start": i * 514.0, "thumb": ""}
                 for i, t in enumerate(["Intro", "The question", "First try", "What went wrong", "Second try", "The answer", "Wrapping up"])
             ],
+            "replayed": [
+                round(0.08 + 0.92 * max(0.0, 1 - abs(i - 58) / 9) ** 2 + 0.25 * max(0.0, 1 - abs(i - 22) / 6), 3) for i in range(100)
+            ],
             "countdown": 5,
         }
+
+    def link(self, url):
+        return {"type": "channel", "id": DEMO_CHANNELS[0][0]} if "youtube.com/@" in url else {}
 
     def comments(self, token):
         names = ["@quietviewer", "@marlin.k", "@sundaybaker", "@trailmix", "@orbitfan", "@notabot"]
@@ -2660,6 +2777,21 @@ DEMO_AUDIOS = [
     {"lang": "iw", "name": "Hebrew", "original": False},
     {"lang": "ko", "name": "Korean", "original": False},
 ]
+
+
+DEMO_DESCRIPTION = (  # long, as many are: more than one screen, times, addresses
+    "We tried it so you don't have to. Notes, sources and the full parts list are on our site.\n\n"
+    "0:00 Intro\n8:34 The question\n17:08 First try, and 21:30 the part everyone asks about\n25:42 What went wrong\n"
+    "34:16 Second try\n42:50 The answer\n51:24 Wrapping up\n\n"
+    "PARTS LIST: https://example.com/parts\nPlans and measurements (free): https://example.com/plans/second-try\n\n"
+    + "\n\n".join(
+        f"{what} This part of the description is here to be long, the way a two-hour video's is: it says who helped, what was "
+        "borrowed, what broke, and where to read more about each of those things, in more words than anyone needs on a TV."
+        for what in ("About the first try.", "About the second try.", "Thanks to everyone who wrote in.", "Corrections since it went up.")
+    )
+    + "\n\nOur other channel:",
+    "Music by the band next door. Filmed over three weekends in October.\nThat's all of it: thanks for reading to the end.",
+)
 
 
 def demo_stream(video_id: str, audio: str = "") -> dict[str, Any]:

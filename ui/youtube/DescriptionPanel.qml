@@ -1,7 +1,9 @@
 // The Description panel beside the video (YouTube's TV app's): the title, likes / views / date,
 // the channel, the description, YouTube's summary, the comments (the first one), and the
-// chapters. Up and Down move between them; OK opens the channel, the whole description, the
-// comments, or plays from a chapter. Back closes.
+// chapters. Up and Down move between them; OK opens the channel, the comments, or plays from a
+// chapter. OK on the description or the summary slides its own page in over them (DescriptionPage:
+// the whole text, its times and links to press), and a web address there a page with its QR code for
+// a phone. Back goes back a page, to the same place, or closes.
 import QtQuick
 
 FocusScope {
@@ -14,8 +16,13 @@ FocusScope {
     readonly property int findIndex: 5
     onFindAvailableChanged: if (!findAvailable && index === findIndex) index = 0
     property int chapter: 0
-    property bool expanded: false
+    property string page: ""                   // over the cards: "" | text (the description, the summary) | link (an address's QR code)
+    property var link: ({})                    // ... {url, qr}
+    property int asked: 0                      // which address an answer is for
+    property bool canSeek: false               // the video can be played from a time in the text
+    property real duration: 0
     signal openChannel()
+    signal openItem(var item)
     signal openComments()
     signal findMoment()
     signal seekTo(real seconds)
@@ -38,27 +45,106 @@ FocusScope {
         const order = [0].concat(findAvailable ? [findIndex] : [], [1, 2, 3, 4].filter(i => cards[i]));
         index = order[Math.max(0, Math.min(order.length - 1, order.indexOf(index) + dir))];
     }
-    Keys.onUpPressed: step(-1)
-    Keys.onDownPressed: step(1)
-    Keys.onLeftPressed: if (index === 4) chapter = Math.max(0, chapter - 1)
-    Keys.onRightPressed: if (index === 4) chapter = Math.min(chapters.length - 1, chapter + 1)
+    function focusDetail() { return Object.assign({page: page, url: page === "link" ? link.url : "", qr: page === "link" && !!link.qr}, page ? reader.focusDetail() : {}); }
+    function vertical(dir) { if (!page) step(dir); else if (page === "text") { forget(); reader.move(dir); } }
+    function sideways(dir) {
+        if (page === "text") { forget(); reader.side(dir); }
+        else if (!page && index === 4) chapter = Math.max(0, Math.min(chapters.length - 1, chapter + dir));
+    }
+    Keys.onUpPressed: vertical(-1)
+    Keys.onDownPressed: vertical(1)
+    Keys.onLeftPressed: sideways(-1)
+    Keys.onRightPressed: sideways(1)
     Keys.onReturnPressed: e => { if (!e.isAutoRepeat) activate(); }
     Keys.onEnterPressed: e => { if (!e.isAutoRepeat) activate(); }
-    Keys.onEscapePressed: { if (expanded) expanded = false; else closed(); }
-    Keys.onBackPressed: { if (expanded) expanded = false; else closed(); }
+    Keys.onEscapePressed: back()
+    Keys.onBackPressed: back()
+    function back() {
+        forget();
+        if (page === "link") page = "text";
+        else if (page) page = "";
+        else closed();
+    }
+    onOpenChanged: if (open) { flip.enabled = false; page = ""; flip.enabled = true; } else forget()   // (on the cards, at once)
+    // an address in the text: what YouTube opens for it, or its QR code. The viewer went on meanwhile: neither
+    function forget() { asked++; reader.waiting = -1; }
+    function openUrl(url) {
+        const n = ++asked;
+        reader.waiting = reader.at;
+        Y.call("link", {url: url}, r => {
+            if (!panel || n !== panel.asked) return;
+            forget();
+            if (r.item) openItem(r.item);
+            else { link = r; page = "link"; }
+        }, e => { if (panel && n === panel.asked) { panel.forget(); Y.toast(e); } });
+    }
     function activate() {
-        if (index === findIndex && findAvailable) findMoment();
+        if (page === "text") reader.press();
+        else if (page) return;
+        else if (index === findIndex && findAvailable) findMoment();
         else if (index === 0) openChannel();
-        else if (index === 1 || index === 2) expanded = !expanded;
+        else if (index === 1 || index === 2) {
+            if (index === 1) reader.show("Description", d.rows && d.rows.length ? d.rows : [{text: d.text}], canSeek, duration);
+            else reader.show("Summary", [{text: d.summary}], false, 0);
+            page = "text";
+        }
         else if (index === 3) openComments();
         else if (index === 4 && chapters[chapter]) seekTo(chapters[chapter].start);
     }
-    onIndexChanged: { if (index !== 1 && index !== 2) expanded = false; flick.follow(); }
-    onExpandedChanged: Qt.callLater(flick.follow)
+    onIndexChanged: flick.follow()
+
+    // the cards (0), the text (1), a link's page (2): one slides out to the left as the next comes in
+    property real t: page === "link" ? 2 : page ? 1 : 0
+    Behavior on t { id: flip; NumberAnimation { duration: Y.tPanel; easing.type: Easing.OutCubic } }
+    function shownAt(n) { return Math.max(0, 1 - Math.abs(t - n) * 2); }      // (never two at once)
+
+    DescriptionPage {
+        id: reader
+        objectName: "descriptionPage"
+        x: 48 * Y.u * (1 - panel.t)
+        width: parent.width; height: parent.height
+        opacity: panel.shownAt(1)
+        visible: opacity > 0
+        focused: panel.activeFocus && panel.page === "text"
+        onSeekTo: seconds => panel.seekTo(seconds)
+        onOpenItem: item => panel.openItem(item)
+        onOpenUrl: url => panel.openUrl(url)
+    }
+    Column {                                   // a link for a phone
+        x: 48 * Y.u * (2 - panel.t); y: 40 * Y.u
+        width: parent.width
+        spacing: 30 * Y.u
+        opacity: panel.shownAt(2)
+        visible: opacity > 0
+        Text { text: "Open on your phone"; color: Y.text; font.family: Y.font; font.pixelSize: 36 * Y.u; font.weight: Font.Bold; bottomPadding: 20 * Y.u }
+        Rectangle {
+            visible: !!panel.link.qr
+            width: 400 * Y.u; height: width; radius: Y.radius
+            color: "white"
+            Image { objectName: "linkQr"; anchors { fill: parent; margins: 18 * Y.u } source: panel.link.qr || ""; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
+        }
+        Text {
+            visible: !panel.link.qr
+            width: parent.width
+            text: "Type the address on a phone or computer."
+            color: Y.text; font.family: Y.font; font.pixelSize: 28 * Y.u; font.weight: Font.Medium
+            wrapMode: Text.WordWrap
+        }
+        Text {
+            width: parent.width
+            text: (panel.link.url || "").replace(/^https?:\/\//, "").replace(/\/$/, "")
+            textFormat: Text.PlainText
+            color: Y.dim; font.family: Y.font; font.pixelSize: 26 * Y.u
+            wrapMode: Text.WrapAnywhere; maximumLineCount: 5; elide: Text.ElideRight
+        }
+    }
 
     Flickable {
         id: flick
-        anchors.fill: parent
+        x: -48 * Y.u * Math.min(1, panel.t)
+        width: parent.width; height: parent.height
+        opacity: panel.shownAt(0)
+        visible: opacity > 0
         contentHeight: col.height + 80 * Y.u
         interactive: false
         clip: false
@@ -145,11 +231,9 @@ FocusScope {
                     Text { text: "Description"; color: descCard.on ? Y.ink : Y.text; font.family: Y.font; font.pixelSize: 24.5 * Y.u; font.weight: Font.Bold }
                     Text {
                         width: parent.width
-                        // folded: its first three lines as running text; opened: as written
-                        readonly property bool open: panel.expanded && panel.index === 1
-                        text: open ? panel.d.text || "" : (panel.d.text || "").replace(/\s+/g, " ").trim()
+                        text: (panel.d.text || "").replace(/\s+/g, " ").trim()   // its first lines, as running text
                         color: descCard.on ? Y.ink : Y.text; font.family: Y.font; font.pixelSize: 26 * Y.u
-                        wrapMode: Text.Wrap; maximumLineCount: open ? 40 : 3; elide: Text.ElideNone   // cut off, no "…"
+                        wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideNone   // cut off, no "…"
                         lineHeightMode: Text.FixedHeight; lineHeight: 33 * Y.u
                     }
                 }
@@ -168,7 +252,7 @@ FocusScope {
                         width: parent.width
                         text: panel.d.summary || ""
                         color: sumCard.on ? Y.ink : Y.text; font.family: Y.font; font.pixelSize: 26 * Y.u
-                        wrapMode: Text.WordWrap; maximumLineCount: panel.expanded && panel.index === 2 ? 20 : 3; elide: Text.ElideNone   // cut off, no "…" (YouTube's)
+                        wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideNone   // cut off, no "…" (YouTube's)
                         lineHeightMode: Text.FixedHeight; lineHeight: 33 * Y.u
                     }
                 }
