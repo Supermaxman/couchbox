@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from couchbox import paths
+from couchbox import mediakeys, paths
 
 TV_USER = "tv"
 LAST_KEY = "last-key"  # /run/couchbox/last-key: touched by couchbox-input on every press
@@ -41,7 +41,8 @@ def players() -> list[str]:
     return [n for n in re.findall(r"'(org\.mpris\.MediaPlayer2\.[^']+)'", r.stdout) if "kdeconnect" not in n.lower()]
 
 
-def playback_status(name: str) -> str:
+def _player_property(name: str, prop: str) -> str:
+    """One property of an MPRIS player as gdbus prints it ("(<'Playing'>,)"); "" when it doesn't answer."""
     try:
         r = _gdbus(
             "--dest",
@@ -51,12 +52,20 @@ def playback_status(name: str) -> str:
             "--method",
             "org.freedesktop.DBus.Properties.Get",
             "org.mpris.MediaPlayer2.Player",
-            "PlaybackStatus",
+            prop,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    m = re.search(r"'(Playing|Paused|Stopped)'", r.stdout)
-    return m.group(1) if m else ""
+    return r.stdout
+
+
+def playback_status(name: str) -> str:
+    m = re.search(r"'(Playing|Paused|Stopped)'", _player_property(name, "PlaybackStatus"))
+    if not m or m.group(1) != "Playing":
+        return m.group(1) if m else ""
+    # YouTube's TV page keeps saying "Playing" after its video is paused, with a rate of 0
+    rate = re.search(r"<(?:\w+ )?(-?[\d.]+)", _player_property(name, "Rate"))
+    return mediakeys.effective({"status": "Playing", "rate": float(rate.group(1)) if rate else 1.0})[0]
 
 
 def set_paused(name: str, paused: bool) -> str:

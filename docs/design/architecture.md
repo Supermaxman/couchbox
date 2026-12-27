@@ -31,6 +31,7 @@
 │  │                        remote pairing, update control: the only privileged API   │
 │  ├─ couchbox-input ...... BT remotes + CEC keys → actions (evdev → uinput)          │
 │  ├─ couchbox-cec ........ TV power, input and volume over CEC; IR tables on the remote │
+│  ├─ couchbox-tv-watch ... TV switched off (HDMI-CEC) → pause what is playing        │
 │  ├─ couchbox-voice ...... remote mic → STT → dictation or assistant (optional)      │
 │  ├─ couchbox-phone ...... phone typing/remote page, :8791 (user couchbox-phone)     │
 │  ├─ couchbox-updater .... timer: check, download, verify, install when idle, roll back │
@@ -48,6 +49,7 @@
 | `couchbox` CLI | Python | any (privileged commands go through couchboxd) | `config`, `doctor`, `update`, `pair-remote`, `tv`, `logs`, `import-mtv` | `mtv-check`, `mtv-pair-remote`, `mtv-tv`, `mtv-update` |
 | `couchbox-input` | Python | root | Grabs remotes, maps keys per focused app, emits uinput | `mtv-input` |
 | `couchbox-cec` | Python | root | TV on/standby, active source, volume, input cycling; Fire remote IR programming | `mtv-tv`, `mtv-remote-ir` |
+| `couchbox-tv-watch` | bash (`couchbox-tv watch`) | root | Listens on HDMI-CEC for the TV being switched off (the TV says so to every device on its HDMI ports; or this box did it) and pauses what's playing, as the Home button does (`couchbox-pause-all`). Only while "Control the TV (HDMI-CEC)" is on | new |
 | `couchbox-voice` | Python | root (hidraw) | Mic capture, STT, dictation, assistant tools | `mtv-voice`, `voice/` |
 | `couchbox-phone` | Python | own user | Phone typing and remote page, QR | `mtv-type` |
 | `couchbox-updater` | Python | root | [updates-and-releases.md](updates-and-releases.md) | `mtv-update` (manual) |

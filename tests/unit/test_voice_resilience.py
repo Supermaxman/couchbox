@@ -304,6 +304,8 @@ def test_foreground_photos_uses_only_its_named_player(monkeypatch, mode, spoken,
 
     def bus(*args):
         assert args[:5] == ("--dest", "org.mpris.MediaPlayer2.couchbox_immich", "--object-path", "/org/mpris/MediaPlayer2", "--method")
+        if args[5:] == ("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "Rate"):
+            return subprocess.CompletedProcess(args, 0, "(<1.0>,)", "")
         if args[5:] == ("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"):
             status = next(observed)
             return subprocess.CompletedProcess(args, 0 if status else 1, f"(<'{status}'>,)" if status else "", "")

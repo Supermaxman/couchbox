@@ -60,6 +60,11 @@ def _airplay(s: dict[str, Any]) -> None:
         user_systemctl("tv", "stop", "couchbox-airplay.service")
 
 
+def _tv_watch(s: dict[str, Any]) -> None:
+    # (with HDMI-CEC control off, its ExecCondition keeps it stopped)
+    systemctl("restart", "couchbox-tv-watch.service")
+
+
 def tailscale_serve(s: dict[str, Any]) -> None:
     if s["tailscale.enabled"] and s["tailscale.serve_phone_page"] and s["phone.enabled"]:
         sh(["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:8791"], check=False)
@@ -127,6 +132,7 @@ STEPS: list[tuple[tuple[str, ...], Callable[[dict[str, Any]], None], str]] = [
     (("time.timezone",), _timezone, ""),
     (("ssh.enabled",), _ssh, ""),
     (("network.hostname", "apps.airplay."), _airplay, ""),
+    (("tv.cec.enabled", "tv.cec.device"), _tv_watch, ""),
     (("tailscale.",), _tailscale, ""),
     (("phone.enabled",), tailscale_serve, ""),
     (("system.logs_mb",), _journal, ""),

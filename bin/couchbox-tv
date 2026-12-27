@@ -13,6 +13,8 @@
 #   couchbox-tv volume-up | volume-down | mute
 #                   remote's volume keys: the TV's own volume over CEC (COUCHBOX_TV_VOLUME=tv),
 #                   or this box's volume (COUCHBOX_TV_VOLUME=box)
+#   couchbox-tv watch    keep listening for the TV being switched off, and pause what's playing
+#                   (couchbox-tv-watch.service)
 set -euo pipefail
 # shellcheck source=/dev/null
 . /etc/couchbox/couchbox.env
@@ -31,7 +33,7 @@ pick_dev() {
   exit 1
 }
 
-DEV=$(pick_dev)
+[[ ${1:-} == watch ]] || DEV=$(pick_dev)   # (watch listens on every port: the TV may be plugged in later)
 cec() { cec-ctl -d "$DEV" "$@"; }
 # Re-registering resets the adapter's addresses, so only do it when something else (or
 # nothing) has configured it.
@@ -74,6 +76,36 @@ next_input() {
   echo "$(date +%s) $next" > "$state"
   echo "TV input: $next$([[ $next == "$ours" ]] && echo " (this box)")"
 }
+# watch: a TV switched off with any remote, or by its own sleep timer, tells the devices on the
+# HDMI cable; when this box switches it off (Guide button, voice), it's our own message that counts.
+# Only then: not for the volume, another input, or another device going to sleep.
+listen() {  # listen <device>
+  local line
+  stdbuf -oL cec-ctl -d "$1" --monitor --skip-info | while read -r line; do
+    case $line in
+      "Received from TV to "*": STANDBY "*) ;;
+      "Transmitted by "*" to TV "*": STANDBY "*)
+        # a TV that didn't take it (HDMI-CEC off in the TV) is still on: the next line says so
+        # (without --verbose, cec-ctl prints "Tx, ..." only for a message that failed)
+        read -r -t 0.5 line || line=''
+        [[ $line == "Tx, "* ]] && continue ;;
+      *) continue ;;
+    esac
+    echo "TV switched off; $("$(dirname "$0")/couchbox-pause-all" </dev/null)"
+  done
+}
+watch() {
+  local devs=(/dev/cec*)
+  [[ ${COUCHBOX_TV_CEC_DEVICE:-auto} == auto ]] || devs=("$COUCHBOX_TV_CEC_DEVICE")
+  for DEV in "${devs[@]}"; do
+    [[ -e $DEV ]] || { echo "no HDMI-CEC device ($DEV)"; exit 0; }
+    register || true   # the TV's messages only reach a registered device
+    listen "$DEV" &
+  done
+  wait -n || true
+  echo "stopped hearing the TV" >&2   # systemd starts it again
+  exit 1
+}
 
 # Settings → Remote and TV → "Control the TV (HDMI-CEC)" off: leave the TV alone
 if [[ ${COUCHBOX_TV_CEC_ENABLED:-1} == 0 ]]; then
@@ -106,5 +138,6 @@ case ${1:-} in
   volume-up)   volume volume-up set-volume -l 1.0 5%+ ;;
   volume-down) volume volume-down set-volume 5%- ;;
   mute)        volume mute set-mute toggle ;;
-  *)      sed -n '2,16p' "$0"; exit 1 ;;
+  watch)       watch ;;
+  *)      sed -n '2,18p' "$0"; exit 1 ;;
 esac
