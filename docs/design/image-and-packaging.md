@@ -12,7 +12,7 @@
 - `python3-pyside6.qtquick`, `python3-pyside6.qtdbus`, `python3-mpv`, `python3-dbus-fast`, `python3-evdev`, `python3-websocket`;
 - `uxplay`, `cec-utils`, `flatpak`, `qrencode`, `cryptsetup`, `clevis-luks`, `clevis-dracut`, `dracut`, `wpasupplicant`.
 
-It `Recommends: couchbox-media, tailscale`. Tailscale comes from Tailscale's own apt repository, which the image and the installer add; it stays disabled until Settings turns it on.
+It `Recommends: couchbox-media, tailscale`. Tailscale comes from Tailscale's own apt repository, which the image and the installer add; it stays disabled until Settings turns it on. Both take the newest version whose package has been out for 24 hours, by the date Tailscale's site gives the file, and stop if there is none. The installer leaves a Tailscale that's already installed as it is.
 
 ### Where files go (no `/usr/local`, few conffiles)
 
