@@ -1,0 +1,14 @@
+[Unit]
+Description=Couchbox TV watch: pauses what's playing when the TV is switched off (HDMI-CEC)
+Documentation=file:///usr/lib/couchbox/bin/couchbox-tv
+After=couchbox-cec.service
+
+[Service]
+EnvironmentFile=-/etc/couchbox/couchbox.env
+ExecCondition=/bin/sh -c 'test "${COUCHBOX_TV_CEC_ENABLED:-1}" = 1'
+ExecStart=/usr/lib/couchbox/bin/couchbox-tv watch
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
