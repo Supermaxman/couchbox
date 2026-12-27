@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.45.0](https://github.com/Supermaxman/couchbox/compare/v0.44.0...v0.45.0) (2026-12-27)
+
+
+### New
+
+* **image:** new images and installs take a Tailscale that has been out for a day ([#251](https://github.com/Supermaxman/couchbox/issues/251)) ([fc5f687](https://github.com/Supermaxman/couchbox/commit/fc5f687793a3ec95e76b8af37d0c8b34922d30a1))
+
+
+### Fixed
+
+* **tv:** switching the TV off pauses what's playing ([#250](https://github.com/Supermaxman/couchbox/issues/250)) ([248517c](https://github.com/Supermaxman/couchbox/commit/248517cd8ee17e851d77053fa2013650c8a02588))
+* **youtube:** sponsors are skipped after a long video too ([#249](https://github.com/Supermaxman/couchbox/issues/249)) ([98edf17](https://github.com/Supermaxman/couchbox/commit/98edf1730536ba97e328c6f8e7731a83614ca665))
+
 ## [0.44.0](https://github.com/Supermaxman/couchbox/compare/v0.43.0...v0.44.0) (2026-12-26)
 
 
