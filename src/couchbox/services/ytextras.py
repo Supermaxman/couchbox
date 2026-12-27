@@ -23,6 +23,7 @@ import time
 from typing import Any
 
 import requests
+from urllib3.exceptions import ProtocolError
 
 SPONSORBLOCK = "https://sponsor.ajay.app/api"
 DEARROW_THUMB = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail"
@@ -257,7 +258,16 @@ class Extras:
             hit = self.cache.get(key)
         if hit and time.time() - hit[0] < KEEP:
             return hit[1]
-        value = fetch()
+        try:
+            value = fetch()
+        except requests.ConnectionError as err:
+            # Idle for more than about five minutes (a long video), a kept connection is gone, and
+            # that only shows once it's asked: "connection reset". Ask once more on a new one, with
+            # the other idle ones closed. (No answer in time and no internet aren't ProtocolError.)
+            if not (err.args and isinstance(err.args[0], ProtocolError)):
+                raise
+            self.s.close()
+            value = fetch()
         with self.lock:
             if len(self.cache) > 500:
                 self.cache.clear()
