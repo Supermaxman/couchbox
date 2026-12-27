@@ -13,6 +13,20 @@ SIGNERS='__ALLOWED_SIGNERS__'
 SIGNERS_PQ='__ALLOWED_SIGNERS_PQ__'
 say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
+# The newest Tailscale whose package has been out for 24 hours, by the date Tailscale's site gives the
+# file. Without a date it stops rather than guess. The arguments go before apt (the image's chroot).
+# shellcheck disable=SC2120  # the same function as in image/build-image.sh; here apt needs nothing before it
+day_old_tailscale() {
+  local v url t
+  for v in $("$@" apt-cache madison tailscale | awk '/pkgs\.tailscale\.com/ {print $3}'); do  # newest first
+    url=$("$@" apt-get download --print-uris "tailscale=$v" | cut -d"'" -f2)
+    t=$(curl -fsSLI --retry 3 "$url" | tr -d '\r' | sed -n 's/^last-modified: *//Ip')
+    t=$([[ -n $t ]] && date -d "$t" +%s) || { echo "!! Tailscale's site gives no date for $v." >&2; return 1; }
+    (( $(date +%s) - t < 86400 )) || { echo "$v"; return; }
+  done
+  echo "!! No Tailscale version is known to have been out for 24 hours." >&2
+  return 1
+}
 
 [[ $EUID -eq 0 ]] || die "Run with sudo."
 . /etc/os-release
@@ -69,8 +83,15 @@ export DEBIAN_FRONTEND=noninteractive
 # Tailscale that's already up stays up (this may be the connection we're installing over)
 ts_was_on=0
 systemctl is-enabled tailscaled >/dev/null 2>&1 && tailscale status >/dev/null 2>&1 && ts_was_on=1
+# A Tailscale that's installed stays as it is. Else its version is named here: couchbox recommends
+# tailscale, so apt would take the newest by itself.
+ts=()
+if [[ $(dpkg-query -W -f '${db:Status-Status}' tailscale 2>/dev/null) != installed ]]; then
+  v=$(day_old_tailscale) || die "Nothing was installed: Couchbox takes only a Tailscale that has been out for 24 hours. Try again later."
+  ts=("tailscale=$v")
+fi
 # (and OpenSSH 10.6, for post-quantum SSH keys)
-apt-get -o DPkg::Lock::Timeout=900 install -y --allow-downgrades "$W"/couchbox*.deb "$W"/openssh-*.deb tailscale
+apt-get -o DPkg::Lock::Timeout=900 install -y --allow-downgrades "$W"/couchbox*.deb "$W"/openssh-*.deb "${ts[@]}"
 # keep this release's packages for the updater's rollback
 install -d -m 700 "/var/lib/couchbox/updates/$version"
 cp "$W"/*.deb "$W/release.json" "/var/lib/couchbox/updates/$version/"

@@ -63,6 +63,19 @@ cp --remove-destination /etc/resolv.conf "$R/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' > "$R/usr/sbin/policy-rc.d"; chmod 755 "$R/usr/sbin/policy-rc.d"
 mkdir -p "$R/tmp/debs" && cp "$DEBS"/*.deb "$R/tmp/debs/"
 in_root() { chroot "$R" env DEBIAN_FRONTEND=noninteractive COUCHBOX_IMAGE_BUILD=1 LANG=C.UTF-8 "$@"; }
+# The newest Tailscale whose package has been out for 24 hours, by the date Tailscale's site gives the
+# file. Without a date it stops rather than guess. The arguments go before apt (the image's chroot).
+day_old_tailscale() {
+  local v url t
+  for v in $("$@" apt-cache madison tailscale | awk '/pkgs\.tailscale\.com/ {print $3}'); do  # newest first
+    url=$("$@" apt-get download --print-uris "tailscale=$v" | cut -d"'" -f2)
+    t=$(curl -fsSLI --retry 3 "$url" | tr -d '\r' | sed -n 's/^last-modified: *//Ip')
+    t=$([[ -n $t ]] && date -d "$t" +%s) || { echo "!! Tailscale's site gives no date for $v." >&2; return 1; }
+    (( $(date +%s) - t < 86400 )) || { echo "$v"; return; }
+  done
+  echo "!! No Tailscale version is known to have been out for 24 hours." >&2
+  return 1
+}
 
 step "Packages: upgrade, drop snapd, add Tailscale's repo, install Couchbox"
 # A TV box doesn't need manuals, docs or other languages' messages (copyrights stay)
@@ -85,7 +98,9 @@ curl -fsI "https://pkgs.tailscale.com/stable/ubuntu/$tsc.noarmor.gpg" >/dev/null
 curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/$tsc.noarmor.gpg" > "$R/usr/share/keyrings/tailscale-archive-keyring.gpg"
 curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/$tsc.tailscale-keyring.list" > "$R/etc/apt/sources.list.d/tailscale.list"
 in_root apt-get -qq update
-in_root sh -c 'apt-get install -y -qq --no-install-recommends /tmp/debs/*.deb tailscale openssh-server rpi-eeprom raspi-utils-core >/dev/null'
+ts=$(day_old_tailscale in_root)
+echo "Tailscale $ts"
+in_root sh -c 'apt-get install -y -qq --no-install-recommends /tmp/debs/*.deb "$1" openssh-server rpi-eeprom raspi-utils-core >/dev/null' sh "tailscale=$ts"
 in_root systemctl disable tailscaled.service ssh.service ssh.socket 2>/dev/null || true
 # The boot screen from the first start (the package's postinst leaves it for a real boot, as
 # flash-kernel's test boot can't be made in a chroot)
