@@ -43,6 +43,8 @@ TV_STAYS_ON = {
     "a soundbar going to sleep": "Received from Audio System to all (5 to 15): STANDBY (0x36)\n",
     "a standby for the soundbar": "Transmitted by Playback Device 1 to Audio System (4 to 5): STANDBY (0x36)\n" + NOT_TAKEN,
     "a standby the TV didn't take": BOX_TURNS_TV_OFF + NOT_TAKEN,
+    "a standby the TV refused": BOX_TURNS_TV_OFF + "Received from TV to Playback Device 1 (0 to 4): FEATURE_ABORT (0x00):\n"
+    "\tabort-msg: 54 (0x36, STANDBY)\n\treason: incorrect-mode (0x01)\n",
     "refusing a standby": "Transmitted by Playback Device 1 to TV (4 to 0): FEATURE_ABORT (0x00):\n\tabort-msg: 54 (0x36, STANDBY)\n"
     "\treason: unrecognized-op (0x00)\n",
 }
@@ -98,6 +100,11 @@ def test_nothing_pauses_while_the_tv_is_on(tmp_path, name):
     # the switch-off after it shows the listener got that far
     out, calls, _ = watch(tmp_path, TV_STAYS_ON[name] + TV_OFF)
     assert calls.count("pause-all") == 1 and len(out) == 1
+
+
+def test_a_tv_that_answers_our_standby_with_its_own_is_one_switch_off(tmp_path):
+    out, calls, _ = watch(tmp_path, BOX_TURNS_TV_OFF + TV_OFF)
+    assert len(out) == 1 and calls.count("pause-all") == 1
 
 
 def test_every_switch_off_counts_and_the_pause_does_not_eat_lines(tmp_path):

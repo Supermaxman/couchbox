@@ -76,6 +76,18 @@ next_input() {
   echo "$(date +%s) $next" > "$state"
   echo "TV input: $next$([[ $next == "$ours" ]] && echo " (this box)")"
 }
+took_standby() {  # after our own Standby message: false when the TV is still on, from the next lines
+  local line
+  while read -r -t 1 line; do   # (a device answers within a second)
+    case $line in
+      # it didn't get there: HDMI-CEC is off in the TV (without --verbose, cec-ctl prints "Tx, ..."
+      # only for a message that failed). Or the TV refused it, as a Samsung does at times.
+      "Tx, "* | "abort-msg: "*", STANDBY)") return 1 ;;
+      "Received from TV to "*": STANDBY "*) return 0 ;;
+    esac
+  done
+  return 0
+}
 # watch: a TV switched off with any remote, or by its own sleep timer, tells the devices on the
 # HDMI cable; when this box switches it off (Guide button, voice), it's our own message that counts.
 # Only then: not for the volume, another input, or another device going to sleep.
@@ -85,10 +97,7 @@ listen() {  # listen <device>
     case $line in
       "Received from TV to "*": STANDBY "*) ;;
       "Transmitted by "*" to TV "*": STANDBY "*)
-        # a TV that didn't take it (HDMI-CEC off in the TV) is still on: the next line says so
-        # (without --verbose, cec-ctl prints "Tx, ..." only for a message that failed)
-        read -r -t 0.5 line || line=''
-        [[ $line == "Tx, "* ]] && continue ;;
+        took_standby || continue ;;
       *) continue ;;
     esac
     echo "TV switched off; $("$(dirname "$0")/couchbox-pause-all" </dev/null)"
