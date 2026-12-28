@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.1](https://github.com/Supermaxman/couchbox/compare/v0.45.0...v0.45.1) (2026-12-28)
+
+
+### Fixed
+
+* **tv:** a TV that refuses to switch off doesn't pause what's playing ([#253](https://github.com/Supermaxman/couchbox/issues/253)) ([3add11b](https://github.com/Supermaxman/couchbox/commit/3add11ba2a56139dd70b2a0a4bd77fed5b71a94e))
+
 ## [0.45.0](https://github.com/Supermaxman/couchbox/compare/v0.44.0...v0.45.0) (2026-12-27)
 
 
